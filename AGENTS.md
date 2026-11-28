@@ -197,6 +197,9 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
   are then most of it, latency-bound rather than bandwidth-bound (work-group width 64/128/256 and
   correctly rounded division were measured and changed nothing). The river prefix sums scan a
   whole board table with the whole work-group, where Metal gives each card span to one SIMD lane.
+  Since #628 two showdowns, or two call/fold pairs with one actor, on one board share a work-group and
+  one scan (`terminal2`, `river_call_fold2`, where two channels fit the work-group memory);
+  `WSOLVER_SHOWDOWN_BATCHES=1` (a developer switch) keeps every node to its own work-group.
 - **Hybrid solve (#582, `v4_hybrid`).** `Solver::subtrees` is a `SubtreeDevice` (gpu_solve.cpp
   `Subtrees`): each pass the CPU writes both players' reaches at the GPU's turn roots
   (`device_reach`), launches it, walks its own turn roots (`hybrid_turns`) and then the flop, taking

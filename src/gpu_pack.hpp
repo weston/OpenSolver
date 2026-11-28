@@ -144,6 +144,12 @@ struct PostflopPlan {
   std::vector<Range> levels;                       // value pass, by depth (run deepest first)
   std::vector<std::array<Range, 2>> reach_levels;  // reach pass, by depth and player
   Range terminal_range, pair_range;
+  // River showdowns and call/fold pairs two on one board (pairs: and one actor) a work-group, two ids
+  // each (kNoNode pads): layout_river_lists
+  Range showdown_batch_range, pair_batch_range;
+  static constexpr unsigned kNoNode = 0xffffffffu;
+  std::vector<unsigned> river_terminals, river_pairs;  // by board
+  size_t river_lists_start = 0;                         // where they start in `list`
   std::vector<RiverRound> rounds, bet_checks;  // whole river rounds; final bets and checks
   std::vector<PairedRiverRound> lead_checks;
   std::vector<TwoBetRiver> two_bets;
@@ -377,6 +383,36 @@ struct PostflopPlan {
   // roots: the whole tree from node 0, or (a hybrid solve, #582) the turn subtrees at these nodes, each
   // dealt the card beside it: root j's reaches are rows j of each player's reach buffer and its values
   // row j of the values, which the host writes and reads every pass.
+  // The end of `list`: the river terminals, then the call/fold pairs, each first one a work-group and then
+  // `terminals` / `pairs` (2; 1: none) on one board (pairs: and one actor) a work-group, so that one scan of
+  // the board's table serves both (#628). A board's odd last node and the folds stay one a work-group.
+  // (WSOLVER_SHOWDOWN_BATCHES=1, a developer switch: none batched.)
+  void layout_river_lists(unsigned terminals, unsigned pairs) {
+    if (const char* env = std::getenv("WSOLVER_SHOWDOWN_BATCHES"); env && std::atoi(env) <= 1) terminals = pairs = 1;
+    list.resize(river_lists_start);
+    auto place = [&](const std::vector<unsigned>& ids, auto key, unsigned n, Range& single_range, Range& batch_range) {
+      std::vector<unsigned> singles, batched;
+      for (size_t i = 0; i < ids.size();) {
+        size_t j = i;
+        while (j < ids.size() && key(ids[j]) == key(ids[i])) ++j;
+        size_t k = i;
+        if (n > 1 && key(ids[i]) != UINT64_MAX)
+          for (; j - k >= 2; k += std::min<size_t>(n, j - k))
+            for (size_t c = 0; c < n; ++c) batched.push_back(c < j - k ? ids[k + c] : kNoNode);
+        singles.insert(singles.end(), ids.begin() + long(k), ids.begin() + long(j));
+        i = j;
+      }
+      single_range = {list.size(), singles.size()};
+      list.insert(list.end(), singles.begin(), singles.end());
+      batch_range = {list.size(), n > 1 ? batched.size() / n : 0};
+      list.insert(list.end(), batched.begin(), batched.end());
+    };
+    place(river_terminals, [&](unsigned i) { return nodes[i].kind == RiverShowdown ? uint64_t(nodes[i].aux) : UINT64_MAX; },
+          terminals, terminal_range, showdown_batch_range);
+    place(river_pairs, [&](unsigned i) { return 2 * uint64_t(nodes[nodes[i].child].aux) + nodes[i].actor; }, pairs,
+          pair_range, pair_batch_range);
+  }
+
   void pack_nodes(const GameTree& g, size_t local_limit,
                   const std::vector<std::pair<unsigned, unsigned>>* roots = nullptr) {
     stride = (std::max(g.num_hands(0), g.num_hands(1)) + 31) & ~size_t(31);
@@ -545,16 +581,16 @@ struct PostflopPlan {
     // river rounds -2.5% on HUNL SRP's (RX 9060 XT, #598)
     auto board_of = [&](unsigned i) { return nodes[i].aux; };
     std::stable_sort(terminal_ids.begin(), terminal_ids.end(), [&](unsigned a, unsigned b) { return board_of(a) < board_of(b); });
-    std::stable_sort(paired_ids.begin(), paired_ids.end(),
-                     [&](unsigned a, unsigned b) { return nodes[nodes[a].child].aux < nodes[nodes[b].child].aux; });
+    auto pair_key = [&](unsigned i) { return 2 * uint64_t(nodes[nodes[i].child].aux) + nodes[i].actor; };
+    std::stable_sort(paired_ids.begin(), paired_ids.end(), [&](unsigned a, unsigned b) { return pair_key(a) < pair_key(b); });
     auto by_board = [](const auto& x, const auto& y) { return x.board < y.board; };
     std::stable_sort(rounds.begin(), rounds.end(), by_board);
     std::stable_sort(bet_checks.begin(), bet_checks.end(), by_board);
     std::stable_sort(two_bets.begin(), two_bets.end(), by_board);
-    terminal_range = {list.size(), terminal_ids.size()};
-    list.insert(list.end(), terminal_ids.begin(), terminal_ids.end());
-    pair_range = {list.size(), paired_ids.size()};
-    list.insert(list.end(), paired_ids.begin(), paired_ids.end());
+    river_terminals = std::move(terminal_ids);
+    river_pairs = std::move(paired_ids);
+    river_lists_start = list.size();
+    layout_river_lists(1, 1);  // Solve batches them once it knows the work-group memory they need
     std::stable_sort(allin_ids.begin(), allin_ids.end(), [&](unsigned a, unsigned b) { return nodes[a].aux < nodes[b].aux; });
     for (unsigned i : allin_ids) {
       const auto& n = nodes[i];

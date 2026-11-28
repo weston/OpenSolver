@@ -617,6 +617,28 @@ their sampling noise is not averaged away.
   each over the board's ~3,000-entry table and the opponent's 963 reaches, ~250,000 a pass), not the value
   rows around them.
 
+## River showdowns two to a work-group on the GPU (#628)
+
+HUNL SRP's GPU share (hybrid, 50%, RX 9060 XT) over 15 iterations, `WSOLVER_GPU_PROFILE=1`: 4.6 s of
+kernels, of which `river_betting_round` 1.36 s, `update_values` 1.02 s, `river_call_fold` 0.90 s,
+`terminal` 0.60 s, `propagate_reach` 0.38 s, `allin` 0.22 s. **What the prefix scans cost**: with every scan
+run twice (the same values, so the same Smart tree and plan; a build that skips them changes the tree,
+which the Smart sizing's own solve picks), `terminal` +60%, `river_call_fold` +40%, `river_betting_round`
++24%: ~1.05 s of the 4.5, about 23%.
+
+Two showdowns, or two call/fold pairs with one actor, on one board now share a work-group: their reaches
+side by side as two channels, one scan of the board's table (`terminal2`, `river_call_fold2`; a board's odd
+last node and the folds one a work-group as before). Bit-identical (the same additions per channel). Kernels
+4.60 -> 4.30 s (-7%): showdowns 0.60 -> 0.47 s, call/fold 0.95 -> 0.77 s. The SRP solve to 0.3% on CPU and
+GPU: 56.7 / 53.0 s -> 51.4 / 51.9 s. Measured and not taken:
+- *Four a work-group*: showdowns 0.51 s against two's 0.47 (four use twice the work-group memory, so
+  fewer run at once); four call/fold pairs need 43 KB, and OpenCL gives this GPU 32 KB.
+- *Betting rounds*: already three showdown channels a node; two rounds need six channels, ~41 KB.
+- *One scan step for all channels* (the N channels' work-group scans sharing barriers): no change, so the
+  scans are not bound by their barriers.
+The ceiling here is low: the GPU solves half the tree beside the CPU, so even free scans would make SRP
+~13% faster.
+
 ## A predicted warm start, and a river-strategy network (#623)
 
 Can a prediction (a neural network trained on our own solves) start the exact solver close enough that it

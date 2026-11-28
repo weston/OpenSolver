@@ -1,6 +1,7 @@
 #include "upi.hpp"
 #include "gpu.hpp"
 
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -11,6 +12,7 @@ Upi& Upi::river_view() {
     GameConfig full = tree_->cfg;
     full.river_sizing = RiverSizing::Full;
     full.geometric_turns = false;
+    full.rare_lines.clear();
     auto view = std::make_unique<Upi>();
     view->tree_ = std::make_unique<GameTree>();
     std::string err;
@@ -112,6 +114,53 @@ Upi& Upi::river_view() {
   view.always_recalc_street_ = always_recalc_street_;
   view.always_recalc_ms_ = always_recalc_ms_;
   return view;
+}
+
+// The turn decisions the built tree plays rarely after `steps` rough iterations: at each, both players'
+// reach (summed over their hands, multiplied) over theirs at the root, given the turn card (the card's own
+// chance is not part of it), averaged over the turn cards; the lines under `threshold`. A line common on
+// a few cards only averages above it (10% on 3 of 45 cards: 0.67%). The rivers are not walked.
+std::set<std::vector<int32_t>> Upi::rare_turn_lines(double threshold, int steps) {
+  for (int t = 1; t <= steps; ++t) solver_->iterate(t);
+  const GameTree& g = *tree_;
+  auto total = [](const std::vector<float>& r) { double s = 0; for (float x : r) s += x; return s; };
+  const double root = std::max(1e-30, total(g.init_reach[0]) * total(g.init_reach[1]));
+  std::map<std::vector<int32_t>, std::pair<double, int>> seen;  // share summed over the turn cards, cards
+  std::vector<float> sig;
+  auto walk = [&](auto&& self, uint32_t ni, const std::vector<float>& r0, const std::vector<float>& r1) -> void {
+    const GNode& n = g.nodes[ni];
+    if (n.kind == ANodeKind::Decision) {
+      if (n.board_len == 4) {
+        auto& entry = seen[g.anodes[n.anode]->line];
+        entry.first += total(r0) * total(r1) / root;  // given the card: its chance is not counted
+        ++entry.second;
+      }
+      const int actor = n.player, A = n.num_children, H = g.num_hands(actor);
+      sig.resize(size_t(A) * H);
+      solver_->average_strategy(ni, sig.data());
+      const std::vector<float> s(sig);
+      for (int a = 0; a < A; ++a) {
+        std::vector<float> c = actor == 0 ? r0 : r1;
+        for (int h = 0; h < H; ++h) c[h] *= s[size_t(a) * H + h];
+        if (actor == 0) self(self, n.first_child + a, c, r1);
+        else self(self, n.first_child + a, r0, c);
+      }
+    } else if (n.kind == ANodeKind::Chance && n.board_len == 3) {
+      const ChanceInfo& ci = g.chances[n.aux];
+      if (ci.flop_deal) return;
+      for (unsigned k = 0; k < n.num_children; ++k) {
+        std::vector<float> c0 = r0, c1 = r1;
+        for (uint16_t h : g.hands_with_card[0][ci.cards[k]]) c0[h] = 0.f;
+        for (uint16_t h : g.hands_with_card[1][ci.cards[k]]) c1[h] = 0.f;
+        self(self, n.first_child + k, c0, c1);
+      }
+    }
+  };
+  walk(walk, 0, g.init_reach[0], g.init_reach[1]);
+  std::set<std::vector<int32_t>> rare;
+  for (const auto& [line, share] : seen)
+    if (share.first / share.second < threshold) rare.insert(line);
+  return rare;
 }
 
 std::string Upi::smart_command(const std::string& cmd, const Args& args, const Handler& handler) {

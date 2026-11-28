@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <map>
 #include <cmath>
+#include <set>
 
 namespace pio {
 
@@ -372,6 +373,51 @@ bool simplify_turns(ActionNode& node, int32_t stack) {
   }
   if (node.board_len <= 4)
     for (auto& child : node.children) reduced |= simplify_turns(*child, stack);
+  return reduced;
+}
+
+// A line the rough solve plays rarely (Upi::rare_turn_lines): the flop solve needs its value, not its
+// detail, so its turn and river decisions keep checks, calls and folds, one opening bet (the configured
+// size closest to the geometric bet over the streets left: on the river, the all-in) and, facing a bet,
+// the all-in (or the smallest raise without one). Opening such a turn solves it with every size.
+bool simplify_rare_lines(ActionNode& node, int32_t stack, const std::set<std::vector<int32_t>>& rare, bool below) {
+  bool reduced = false;
+  const bool pruned = below || rare.count(node.line);
+  if (pruned && node.board_len >= 4 && node.kind == ANodeKind::Decision) {
+    const int mine = node.inv[node.player], facing = node.inv[1 - node.player];
+    const double pot = double(node.dead) + node.street_start[0] + node.street_start[1];
+    const double behind = stack - node.street_start[node.player];
+    std::vector<bool> keep(node.actions.size(), true);
+    std::vector<size_t> sizes;
+    int jam = -1;
+    for (size_t i = 0; i < node.actions.size(); ++i) {
+      if (node.actions[i].kind != ActKind::Bet) continue;
+      keep[i] = false;
+      sizes.push_back(i);
+      if (node.actions[i].total == stack) jam = int(i);
+    }
+    auto closest = [&](double total) {
+      if (sizes.empty()) return;
+      auto distance = [&](size_t i) { return std::abs(node.actions[i].total - total); };
+      keep[*std::min_element(sizes.begin(), sizes.end(), [&](size_t a, size_t b) { return distance(a) < distance(b); })] = true;
+    };
+    if (mine == facing) {
+      const int streets = node.board_len == 4 ? 2 : 1;
+      closest(facing + (std::pow(1 + 2 * behind / std::max(1.0, pot), 1.0 / streets) - 1) / 2 * pot);
+    } else if (jam >= 0) {
+      keep[jam] = true;
+    } else if (!sizes.empty()) {
+      keep[*std::min_element(sizes.begin(), sizes.end(),
+                             [&](size_t a, size_t b) { return node.actions[a].total < node.actions[b].total; })] = true;
+    }
+    for (size_t i = keep.size(); i-- > 0;) {
+      if (keep[i]) continue;
+      reduced = true;
+      node.actions.erase(node.actions.begin() + i);
+      node.children.erase(node.children.begin() + i);
+    }
+  }
+  for (auto& child : node.children) reduced |= simplify_rare_lines(*child, stack, rare, pruned && node.board_len >= 4);
   return reduced;
 }
 

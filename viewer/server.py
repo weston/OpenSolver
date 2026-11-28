@@ -1700,8 +1700,8 @@ def tree_build_command(command, smart_tree):
     kept one river size) the turns as well (geometric_turns, #650)."""
     mode = smart_tree_mode(smart_tree)
     options = " smart_rivers geometric_turns" if mode == "single" else " smart_rivers" if mode else ""
-    if mode and command == "build_tree":
-        options += " auto_flop_order sqrt_flop_opening"
+    if mode and command == "build_tree":  # prune_rare: a short solve first finds the rare turn lines (#652)
+        options += " prune_rare auto_flop_order sqrt_flop_opening"
     return command + options
 
 

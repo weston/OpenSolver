@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -234,6 +235,7 @@ class Upi {
   Upi& river_view();
   std::string smart_command(const std::string& cmd, const Args& args, const Handler& handler);
   std::string build_from(GameConfig c, bool mem_ignore, bool pessimistic, const char* okmsg);
+  std::set<std::vector<int32_t>> rare_turn_lines(double threshold, int steps);  // upi_smart.cpp (#652)
   void apply_pcfr_settings();  // pushes predictive_/avg_delay_ into the solver (+preds alloc)
   void register_preflop_commands();
   void lock_node_impl(uint32_t ni, bool lock);

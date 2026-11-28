@@ -700,6 +700,7 @@ bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
   if (bl == 3 && cfg.river_sizing != RiverSizing::Full) {
     smart_turns = simplify_rivers(*aroot, cfg.eff_stack, cfg.river_sizing);
     if (cfg.geometric_turns) smart_turns |= simplify_turns(*aroot, cfg.eff_stack);
+    if (!cfg.rare_lines.empty()) smart_turns |= simplify_rare_lines(*aroot, cfg.eff_stack, cfg.rare_lines);
   }
   if (!smart_turns) cfg.river_sizing = RiverSizing::Full;
   schematic_roots.clear();

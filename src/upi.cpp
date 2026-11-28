@@ -898,8 +898,19 @@ static bool flop_ip_opens_betting(const GameTree& tree) {
   });
 }
 
+// prune_rare: the turn decisions under this share of both players' reach at the root (averaged over the
+// turn cards) after this many rough iterations count as rare, on trees of this many nodes or more (a
+// smaller one solves about as fast as its rough solve and rebuild take). Measured on CPU and GPU to 0.1%
+// of pot, the flop strategy against the full tree's (#652): HUNL SRP Medium 97.5 s, 3.31M nodes, 3.07
+// points -> 60.5 s with the rough solve, 2.05M, 3.13 points; HUNL 3BP (684K nodes) 7.0 -> 7.1 s, no
+// better. 0.2% gave 74.2 s, 3.10 points; 1% 59.0 s, 3.17; 2% pruned a common line's turn (6.1 to 6.6
+// points), as did 1% on every card with 15 rough iterations: keep the margin.
+constexpr double kRareLine = 0.005;
+constexpr int kRareSteps = 15;
+constexpr size_t kRareMinNodes = 1000000;
+
 std::string Upi::cmd_build_tree(const Args& a) {
-  bool auto_flop_order = false, sqrt_opening = false;
+  bool auto_flop_order = false, sqrt_opening = false, prune_rare = false, any_size = false;
   bool mem_ignore = ignore_mem_check_;
   bool pessimistic = false;
   GameConfig c = cfg_;
@@ -909,6 +920,8 @@ std::string Upi::cmd_build_tree(const Args& a) {
     else if (s == "mem_ignore") mem_ignore = true;
     else if (s == "mem_pessimistic") pessimistic = true;
     else if (s == "geometric_turns") c.geometric_turns = true;
+    else if (s == "prune_rare") prune_rare = true;
+    else if (s == "prune_rare_any_size") prune_rare = any_size = true;
     else if (auto sizing = river_sizing_option(s); sizing != RiverSizing::Full) c.river_sizing = sizing;
     else throw CmdError{"incorrect or missing argument"};
   }
@@ -918,6 +931,14 @@ std::string Upi::cmd_build_tree(const Args& a) {
   c.preflop = false;
   c.schematics.clear();
   c.subset.clear();
+  c.rare_lines.clear();
+  // prune_rare (#652): a short solve of the Smart tree finds the turn lines it plays rarely, and the tree the
+  // flop is solved on keeps only a bet and an all-in there (opening such a turn solves it in full)
+  if (prune_rare && c.river_sizing != RiverSizing::Full && c.board.size() == 3) {
+    build_from(c, mem_ignore, pessimistic, "build_tree ok!");
+    if (any_size || tree_->nodes.size() >= kRareMinNodes)
+      c.rare_lines = rare_turn_lines(kRareLine, kRareSteps);
+  }
   auto result = build_from(c, mem_ignore, pessimistic, "build_tree ok!");
   solver_->flop_ip_first = auto_flop_order && !first_player_ && flop_ip_opens_betting(*tree_);
   if (sqrt_opening && solver_->uses_flop_ip_first()) {

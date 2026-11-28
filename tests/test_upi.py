@@ -2521,6 +2521,63 @@ def check_geometric_turns(exe):
         u.close()
 
 
+def check_prune_rare(exe):
+    """prune_rare (#652): a short solve finds the turn lines the Smart tree plays rarely, and the tree the flop
+    is solved on keeps one bet and the all-in there; the same build twice is the same tree, browsing and
+    saves work as on Medium."""
+    def run(u, command):
+        reply = u.cmd(command)
+        assert not reply.startswith("ERROR"), (command, reply)
+        return reply
+
+    def built(build):
+        u = Upi(exe)
+        for cmd in ("set_threads 4", "set_accuracy 0", "set_board Ah3cQd", "set_pot 0 0 100", "set_eff_stack 1000",
+                    "set_range OOP KK,JJ,87s,AQs,98s,TT,44,22,AKo", "set_range IP 99,77,TT,AQs,KJs,55,66,ATo"):
+            run(u, cmd)
+        # turn after flop check-check: OOP bets 20 / 50 / 100 (and IP raises a 100 to 300 or 600); a flop
+        # check-raise re-raised (rare) with three turn bets below it
+        for line in ("0 50", "0 0 20", "0 0 50", "0 0 100", "0 0 100 300", "0 0 100 600", "0 0 0 0 50", "0 0 0 0 1000",
+                     "0 50 150 400 400 500", "0 50 150 400 400 700", "0 50 150 400 400 1000"):
+            run(u, "add_line " + line)
+        run(u, build)
+        return u
+
+    medium = built("build_tree smart_rivers")
+    full_count = int(re.search(r"TOTAL: (\d+)", medium.cmd("node_count")).group(1))
+    unpruned = built("build_tree smart_rivers prune_rare")
+    check(unpruned.cmd("node_count") == medium.cmd("node_count"), "prune_rare leaves a tree under a million nodes as it is")
+    medium.close()
+    unpruned.close()
+    pruned = built("build_tree smart_rivers prune_rare_any_size")  # a tree this small skips it otherwise
+    again = built("build_tree smart_rivers prune_rare_any_size")
+    try:
+        count = lambda u: u.cmd("node_count")
+        check(count(pruned) == count(again), "prune_rare builds the same tree twice")
+        n = int(re.search(r"TOTAL: (\d+)", count(pruned)).group(1))
+        check(n < full_count, f"prune_rare_any_size prunes the rare turn lines ({n} against {full_count} nodes)")
+        run(pruned, "go 30 steps")
+        run(pruned, "wait_for_solver")
+        river = "r:0:c:c:2s:c:c:5h"
+        check(sum(floats(run(pruned, "show_range OOP " + river))) > 0, "a river below the common turn line has its ranges")
+        rare = "r:0:c:b50:b150:b400:c:2s"
+        kept = [b.split("\n")[0] for b in re.split(r"child \d+:\n", run(pruned, "show_children " + rare))[1:]]
+        check(sum(k.rsplit(":", 1)[1].startswith("b") for k in kept) == 1, f"the re-raised flop's turn keeps one bet ({kept})")
+        with tempfile.TemporaryDirectory() as tmp:
+            save = os.path.join(tmp, "pruned.cfr")
+            run(pruned, f'dump_tree "{save}" no_rivers')
+            v = Upi(exe)
+            try:
+                run(v, f'load_tree "{save}" full')
+                configured = [b.split("\n")[0] for b in re.split(r"child \d+:\n", run(v, "show_children r:0:c:c:2s"))[1:]]
+                check(len(configured) == 4, f"a pruned save reopens with every configured turn size ({configured})")
+            finally:
+                v.close()
+    finally:
+        pruned.close()
+        again.close()
+
+
 def check_flop_update_order(exe, test_metal=True):
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "viewer"))
     from server import tree_build_command
@@ -3205,6 +3262,7 @@ def main(exe, big=False):
     check_solve_device(exe)
     check_flop_update_order(exe)
     check_geometric_turns(exe)
+    check_prune_rare(exe)
     check_near_target_report(exe)
     check_sampled_averaging(exe)
     check_framing(exe)

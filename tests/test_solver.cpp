@@ -1680,8 +1680,18 @@ static bool auto_report_schedule() {
   const auto after_miss = sampled.next(197, 1.516, 1.5, 33, 199);
   AutoReportSchedule skipped;
   const auto next_weighted = skipped.next(65, 1.51, 1.5, 33, 69);
+  // #634, J94 SRP on CPU and GPU: 1.887 at 171, 1.502 at 196 (rechecked at 199), 1.536 there; the next
+  // report follows the earlier trend (205) rather than t/4 (248), and far above the target t/4 still holds
+  AutoReportSchedule rose;
+  rose.next(171, 1.887, 1.5, 33, 172);
+  const auto rose_check = rose.next(196, 1.502, 1.5, 33, 199);
+  const auto after_rise = rose.next(rose_check, 1.536, 1.5, 33, 201);
+  AutoReportSchedule far;
+  far.next(60, 40.0, 1.5, 33);
+  const auto far_rise = far.next(far.next(80, 20.0, 1.5, 33), 21.0, 1.5, 33);  // 120 + t/4
   bool ok = a == 41 && b == 51 && n == 15 && od == 49 && e1 == e2 &&
-            recheck == 197 && after_miss > 199 && next_weighted == 69;
+            recheck == 197 && after_miss > 199 && next_weighted == 69 && rose_check == 199 &&
+            after_rise > 199 && after_rise <= 206 && far_rise == 150;
   std::printf("[auto reports] after the average restarts: reports at 10, %lld, %lld (old schedule %lld), near the target %lld: %s\n",
               a, b, od, n, ok ? "ok" : "WRONG");
   return ok;

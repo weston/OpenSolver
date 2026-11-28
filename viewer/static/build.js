@@ -256,6 +256,7 @@ function loadForm() {
   applyForm(saved);
   const sp = prefs.get("spot", null);
   if (sp && sp.sig === sig(spotForm())) spot = sp;
+  else if (sp && sp.sig === legacySig(spotForm())) { spot = { ...sp, sig: sig(spotForm()) }; prefs.set("spot", spot); }
   markSpot();
   if (!saved) openDefaultSpot();
 }
@@ -336,6 +337,14 @@ function checkNumber(id) {
 function badNumbers(ids) { return ids.filter((id) => !checkNumber(id)).map((id) => NUMBER_FIELDS[id][0]); }
 
 const sig = (f) => JSON.stringify(f);
+/** A form's signature as it was before merging similar sizes became the default (#630), when the form
+ *  wrote no merge lines with merging off: so a spot remembered from then is still recognised. */
+function legacySig(f) {
+  const extra = (f.pio_extra || []).filter((l) => !/^#MergeSimilarBets(Threshold)?#/.test(l));
+  const g = { ...f };
+  if (extra.length) g.pio_extra = extra; else delete g.pio_extra;
+  return sig(g);
+}
 
 /* ------------------------------------------------------------------ spots (library configs, #116) */
 

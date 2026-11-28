@@ -44,35 +44,48 @@
 
   <section class="study">
     <div class="study-main">
+      <!-- Two fixed rows, so nothing moves as tags come and go (#630): who acts and how the grid shows it
+           above; what you can do here, then the node's state (tags), below -->
       <div class="node-head">
-        <div id="node-title" class="node-title"></div>
-        <span id="variant-tag" class="tag busy hidden">Custom sizes</span>
-        <button id="btn-restore" class="btn small hidden" title="Show the original solve again">Restore original</button>
-        <span id="rs-busy" class="tag busy hidden"></span>
-        <span id="live-tag" class="tag hidden"></span>
-        <button id="btn-resolve" class="btn small hidden" title="Solve from here with other sizes, or find the best ones">Sizes…</button>
-        <button id="btn-further" class="btn small hidden" title="Continue solving the tree from this node down (changes its strategies in memory)">Solve further…</button>
-        <span id="lock-tag" class="tag lock hidden" title="This strategy is a lock you set, not a solver output">Locked</span>
-        <button id="btn-lock" class="btn small hidden" title="Set this player's strategy here by hand and lock it">Lock…</button>
-        <button id="btn-drill" class="btn small hidden">Drill here</button>
-        <span id="drill-lock-seat" class="tag lock hidden"></span>
-        <button id="btn-drill-exploit" class="btn small hidden">Villain max exploit</button>
-        <button id="btn-report" class="btn small hidden" title="This node on every flop of the save's job batch (aggregate report)">Report…</button>
-        <div class="seg" id="view-seg">
-          <button data-mode="strategy" class="active">Strategy</button>
-          <button data-mode="range">Range</button>
-          <button data-mode="ev">EV</button>
+        <div class="node-head-row">
+          <div id="node-title" class="node-title"></div>
+          <div class="seg" id="view-seg">
+            <button data-mode="strategy" class="active">Strategy</button>
+            <button data-mode="range">Range</button>
+            <button data-mode="ev">EV</button>
+          </div>
+          <div class="seg small" id="player-seg">
+            <button data-player="OOP">OOP</button>
+            <button data-player="IP">IP</button>
+          </div>
         </div>
-        <div class="seg small" id="player-seg">
-          <button data-player="OOP">OOP</button>
-          <button data-player="IP">IP</button>
+        <div class="node-head-row">
+          <div class="node-actions">
+            <button id="btn-resolve" class="btn small hidden" title="Solve from here with other sizes, or find the best ones">Sizes…</button>
+            <button id="btn-restore" class="btn small hidden" title="Show the original solve again">Restore original</button>
+            <button id="btn-further" class="btn small hidden" title="Continue solving the tree from this node down (changes its strategies in memory)">Solve further…</button>
+            <button id="btn-lock" class="btn small hidden" title="Set this player's strategy here by hand and lock it">Lock…</button>
+            <button id="btn-drill" class="btn small hidden">Drill here</button>
+            <button id="btn-drill-exploit" class="btn small hidden">Villain max exploit</button>
+            <button id="btn-report" class="btn small hidden" title="This node on every flop of the save's job batch (aggregate report)">Report…</button>
+          </div>
+          <div class="node-tags">
+            <span id="variant-tag" class="tag busy hidden">Custom sizes</span>
+            <span id="lock-tag" class="tag lock hidden" title="This strategy is a lock you set, not a solver output">Locked</span>
+            <span id="drill-lock-seat" class="tag lock hidden"></span>
+            <span id="rs-busy" class="tag busy hidden"></span>
+            <span id="live-tag" class="tag hidden"></span>
+          </div>
         </div>
       </div>
       <div id="rs-pop" class="rs-pop hidden" role="dialog" aria-label="Sizes at this node"></div>
       <div id="strip" class="strip"></div>
       <div class="matrix-wrap">
         <div id="matrix" class="matrix"></div>
-        <div id="matrix-note" class="matrix-note"></div>
+        <div class="matrix-foot">
+          <div id="matrix-note" class="matrix-note"></div>
+          <label class="matrix-opt" title="Scale the boxes so the hand with the most weight here fills its box, and the others keep their proportions: readable however few hands reach this node. Off: a box's height is its hand's weight here"><input id="normalize-heights" type="checkbox" checked> Normalize heights</label>
+        </div>
         <div id="empty-state" class="empty-state hidden">
           <div class="empty-card">
             <div class="empty-title">No tree loaded</div>
@@ -409,9 +422,9 @@
       <div id="lk-after" class="lock-after hidden">
         <div class="hint">Re-solve with the lock in place:</div>
         <label class="field"><span>Target exploitability</span><div class="suffix"><input id="lk-acc" type="number" step="0.05" min="0.01" value="0.3"><i>% pot</i></div></label>
-        <div class="btn-row">
-          <button class="btn primary" id="lk-tree" title="Keep solving the whole tree: earlier decisions adapt to the lock">Whole tree</button>
+        <div class="btn-row end">
           <button class="btn" id="lk-node" title="Solve only below this node; the ranges reaching it stay as they are">From this node…</button>
+          <button class="btn primary" id="lk-tree" title="Keep solving the whole tree: earlier decisions adapt to the lock">Whole tree</button>
         </div>
       </div>
       <div id="lk-info" class="build-info"></div>
@@ -585,10 +598,13 @@
     <div class="rs-bar indet" id="sf-bar"><span id="sf-bar-fill"></span></div>
     <div id="sf-status" class="rs-status">Starting…</div>
   </div>
+  <!-- the step's primary action at the right (#630): Solve, then Stop while it runs, then Done -->
   <div class="btn-row end">
-    <button id="sf-stop" class="btn danger hidden">Stop</button>
     <button id="sf-close" class="btn ghost">Close</button>
+    <button id="sf-again" class="btn hidden" title="Keep solving from this node, to the target above">Solve more</button>
+    <button id="sf-stop" class="btn danger hidden">Stop</button>
     <button id="sf-go" class="btn primary">Solve</button>
+    <button id="sf-done" class="btn primary hidden">Done</button>
   </div>
 </dialog>
 

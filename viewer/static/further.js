@@ -35,12 +35,18 @@ export function syncFurther(show) {
 
 function setStatus(html) { $("sf-status").innerHTML = html; }
 
-function setRunning(running) {
-  sf.running = running;
-  $("sf-go").classList.toggle("hidden", running);
-  $("sf-stop").classList.toggle("hidden", !running);
-  $("sf-accuracy").disabled = running;
+/** The dialog's step, and its buttons with the primary one at the right (#630): "ready" Close · Solve,
+ *  "running" Close · Stop (closing leaves it solving), "done" Solve more · Done. */
+function setStep(step) {
+  sf.running = step === "running";
+  const show = { "sf-close": step !== "done", "sf-go": step === "ready", "sf-stop": step === "running",
+                 "sf-again": step === "done", "sf-done": step === "done" };
+  for (const [id, on] of Object.entries(show)) $(id).classList.toggle("hidden", !on);
+  $("sf-accuracy").disabled = sf.running;
+  if (step === "done" && $("sf-dialog").open) $("sf-done").focus();
 }
+
+function setRunning(running) { setStep(running ? "running" : "ready"); }
 
 function openDialog() {
   if (fromFile) { toast(TITLE_FILE, "err"); return; }
@@ -59,8 +65,8 @@ function openDialog() {
   $("sf-progress").classList.add("hidden");
   const isMine = lastPartial && !solving && lastPartial.node === sf.node && lastPartial.done;
   if (isMine) paintDone(lastPartial);  // just finished this node and closed the dialog meanwhile
-  setRunning(false);
   $("sf-dialog").showModal();
+  setStep(isMine ? "done" : "ready");
 }
 
 async function start() {
@@ -152,8 +158,7 @@ function paint(st, series) {
 }
 
 function finish(partial) {
-  setRunning(false);
-  sf.running = false;
+  setStep("done");
   paintDone(partial || (lastPartial && lastPartial.node === sf.node ? lastPartial : null));
   if (partial) toast("Solve further finished — the node's strategies were refreshed");
 }
@@ -175,6 +180,8 @@ export function initFurther() {
   $("sf-go").onclick = start;
   $("sf-stop").onclick = stop;
   $("sf-close").onclick = () => $("sf-dialog").close();
+  $("sf-done").onclick = () => $("sf-dialog").close();
+  $("sf-again").onclick = start;
   $("sf-accuracy").addEventListener("input", () => prefs.set("sf-accuracy", $("sf-accuracy").value));
   // while browsing elsewhere the dialog's node id is stale: reopen shows the current node
   document.getElementById("sf-dialog").addEventListener("close", () => { sf.node = null; });

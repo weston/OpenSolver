@@ -284,15 +284,25 @@ input.invalid, textarea.invalid { border-color: var(--danger); box-shadow: 0 0 0
   height: calc(100% - 76px); display: grid; grid-template-columns: minmax(0, 1fr) var(--side-w);
 }
 .study-main {
-  --mx: min(calc(100vh - 52px - 76px - 52px - 112px - 40px), calc(100vw - var(--side-w) - 64px), 720px);
+  /* topbar, line bar, node head, strip, the padding above, the line under the matrix (#630: it counted a 52px
+     head and no padding, so the note and the Normalize toggle were cut off) */
+  --mx: min(calc(100vh - 52px - 76px - 64px - 112px - 14px - 32px), calc(100vw - var(--side-w) - 64px), 720px);
   padding: 14px 24px 18px; display: flex; flex-direction: column; align-items: center; overflow: hidden;
 }
 /* The head wraps rather than squeezing: with Re-solve / Solve further / Lock, the view switch and (EV, Range)
    the player switch, a fixed 40px row crushed the status tag to one letter and hid the title entirely.
    Always two rows high, so the matrix never moves: fewer controls show at chance and terminal nodes, in a
    subgame and in Strategy mode, and a height that followed the wrap jumped 20px (#288 review). */
-.node-head { width: var(--mx); height: 64px; flex: none; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 6px 10px; }
-.node-head > .tag, .node-head > .btn, .node-head > .seg { flex: none; white-space: nowrap; }
+.node-head { width: var(--mx); height: 64px; flex: none; display: flex; flex-direction: column; justify-content: center; gap: 6px; }
+/* #630: two fixed rows, who acts and the node's state tags above, the actions and the view below, so a tag
+   that comes or goes moves nothing else */
+.node-head-row { display: flex; align-items: center; gap: 10px; min-width: 0; height: 28px; }
+.node-actions { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; }
+.node-actions .btn { flex: none; white-space: nowrap; }
+/* the tags after the buttons, at the right: they never push a button, and are the first to be cut short */
+.node-tags { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; overflow: hidden; }
+.node-tags .tag { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node-head-row > .seg { flex: none; white-space: nowrap; }
 .node-title { flex: 1 1 200px; min-width: 0; display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; }
 .badge { font-size: 10px; font-weight: 800; letter-spacing: .08em; padding: 4px 8px; border-radius: 6px; color: #fff; }
 .badge.oop { background: var(--oop); }
@@ -373,7 +383,11 @@ input.flop-filter { width: 100%; margin-top: 5px; height: 22px; padding: 0 6px; 
 .cell.on-fill .lbl, .cell.on-fill .val { color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, .45); }
 .cell:hover { box-shadow: inset 0 0 0 2px var(--text-2); z-index: 1; }
 .cell.sel { box-shadow: inset 0 0 0 2px var(--text); z-index: 2; }
-.matrix-note { position: absolute; left: 0; right: 0; bottom: -22px; text-align: center; font-size: 11px; color: var(--text-3); }
+.matrix-foot { position: absolute; left: 0; right: 0; bottom: -24px; height: 18px; display: flex; align-items: center; gap: 12px; }
+.matrix-note { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.matrix-opt { flex: none; display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-3); cursor: pointer; user-select: none; }
+.matrix-opt:hover { color: var(--text-2); }
+.matrix-opt input { margin: 0; width: 13px; height: 13px; accent-color: var(--accent); cursor: pointer; }
 .matrix.stale { opacity: .55; filter: saturate(.7); transition: opacity .2s; }
 .matrix.raw { display: block; overflow: auto; font-family: var(--mono); font-size: 11px; white-space: pre; background: var(--surface); border-radius: var(--radius); padding: 12px; }
 
@@ -726,8 +740,8 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 
 /* ------------------------------------------------------------------ re-solve (#117) */
 
-.node-head #btn-resolve { flex: none; }
-.node-head #btn-resolve.active { border-color: var(--accent); color: var(--accent); }
+.node-actions #btn-resolve { flex: none; }
+.node-actions #btn-resolve.active { border-color: var(--accent); color: var(--accent); }
 select { height: 32px; padding: 0 8px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); }
 .study-main { position: relative; }
 .tag.link { cursor: pointer; }
@@ -744,29 +758,40 @@ select { height: 32px; padding: 0 8px; background: var(--surface-2); border: 1px
 .rs-x { margin-left: auto; width: 26px; height: 26px; border: 0; border-radius: 50%; background: none; color: var(--text-3); font-size: 18px; line-height: 1; cursor: pointer; }
 .rs-x:hover { background: var(--hover); color: var(--text); }
 .rs-row { display: flex; align-items: center; gap: 8px; }
-.rs-sizes-in { flex: 1; min-width: 0; height: 38px; font: 600 15px var(--mono); letter-spacing: .02em; }
-.rs-row > .btn.primary { height: 38px; padding: 0 22px; font-size: 14px; }
-.rs-hint { margin: -2px 0 4px; }
-.rs-find { padding-top: 10px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); }
-.rs-find select { height: 30px; }
-.rs-find #rs-candidates { flex: 1; min-width: 80px; height: 30px; }
-.rs-find .rs-ai { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 12px; }
-.rs-find .btn { height: 30px; }
+/* #630: the two ways in as tabs, then each step's buttons in a footer with the primary one at the right */
+.rs-tabs { align-self: flex-start; }
+.rs-body { display: flex; flex-direction: column; gap: 6px; }
+.rs-body .field { margin: 0; }
+.rs-sizes-in { width: 100%; min-width: 0; height: 38px; font: 600 15px var(--mono); letter-spacing: .02em; }
+.rs-hint { margin: 0; }
+.rs-find-row { font-size: 12.5px; color: var(--text-2); }
+.rs-find-row select { height: 32px; }
+.rs-find-row #rs-candidates { flex: 1; min-width: 80px; height: 32px; font-family: var(--mono); }
+label.check.rs-ai { margin: 0; font-size: 12px; }
 .rs-word { flex: none; }
 .rs-more { border-top: 1px solid var(--border); padding-top: 8px; }
+.rs-more .rs-acc { max-width: 150px; margin: 8px 0 4px; }
+.rs-more .hint { margin: 4px 0; }
+.rs-actions { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
+.rs-actions-left, .rs-actions-right { display: flex; align-items: center; gap: 8px; }
+.rs-actions-right { margin-left: auto; }
+.rs-actions .btn { height: 32px; padding: 0 16px; }
+.rs-done { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; font-weight: 600; }
+.rs-check { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--ok); color: #fff; font-size: 11px; }
+.rs-chips .chip { display: inline-block; padding: 1px 8px; margin-right: 4px; border-radius: 10px; background: var(--surface-3); font-weight: 600; font-size: 12px; }
 .rs-more summary { cursor: pointer; font-size: 12px; color: var(--text-3); list-style: none; }
 .rs-more summary::-webkit-details-marker { display: none; }
 .rs-more summary::before { content: "›"; display: inline-block; width: 12px; transition: transform .15s; }
 .rs-more[open] summary::before { transform: rotate(90deg); }
 .rs-more summary:hover { color: var(--text-2); }
 .rs-more .rs-sizes { margin-top: 8px; }
-.rs-acc-row { display: grid; grid-template-columns: 130px 1fr; gap: 12px; align-items: end; margin-top: 8px; }
-.rs-acc-row .hint { margin: 0 0 6px; }
 .rs-state { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
 .rs-progress-line { display: flex; align-items: center; gap: 10px; }
 .rs-progress-line .rs-bar { flex: 1; }
 .rs-shown { font-size: 11px; font-weight: 600; color: var(--ok); }
-.rs-foot { margin: 2px 0 0; font-size: 11px; }
+.rs-foot-note { margin: 0; font-size: 11px; }
+.rs-context { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px; color: var(--text-2); font-size: 12px; }
+.rs-context b { color: var(--text); }
 .rs-bar { height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .rs-bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 .rs-bar.indet span { width: 30% !important; animation: indet 1.2s ease-in-out infinite; }
@@ -880,7 +905,6 @@ select { height: 32px; padding: 0 8px; background: var(--surface-2); border: 1px
 label.check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); margin: 10px 0 2px; cursor: pointer; }
 label.check input { accent-color: var(--accent); }
 #preview-info:empty { display: none; }
-#live-tag { margin-left: 6px; }
 
 /* Fast preview: the Build view's progress line during the wait for a readable strategy (preview.js) */
 #preview-info { min-height: 0; }

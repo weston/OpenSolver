@@ -148,8 +148,8 @@ makensis -V2 -DVERSION="$VERSION" -DVERSION4="$VERSION4" -DSTAGE="$(cygpath -w "
   "$(cygpath -w "$HERE/installer.nsi")"
 name=$(basename "$SETUP")
 (cd dist && printf '%s  %s\n' "$(sha256sum < "$name" | cut -d' ' -f1)" "$name" > "$name.sha256")
-# The update manifest the installed apps read (launcher.cpp, "updates"): `make publish-windows-installer`
-# puts it in installers/windows/latest.txt with the installer.
+# The update manifest the installed apps read (launcher.cpp, "updates"): CI publishes it with the installer
+# to the windows-latest release on every push to main (#659).
 {
   echo "version $VERSION"
   echo "built $BUILT"

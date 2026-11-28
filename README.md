@@ -23,7 +23,7 @@ downloads the installer, opens it and quits, and you follow the installer's step
 Install and run OpenSolver on **64-bit Windows 10 or 11** with a processor from about 2013 or later
 (one with AVX2: Intel Haswell, AMD Ryzen or Excavator, or newer). No administrator rights are needed.
 
-1. [Download the OpenSolver installer](https://github.com/weston/OpenSolver/raw/refs/heads/main/installers/windows/OpenSolver-0.1.0-windows-x64-setup.exe).
+1. [Download the OpenSolver installer](https://github.com/weston/OpenSolver/releases/download/windows-latest/OpenSolver-0.1.0-windows-x64-setup.exe).
 2. Open **Downloads** in File Explorer, double-click the installer, and follow the onscreen steps.
 3. Open **Start**, type **OpenSolver**, and press Enter. It opens in your web browser.
 
@@ -166,8 +166,9 @@ share the library and the job queue. What the viewer prints goes to
 `dist/OpenSolver-<version>-windows-x64-setup.exe` and a matching `.sha256`: a per-user installer that
 puts **OpenSolver** in `%LOCALAPPDATA%\Programs\OpenSolver` (#565). Like the macOS app, it is the
 solver and the [viewer](#viewer) with everything they need, so the PC it is installed on needs no
-compiler, no Python and no checkout. For 64-bit Windows 10 or 11 on a CPU with AVX2. The
-ready-to-install copy and its checksum are checked into [`installers/windows`](installers/windows/).
+compiler, no Python and no checkout. For 64-bit Windows 10 or 11 on a CPU with AVX2. CI builds the
+ready-to-install copy from every push to `main` that passes and publishes it, with its checksum, to the
+[`windows-latest`](https://github.com/weston/OpenSolver/releases/tag/windows-latest) release (#659).
 
 ```sh
 pacman -S mingw-w64-ucrt-x86_64-nsis     # once: the NSIS compiler (see Windows, below, for the rest)
@@ -218,14 +219,17 @@ viewer prints goes to `%LOCALAPPDATA%\OpenSolver\Logs\viewer.log` (**Show Log**)
   written only when that passes. `make test` checks, without building anything, that the app gets
   the same files as the macOS one and that the uninstaller removes each of its folders.
   `make windows-app` stages and runs the app without writing the installer.
-- **Updates.** As on the Mac: at startup the launcher reads [`installers/windows/latest.txt`](installers/windows/)
-  from `main` on GitHub (written by `build.sh` as `dist/windows-latest.txt`) and, when it names an
+- **Updates.** As on the Mac: at startup the launcher reads `latest.txt` from the
+  [`windows-latest`](https://github.com/weston/OpenSolver/releases/tag/windows-latest) release (written
+  by `build.sh` as `dist/windows-latest.txt`) and, when it names an
   installer whose source is later than the app's own (`-DOPENSOLVER_BUILT`, the commit's time), asks
   whether to install it. Yes downloads it to `%LOCALAPPDATA%\OpenSolver\Updates`, checks its
   SHA-256, closes OpenSolver (asking first while a solve or the job queue runs) and starts the
-  installer once the window has gone, since the installer will not replace a running OpenSolver. To
-  publish a build, `make windows-installer && make publish-windows-installer` and commit the three
-  files in `installers/windows`. `OPENSOLVER_NO_UPDATE_CHECK=1` turns the check off (the smoke test
+  installer once the window has gone, since the installer will not replace a running OpenSolver.
+  Publishing is CI's: each push to `main` whose Linux, macOS, cross-build and installer jobs pass goes
+  to the release (the `publish-windows-installer` job), never an older build over a newer one. Apps
+  installed before #659 read `installers/windows` on `main` instead, whose last installer reads from the
+  release. `OPENSOLVER_NO_UPDATE_CHECK=1` turns the check off (the smoke test
   sets it); `OPENSOLVER_UPDATE_URL` points it at another folder.
 - **Uninstalling:** Settings > Apps > Installed apps > OpenSolver > **Uninstall** (quit OpenSolver
   first), or silently `"%LOCALAPPDATA%\Programs\OpenSolver\Uninstall OpenSolver.exe" /S`. It

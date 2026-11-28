@@ -153,7 +153,9 @@ documentation; contains no PioSOLVER code.
 - **Update prompt** in the macOS app and on Windows: at startup each reads `installers/<os>/latest.txt`
   from `main` on GitHub and, when a later build is published, offers to install it (downloaded,
   checked against its SHA-256, started, and the app quits). `make publish-macos-pkg` /
-  `make publish-windows-installer` put a fresh build and its manifest in `installers/` (#581).
+  `make publish-windows-installer` put a fresh build and its manifest in `installers/` (#581). On
+  Windows, CI now publishes the installer of every push to `main` that passes to the `windows-latest`
+  release, which the app reads its updates from (#659).
 - Cross-compiles to Windows via MinGW (`make windows`).
 
 ### Fixed late in development

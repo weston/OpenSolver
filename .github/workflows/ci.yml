@@ -209,3 +209,65 @@ jobs:
           path: |
             dist/OpenSolver-*-windows-x64-setup.exe*
             dist/windows-latest.txt
+
+  # The installed apps update from the windows-latest release (packaging/windows/launcher.cpp, #659):
+  # each push to main whose builds and tests pass publishes its installer there. Native Windows is not
+  # waited for (its 3 known failures, #537). The installer named by its revision is what latest.txt
+  # points at, so an app reading the manifest mid-publish never gets a mismatched file; the plain name is
+  # for the README's download link. One publish at a time, and never an older build over a newer one.
+  publish-windows-installer:
+    name: Publish the Windows installer
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build-and-test, macos, windows-cross, windows-installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-windows-installer
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist
+
+      - name: Publish to the windows-latest release
+        run: |
+          set -euo pipefail
+          cd dist
+          field() { sed -n "s/^$1 //p" "$2" | tr -d '\r'; }
+          built=$(field built windows-latest.txt)
+          rev=$(field revision windows-latest.txt)
+          name=$(field file windows-latest.txt)
+          sha=$(field sha256 windows-latest.txt)
+          test -n "$built" && test -n "$rev" && test -n "$name"
+          echo "$sha  $name" | sha256sum -c -
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            published=0
+            if gh release download "$TAG" -p latest.txt -O current.txt 2> /dev/null; then
+              published=$(field built current.txt)
+            fi
+            if [ "${published:-0}" -ge "$built" ]; then
+              echo "the release already has a build from $published, not older than this one ($built)"
+              exit 0
+            fi
+          else
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "Windows: latest build of main" \
+              --notes "The Windows installer built from the latest push to main that passed CI. The app installed from it updates from here."
+          fi
+          versioned="${name%.exe}-${rev:0:12}.exe"
+          cp "$name" "$versioned"
+          sed "s/^file .*/file $versioned/" windows-latest.txt > latest.txt
+          gh release upload "$TAG" "$versioned" "$name" --clobber
+          gh release upload "$TAG" latest.txt --clobber
+          for old in $(gh release view "$TAG" --json assets -q '.assets[].name' | grep -E -- '-[0-9a-f]{12}\.exe$' | grep -vx "$versioned"); do
+            gh release delete-asset "$TAG" "$old" -y
+          done
+          gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+          gh release edit "$TAG" --notes "The Windows installer built from $rev, the latest push to main that passed CI. The app installed from it updates from here."
+          cat latest.txt

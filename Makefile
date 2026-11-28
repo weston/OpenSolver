@@ -376,7 +376,8 @@ windows-installer: $(WIN_INSTALLER_SOLVER)
 	VERSION=$(VERSION) WIN_ARCH="$(WIN_ARCH)" SOLVER=$(WIN_INSTALLER_SOLVER) packaging/windows/build.sh
 
 # The installer just built, with its update manifest, as the ready-to-install copy that installed apps
-# update to (installers/windows, read by the launcher at startup): commit the three files.
+# update to: CI publishes it to the windows-latest release on every push to main (#659). This copy into
+# installers/windows is only for apps from before that, which read their updates there.
 publish-windows-installer:
 	@test -f dist/windows-latest.txt || { echo "make windows-installer first"; exit 1; }
 	f=$$(sed -n 's/^file //p' dist/windows-latest.txt) && cp "dist/$$f" "dist/$$f.sha256" installers/windows/

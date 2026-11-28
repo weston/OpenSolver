@@ -6,7 +6,7 @@ A range set is one JSON object:
     {"schema": 1, "kind": "preflop_ranges", "name": "...", "source": "...",
      "seats": ["UTG", "MP", "CO", "BTN", "SB", "BB"],      preflop action order
      "blinds": {"SB": 0.5, "BB": 1}, "ante": 0, "stack": 100,   big blinds
-     "weights": "range",
+     "weights": "range", "rake": {"percent": 5, "cap": 2.5},   optional: what the ranges were solved for
      "nodes": [{"line": ["CO R2.25", "BB R9.25"], "actor": "CO",
                 "actions": {"C": "<range>", "R20.25": "<range>", "A": "<range>", "F": "<range>"}}, ...]}
 
@@ -205,13 +205,13 @@ ACTION_RE = re.compile(r"^(F|X|C|A|R\d+(?:\.\d+)?)$")
 def pio_action(token):
     """A PioSOLVER file name's action word as F / X / C / A / R<bb>."""
     low = token.lower()
-    if low == "fold":
+    if low in ("fold", "folds"):
         return "F"
-    if low in ("call", "limp"):
+    if low in ("call", "calls", "limp", "limps"):
         return "C"
-    if low == "check":
+    if low in ("check", "checks"):
         return "X"
-    if low in ("allin", "all-in", "shove", "jam"):
+    if low in ("allin", "all-in", "shove", "shoves", "jam", "jams"):
         return "A"
     m = re.fullmatch(r"(\d+(?:\.\d+)?)bb", low)
     if m:
@@ -239,7 +239,9 @@ def import_pio_folder(folder, name=None, stack=100.0, seats=None, blinds=(0.5, 1
     if not os.path.isdir(folder):
         raise RangeSetError(f"no folder {folder}")
     by_node = {}
+    owner = {}  # (line, actor, action) -> whether its file was in the actor's own folder
     seen = []
+    differing = []
     for dirpath, _, files in os.walk(folder):
         for f in sorted(files):
             if not f.lower().endswith(".txt"):
@@ -260,11 +262,25 @@ def import_pio_folder(folder, name=None, stack=100.0, seats=None, blinds=(0.5, 1
             line = tuple(f"{s} {a}" for s, a in steps[:-1])
             actor, action = steps[-1]
             node = by_node.setdefault((line, actor), {})
+            # a folder may hold copies of other seats' files (what its seat faces): the same file twice is
+            # one; two that differ keep the one in the actor's own folder (<folder>/<seat>/...)
+            top = os.path.relpath(dirpath, folder).replace(os.sep, "/").split("/")[0]
+            mine = top == actor
             if action in node:
-                raise RangeSetError(f"{f}: a second file for {actor} {action} after {' '.join(line) or 'nothing'}")
+                if node[action] != compact:
+                    differing.append(f)
+                    if not mine or owner[(line, actor, action)]:
+                        continue
+                elif not mine or owner[(line, actor, action)]:
+                    continue
             node[action] = compact
+            owner[(line, actor, action)] = mine
     if not by_node:
         raise RangeSetError(f"no range files in {folder}")
+    if differing:
+        print(f"  {len(differing)} files have a copy in another seat's folder that differs (that seat's own view, as some "
+              f"folders keep them); the one in the actor's folder kept: "
+              f"{', '.join(sorted(set(differing))[:5])}{' ...' if len(set(differing)) > 5 else ''}", file=sys.stderr)
     order = _seat_order(seen, seats)
     if order == ["SB", "BB"]:  # heads-up the small blind is the button, and goes by BTN
         order = ["BTN", "BB"]
@@ -281,7 +297,27 @@ def import_pio_folder(folder, name=None, stack=100.0, seats=None, blinds=(0.5, 1
             "source": os.path.abspath(folder), "seats": order, "blinds": blind_seats, "ante": ante,
             "stack": stack, "weights": "strategy", "nodes": nodes}
     data["weights"] = detect_weights(data)
+    fill_folds(data)
     return data
+
+
+def fill_folds(data):
+    """Decisions with no fold file (some folders leave out the folds of opens and of the calls of an open):
+    the fold is what the actor had before (their range, or every hand at their first decision; with
+    "strategy" weights every hand) less what the other actions take. Not for a big blind facing only
+    limps, who checks."""
+    nodes = {(tuple(n["line"]), n["actor"]): n for n in data["nodes"]}
+    bb = data["seats"][-1]
+    for n in data["nodes"]:
+        if "F" in n["actions"] or "X" in n["actions"]:
+            continue
+        raised = any(step.split(" ")[1][0] in "RA" for step in n["line"])
+        if n["actor"] == bb and not raised:
+            continue
+        prev = _previous(nodes, n["line"], n["actor"])
+        before = parse_range(prev[0]["actions"][prev[1]]) if data["weights"] == "range" and prev else [1.0] * len(COMBOS)
+        taken = _sums(n)
+        n["actions"]["F"] = format_range([max(0.0, b - t) for b, t in zip(before, taken)])
 
 
 POT_TYPES = ["SRP", "3BP", "4BP", "5BP", "6BP"]
@@ -429,10 +465,11 @@ def main(argv=None):
     imp.add_argument("--ante", type=float, default=0.0, help="each seat's ante in big blinds (default 0)")
     imp.add_argument("--library", default=os.path.expanduser("~/.wsolver/library"), help="library root")
     imp.add_argument("--out", help="write the JSON here instead of into the library")
+    imp.add_argument("--rake", help="the rake the ranges were solved for: percent and cap in big blinds (5,2.5)")
     pots = sub.add_parser("import-pots", help="import a heads-up folder per pot type (SRP/OOP.txt, SRP/IP.txt, 3BP/...)")
     pots.add_argument("folder")
     pots.add_argument("--sizes", required=True, help="each raise in big blinds in all: open, 3-bet, 4-bet, ... (2.5,10,25,50)")
-    for flag in ("--name", "--stack", "--blinds", "--ante", "--library", "--out"):
+    for flag in ("--name", "--stack", "--blinds", "--ante", "--library", "--out", "--rake"):
         pots._add_action(next(x for x in imp._actions if flag in x.option_strings))
     a = p.parse_args(argv)
     blinds = tuple(float(x) for x in a.blinds.split(","))
@@ -440,6 +477,9 @@ def main(argv=None):
         data = import_pot_folder(a.folder, [float(x) for x in a.sizes.split(",")], a.name, a.stack, blinds=blinds, ante=a.ante)
     else:
         data = import_pio_folder(a.folder, a.name, a.stack, a.seats.split(",") if a.seats else None, blinds, a.ante)
+    if a.rake:
+        pct, cap = (float(x) for x in a.rake.split(","))
+        data["rake"] = {"percent": pct, "cap": cap}
     check_range_set(data)
     print(describe(data))
     problems = mismatches(data)

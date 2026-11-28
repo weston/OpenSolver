@@ -66,6 +66,7 @@ class PreflopRangesTest(unittest.TestCase):
     def test_actions(self):
         self.assertEqual([pr.pio_action(a) for a in ("Fold", "Call", "Check", "AllIn", "2.25bb", "10.0bb")],
                          ["F", "C", "X", "A", "R2.25", "R10"])
+        self.assertEqual([pr.pio_action(a) for a in ("folds", "calls", "checks", "allin", "jams")], ["F", "C", "X", "A", "A"])
         with self.assertRaises(pr.RangeSetError):
             pr.pio_action("Raise")
 
@@ -81,6 +82,27 @@ class PreflopRangesTest(unittest.TestCase):
         self.assertEqual(nodes[((), "BTN")]["actions"], {"R2.5": "AA,KK,QQ:0.5,AKs", "F": "QQ:0.5,JJ,22"})
         self.assertEqual(nodes[(("BTN R2.5", "SB R10"), "BTN")]["actions"]["F"], "")
         self.assertEqual(pr.mismatches(data), [])  # every decision adds up to the range before it
+
+    def test_copies(self):
+        # another seat's folder holding a copy of SB's 3-bet (what it faces): the same file once
+        shutil.copy(os.path.join(self.folder, "SB", "BTN_2.5bb_SB_10.0bb.txt"), os.path.join(self.folder, "BB"))
+        data = pr.import_pio_folder(self.folder)
+        self.assertEqual(len(data["nodes"]), 4)
+        # a copy that differs: the actor's own folder wins
+        with open(os.path.join(self.folder, "BB", "BTN_2.5bb_SB_10.0bb.txt"), "w") as f:
+            f.write("22")
+        nodes = {(tuple(n["line"]), n["actor"]): n["actions"] for n in pr.import_pio_folder(self.folder)["nodes"]}
+        self.assertEqual(nodes[(("BTN R2.5",), "SB")]["R10"], "AA")
+
+    def test_missing_folds(self):
+        # no fold files for the open or BB's response (as some folders have them): rebuilt from the rest
+        for name in ("BTN/BTN_Fold.txt", "BB/BTN_2.5bb_BB_Fold.txt"):
+            os.remove(os.path.join(self.folder, *name.split("/")))
+        data = pr.import_pio_folder(self.folder)
+        nodes = {(tuple(n["line"]), n["actor"]): n["actions"] for n in data["nodes"]}
+        self.assertEqual(combos(nodes[((), "BTN")]["F"]), 1326 - combos("AA,KK,QQ:0.5,AKs"))
+        self.assertEqual(combos(nodes[(("BTN R2.5",), "BB")]["F"]), 1326 - combos("KK,QQ,JJ"))
+        self.assertEqual(pr.mismatches(data), [])
 
     def test_strategy_weights_and_mismatches(self):
         # BTN's response to the 3-bet as frequencies (each hand's add up to 1), not ranges

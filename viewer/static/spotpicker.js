@@ -290,7 +290,7 @@ async function openSet(name, line = [], pick = true) {
 }
 
 /** Put the picker in panel (above the range editors) and body (beside them, for the strategy grid).
- *  apply(spot, set) gets each heads-up flop the line reaches while the source is Preflop; layout("grid" |
+ *  apply(spot, set) gets each heads-up flop the line reaches while the source is Preset; layout("grid" |
  *  "ranges") says which of the grid and the editors to show. Resolves to whether there are range sets. */
 export async function mountSpotPicker(panel, body, apply, layout, source = () => {}) {
   hooks = { apply, layout, source };
@@ -310,7 +310,7 @@ export async function mountSpotPicker(panel, body, apply, layout, source = () =>
 }
 
 /** The ranges are no longer the line's (Custom, changed by hand, or a saved spot's): the editors show and
- *  the line greys out, nothing else moving, until an action is picked or Preflop chosen. */
+ *  the line greys out, nothing else moving, until an action is picked or Preset chosen. */
 export function detachLine() {
   if (!active) return;
   active = false;
@@ -319,7 +319,7 @@ export function detachLine() {
   else hooks.source("custom");
 }
 
-/** The line's ranges again (Preflop chosen). */
+/** The line's ranges again (Preset chosen). */
 export function attachLine() {
   if (h) show(h, true);
 }

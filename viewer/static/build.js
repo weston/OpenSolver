@@ -376,7 +376,7 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 // The Ranges card's preflop line (spotpicker.js) fills both ranges, the pot and the stack at each
 // heads-up flop it reaches; while it is open the deciding seat's strategy grid stands where the editors
 // are. Custom, a range changed by hand, or a saved spot's ranges grey the line out (the editors show,
-// nothing else moves) until Preflop is chosen or an action picked.
+// nothing else moves) until Preset is chosen or an action picked.
 function showSource(source) {
   const seg = $("range-source");
   seg.classList.toggle("hidden", !source);

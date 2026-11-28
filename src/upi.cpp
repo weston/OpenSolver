@@ -633,11 +633,17 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
           }
         }
         // Two iterations timed one device after the other: 19 and 20, where the CPU prunes (from 17) and one
-        // of them adds to the sampled average; or the second and third of a solve that resumes later.
+        // of them adds to the sampled average; or the second and third of a solve that resumes later. A device
+        // that times its own passes (#589) is measured with both at work, over four iterations from 19 (from the
+        // fourth of a resumed solve, once the GPU's clocks are up): timed alone, Metal's passes took twice their
+        // time in the solve, and gave 0.58 where 0.7-0.75 was fastest (M1 Ultra, 3BP).
         if (done == 0) hybrid_first_tick = tick;
         const bool late = hybrid_first_tick > 18;
-        const bool measure = hybrid && !fixed_share && (late ? done == 1 || done == 2 : tick == 19 || tick == 20);
-        const bool decide = measure && (late ? done == 2 : tick == 20);
+        const bool concurrent = hybrid && hybrid->times_passes();
+        const long long window = concurrent ? 4 : 2, from = late ? (concurrent ? 3 : 1) : 19;
+        const long long at = late ? done : tick;
+        const bool measure = hybrid && !fixed_share && at >= from && at < from + window;
+        const bool decide = measure && at == from + window - 1;
         if (measure) {
           if (!solver_->hybrid_measure) solver_->hybrid_device_seconds = solver_->hybrid_cpu_seconds = 0;
           solver_->hybrid_measure = true;
@@ -648,8 +654,8 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
         if (decide) {
           solver_->hybrid_measure = false;
           // per pass: the device's time for its share g * share, the CPU's c * (1 - share); even at g * s = c * (1 - s)
-          const double g = solver_->hybrid_device_seconds / std::max(share, 1e-3);
-          const double c = solver_->hybrid_cpu_seconds / std::max(1 - share, 1e-3);
+          const double g = solver_->hybrid_device_seconds / window / std::max(share, 1e-3);
+          const double c = solver_->hybrid_cpu_seconds / window / std::max(1 - share, 1e-3);
           const double best = g + c > 0 ? std::clamp(c / (g + c), 0.05, 0.95) : share;
           const double now_s = std::max(g * share, c * (1 - share)), even = g * c / std::max(g + c, 1e-12);
           if (std::getenv("WSOLVER_HYBRID_DEBUG"))
@@ -1641,9 +1647,7 @@ void Upi::register_commands() {
     // v4_gpu is the GPU on any platform; v4_metal, its first name, stays for Apple Silicon clients
     if (gpu_available()) {
       algorithms += "\nv4_gpu,DCFR," + gpu_name() + ", unpruned postflop traversal";
-#if !(defined(__APPLE__) && defined(__aarch64__))
       algorithms += "\nv4_hybrid,DCFR," + gpu_name() + " and the CPU, each solving some of the turn subtrees";
-#endif
 #if defined(__APPLE__) && defined(__aarch64__)
       algorithms += "\nv4_metal,DCFR,Apple GPU (Metal), unpruned postflop traversal";
 #endif

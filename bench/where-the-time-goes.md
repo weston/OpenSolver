@@ -617,6 +617,25 @@ their sampling noise is not averaged away.
   each over the board's ~3,000-entry table and the opponent's 963 reaches, ~250,000 a pass), not the value
   rows around them.
 
+## The GPU kernels' node copies out of scratch memory (#640)
+
+Radeon GPU Analyzer 2.15 (GPUOpen, `rga -s opencl -c gfx1200 -a analysis.csv kernels.cl` on
+build/opencl_kernels.inc's text, with `-cl-std=CL1.2 -cl-fp32-correctly-rounded-divide-sqrt` and
+`#define __OPENCL_VERSION__ 120` in front) gives each kernel's registers, LDS and scratch for the RX 9060
+XT. Registers were not the limit (84 VGPRs for `river_betting_round`, 119 the most, of 256), but every hot
+kernel used 88-172 bytes of scratch a work-item: the private `TraversalNode` copy (84 bytes) stored at the
+kernel's start so that `n.reach_offset[1 - q.p]` or `n.win[q.p]` could index it at run time, ~22 KB of
+scratch writes a 256-wide work-group. Those two-element arrays are now read with a select (`PICK`): no
+scratch in any kernel SRP runs (the `_wide` variants keep theirs, their own arrays), and fewer registers
+(`terminal` 23 -> 15, `river_call_fold` 47 -> 32, `update_values` 37 -> 30).
+
+HUNL SRP's GPU share over 15 iterations (`WSOLVER_GPU_PROFILE=1`, idle machine): kernels 4.25 -> 3.32 s
+(-22%): `update_values` 1.02 -> 0.70, `river_betting_round` 1.39 -> 1.12, `river_call_fold2` 0.75 -> 0.59,
+`propagate_reach` 0.39 -> 0.31, `terminal2` 0.33 -> 0.27 s. The SRP solve to 0.3% on CPU and GPU: 53.3 /
+52.6 s -> 46.8 / 46.1 s (229 iterations each, the same exploitability); 3BP on the GPU alone 5.5 -> 4.9 s
+(on CPU and GPU unchanged at 3.56 s: its CPU half sets the pace). The same pattern is in postflop.metal; not
+measured there.
+
 ## River showdowns two to a work-group on the GPU (#628)
 
 HUNL SRP's GPU share (hybrid, 50%, RX 9060 XT) over 15 iterations, `WSOLVER_GPU_PROFILE=1`: 4.6 s of
@@ -744,6 +763,38 @@ the first compiles the Metal kernels (4BP on the GPU alone: 0.83 s first, 0.63 s
 - Not done: a 16-bit tree solves on the CPU. On ARM `small_strats auto` keeps float32 wherever it fits, and a
   float32 copy of the GPU's share beside a 16-bit tree costs more memory than the float32 tree in place.
 
+## The Apple hybrid's GPU share in 16-bit words (#646)
+
+Apple M4 (10 GPU cores, 16 GB), the default hybrid (fixed 75% share, #631) to 0.3% of pot, the viewer's Smart
+HUNL 3BP trees (2.5 GB float32). Peak memory is `/usr/bin/time -l`'s peak footprint.
+
+| flop | main | 16-bit share | GPU alone (`v4_gpu`) |
+|---|---|---|---|
+| AhKd3c | 9.00 s, 125 it, 2.24 GB | **7.38 s**, 125 it, 4.12 GB | 8.02 s, 123 it, 5.85 GB |
+| Qs8h4d | 9.62 s, 131 it | **7.84 s**, 131 it | |
+| 9c7d2h | 9.00 s, 121 it | **7.31 s**, 121 it | |
+| AhKd3c, timed share (`v4_hybrid`) | 8.89 s | **7.48 s** | |
+
+- **Why it pays here:** the M4's CPU and GPU share ~120 GB/s, and both sides are at it. The hybrid bound the tree's
+  float32 rows, so its GPU share moved twice the bytes of a GPU-alone solve: at a 100% share it took 9.7 s against
+  `v4_gpu`'s 8.0 s. (The PC's discrete GPU gained ~1% from the same, #599: its share was not the limit.)
+- **How:** packed arrays of the GPU's rows (its turn subtrees' storage ranges and the shared one-action rows), the
+  plan's storage offsets remapped into them while they are in use, and converted back into the tree's rows when it
+  publishes. Regrets and sums switch together, when the solve's schedule has both (iteration 9 to 1024). The CPU's
+  share stays float32 (the whole-tree emulation of the GPU's rounding is skipped there), and a hybrid that ends up
+  on the CPU alone drops the 16-bit schedule, so it solves as before.
+- **The reports** read the sums where the regrets go; a pass over fp16 sums needs kernels whose regret word is
+  fp16 (`WSOLVER_SUMS_AS_REGRETS`). Without them the reports read fp16 sums as bfloat16 regrets and the solve never
+  saw its target.
+- **Memory:** the words take a quarter of the tree at a 75% share, and converting makes every page of the tree's
+  rows resident. They are used only where the workspace, the words and all the tree's rows fit the free memory
+  when the device is made: the 7.2 GB float32 SRP spot on this 16 GB Mac needs 11.7 GB of 11.5 free and stays
+  float32 (with the words it took 35.4 s against 42.0 s, at an 11.8 GB peak).
+- **Strategies:** the flop strategy is at most 1.1 points (mean 0.02) from main's hybrid, which is itself 1.7 / 3.6
+  points from the CPU / the GPU alone.
+- **Found on the way (#644):** the CPU's own turn roots were listed against the device's address; a rebuilt device
+  at the same address kept the old share's list, and HUNL 3BP's timed share ran 9.5 s instead of 6.8 s.
+
 ## Metal on the M4: the river by board, and where its time goes (#627)
 
 Apple M4 (10 GPU cores, 16 GB), `v4_gpu`, HUNL 3BP (`bench` 3BP spot, 2.5 GB float32 estimate; bfloat16
@@ -764,6 +815,45 @@ updates) 0.61 s; without the prefix scans 2.05 s; without both 0.34 s. The scans
 per-hand loop moves ~1.1-1.3 GB a pass (the owner's 5-6 rows read and written, the opponent's read) in ~12 ms,
 near the M4's memory bandwidth. So batching a board's showdown scans (the PC's next idea for SRP's
 `terminal` work) would not pay on Metal. (On a 16 GB Mac the Smart SRP is a 16-bit tree, so it solves on the CPU.)
+
+## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
+
+M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.
+Hybrid runs use a fixed share (`WSOLVER_HYBRID=0.75`) and reports every 5 iterations, so iteration counts are
+deterministic; another solver shared the machine, so wall times here are rough. Each idea was killed or kept
+by its cheapest experiment, from prototypes that were not merged.
+
+- **Kept: the equity prior on every device (#634).** #606's prior ran on `v4_gpu` only, so Apple's default
+  hybrid and the CPU started without it. Iterations to 0.3% on SRP: hybrid A♥3♣Q♦ 222 -> 201, K♣8♦2♥
+  228 -> 204, J♥9♣4♦ 233 -> 202; CPU A♥3♣Q♦ 229 -> 208. Its weight (5) is already best: 2 / 12 / 30 give
+  217 / 271 / 537 on the hybrid's A♥3♣Q♦, so a prior this coarse cannot be trusted more.
+- **Ruled out: more passes for the river subgames that hold the exploitability ("multi-rate rivers").**
+  Measured at each report on 3BP (CPU, isomorphism off so every runout weighs the same): each river root's
+  local gain from deviating there alone, Σ_h reach_h (BR_h − EV_h), against its subtree's rows. River-local
+  gaps are 14% of the exploitability at iteration 10 and ~49% from iteration 60 on; the rest is the flop
+  and turn. They are only moderately concentrated: the river roots with the most gap per row hold 6-9% of
+  it in 1% of the rows, 20-26% in 5%, 62-73% in 25%, 90-93% in 50%. With gap ∝ iterations^-κ, the best
+  static rate per root (∝ (gap / rows)^(1/(κ+1))) does the river's work in 0.82-0.86x at κ 2-3, so
+  0.84-0.88x of a solve, before any cost from stale reaches. And most of that comes from visiting the
+  cold half of the rivers half as often, close to the river-card sampling ruled out above.
+- **Ruled out: both players' river passes in one visit ("river-major").** The first pass also ran the
+  other player's update on each river subtree, against the traverser's reach from its *old* flop and
+  turn strategy, caching its values for the second pass. That saves a regret matching per node and a
+  cold read of the rows. 3BP on the CPU: level with the baseline to iteration 10, then a floor of ~50-100
+  chips from iteration 60 (baseline 57 -> 5.9) and 975 iterations to the target against 125. The flop
+  and turn must see the river values of the updated strategy.
+- **The GPU is partly idle, not saturated.** Two `v4_gpu` 3BP solves at once (4 CPU threads each) end
+  at 5.8 and 7.6 s against 5.0-5.4 s alone: 1.37x the throughput, so ~25-30% of one solve's GPU time
+  is idle. The hybrid balances on 3BP (per pass: GPU 8.4 ms, CPU 9.9 ms, ~11 ms with the flop), so
+  filling that idle time is worth at most ~1.2x of a hybrid solve.
+- **`bench/run.py` does not measure the default solve (#635).** It sends `go <max_seconds> seconds`, and a timed
+  `go` is not an accuracy solve (`Upi::start_solver`: `accuracy_solve` needs no steps and no seconds):
+  averaging is dense, and the prior, bfloat regrets and late pairs are off. The viewer sends a plain `go`.
+  Compare against the viewer's path when a change touches any of those.
+- **Large float32 trees solve on the CPU only (#636).** The bench's plain-`build_tree` `hunl_srp` preset
+  (5,962,831 nodes, 34 GB) exceeds `PostflopSolve`'s 32-bit index checks, which are on the whole tree
+  even for the hybrid's share: 235 s on the CPU, where the Smart SRP's 3.3x hybrid ratio would put it
+  near 75 s.
 
 ## Showdown terminals per river subtree, measured on arm64 (#186)
 

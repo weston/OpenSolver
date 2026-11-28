@@ -357,9 +357,11 @@ void Solver::prepare_equity_prior() {
   equity_prior_pending_ = std::popcount(suits) == 3 && std::popcount(ranks) == 3;
 }
 
-void Solver::apply_equity_prior(bool metal_accuracy_solve) {
-  if (!std::exchange(equity_prior_pending_, false) || !metal_accuracy_solve || g_.iterations ||
-      !bfloat_regrets() || !uses_sampled_averaging() || g_.payoff().rake_frac != 0) return;
+// Any device: the seeded regrets are the tree's own, which the CPU, the GPU and the hybrid all start from.
+// bfloat_regrets() is the GPU's form of the same 0.3% target (#606), which the tests elect directly.
+void Solver::apply_equity_prior(bool accuracy_solve) {
+  if (!std::exchange(equity_prior_pending_, false) || !accuracy_solve || g_.iterations ||
+      !(bfloat_regrets() || prior_target_) || !uses_sampled_averaging() || g_.payoff().rake_frac != 0) return;
   StrengthModel model(g_);
   PriorSolver solver(g_, model);
   solver.train();

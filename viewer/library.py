@@ -6,6 +6,7 @@ Layout under the library root (default ~/.wsolver/library, overridable with
 
     <root>/ranges/<folder>/<Name>.txt      solver range syntax, one file per range
     <root>/configs/<folder>/<Name>.json    build-form config, JSON with "schema": 1
+    <root>/preflop/<folder>/<Name>.json    preflop range set (preflop_ranges.py, #643)
 
 Names are '/'-separated paths of folder components, e.g. "BTN vs BB/SRP/BB call".
 Folders exist only as directories on disk. Files are human-readable so users can
@@ -23,8 +24,10 @@ import tempfile
 import threading
 import time
 
+import preflop_ranges
+
 SCHEMA = 1
-KINDS = {"range": "ranges", "config": "configs", "sim": "simulations"}
+KINDS = {"range": "ranges", "config": "configs", "sim": "simulations", "preflop": "preflop"}
 def _replace(src, dst):
     """os.replace, retried for ~2 s on Windows sharing violations: there a file another thread is replacing
     or reading at that moment can't be replaced, which is a wait, not a failure (#369)."""
@@ -37,7 +40,7 @@ def _replace(src, dst):
             time.sleep(0.02)
 
 
-EXT = {"range": ".txt", "config": ".json", "sim": ".cfr"}
+EXT = {"range": ".txt", "config": ".json", "sim": ".cfr", "preflop": ".json"}
 MAX_NAME = 200
 MAX_COMPONENT = 100
 MAX_CONTENT = 1 << 20  # 1 MB; ranges and configs are far smaller
@@ -253,11 +256,16 @@ class Library:
         path = self._existing_file(kind, name)
         with open(path, "r", encoding="utf-8") as f:
             text = f.read()
-        if kind == "config":
+        if kind in ("config", "preflop"):
             try:
                 data = json.loads(text)
             except json.JSONDecodeError:
-                raise LibraryError("config is not valid JSON") from None
+                raise LibraryError(f"{kind} is not valid JSON") from None
+            if kind == "preflop":
+                try:
+                    return preflop_ranges.check_range_set(data)
+                except preflop_ranges.RangeSetError as e:
+                    raise LibraryError(str(e)) from None
             return self._check_config(data)
         return text
 
@@ -268,6 +276,11 @@ class Library:
             raise LibraryError("use the simulation save operation")
         if kind == "config":
             text = self._config_text(content)
+        elif kind == "preflop":
+            try:
+                text = json.dumps(preflop_ranges.check_range_set(content), separators=(",", ":")) + "\n"
+            except preflop_ranges.RangeSetError as e:
+                raise LibraryError(str(e)) from None
         else:
             if not isinstance(content, str) or not content.strip():
                 raise LibraryError("range content must be non-empty text")

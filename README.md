@@ -765,11 +765,10 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
     combos). At chance nodes the strip becomes a card picker, and the matrix keeps showing the
     last decision.
   - the 13×13 matrix, each box split by action frequency. Strategy, Range and EV modes; OOP/IP for
-    the latter two. **Normalize heights** (under the matrix, on by default, #630) fills every box in
-    Strategy and EV mode, so the mix stays readable at a node few hands reach; in Range mode it scales
-    the heights to the heaviest class. Hands under 1% of the heaviest stay slivers. Off: **bar height
-    is the hand's weight in the acting player's range at the node**, so rarely reached hands show
-    short bars.
+    the latter two. **Bar height is the hand's weight in the acting player's range at the node.**
+    **Normalize heights** (under the matrix, on by default, #630) scales all of them by one factor so
+    the heaviest class fills its box and the others keep their proportions: at a node few hands reach,
+    the boxes are no longer all slivers. Off: the weights as they are.
   - the node head: who acts and the Strategy / Range / EV switch on top; below, what you can do
     here (Sizes…, Solve further…, Lock…, Drill here) and then the node's state (Custom sizes, Locked,
     a solve running), so a tag that comes or goes moves no button (#630).

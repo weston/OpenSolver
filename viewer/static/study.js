@@ -740,7 +740,7 @@ function renderMatrix() {
     const acts = actionsOf(d, pi);
     const blocked = blockedBy(boardOf(d.node));
     const weights = cells.map((x) => classWeight(d.reach, x.cls, blocked));
-    const boxes = boxHeights(weights, S.mode);
+    const boxes = boxHeights(weights);
     cells.forEach((x, ci) => {
       const cw = weights[ci];
       if (cw.combos <= 0) { x.c.classList.add("blank"); x.c.classList.remove("on-fill"); x.fill.style.height = "0"; x.val.textContent = ""; return; }
@@ -764,7 +764,7 @@ function renderMatrix() {
     const evd = S.mode === "ev" ? S.ev[pl] : null;
     const pot = potOf(n) || 1;
     const weights = cells.map((x) => classWeight(w, x.cls, blocked));
-    const boxes = boxHeights(weights, S.mode);
+    const boxes = boxHeights(weights);
     cells.forEach((x, ci) => {
       const cw = weights[ci];
       if (cw.combos <= 0) { x.c.classList.add("blank"); x.c.classList.remove("on-fill"); x.fill.style.height = "0"; x.val.textContent = ""; return; }
@@ -795,17 +795,14 @@ function renderMatrix() {
   markCatHl();
 }
 
-/** The boxes' heights (#630). Off: a class's weight at the node, so where few hands reach every box is a
- *  sliver. Normalize (the default): in Strategy and EV mode, which show a mix or an EV per hand, the whole
- *  box; in Range mode, where the heights are the information, the weight scaled to the heaviest class. A
- *  class under 1% of the heaviest stays a sliver either way, so hands that hardly reach here do not look
- *  like part of the range. `scaled`: the heights are not the weights. */
-function boxHeights(weights, mode) {
+/** The boxes' heights (#630): a class's weight at the node, so where few hands reach every box is a sliver;
+ *  with Normalize (the default) all of them scaled by one factor, so the heaviest class fills its box and the
+ *  others keep their proportions. `scaled`: the heights are not the weights. */
+function boxHeights(weights) {
   let top = 0;
   for (const cw of weights) if (cw.combos > 0 && cw.w > top) top = cw.w;
   if (!S.normalize || !(top > 0)) return { height: (cw) => cw.w, scaled: false };
-  if (mode === "range") return { height: (cw) => cw.w / top, scaled: top < 0.995 };
-  return { height: (cw) => (cw.w >= 0.01 * top ? 1 : cw.w / top), scaled: true };
+  return { height: (cw) => cw.w / top, scaled: top < 0.995 };
 }
 
 function setHeight(x, h) {

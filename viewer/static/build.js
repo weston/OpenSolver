@@ -211,7 +211,8 @@ function readForm() {
   const extra = [...pioExtra];
   const merge = $("f-merge-similar").checked;
   const threshold = $("f-merge-threshold").value;
-  if (merge) extra.push("#MergeSimilarBets#True");
+  // on unless a spot says off (#630), so off is written out: a spot without the line merges
+  extra.push(`#MergeSimilarBets#${merge ? "True" : "False"}`);
   if (merge || (threshold !== "" && Number(threshold) !== 5))
     extra.push(`#MergeSimilarBetsThreshold#${threshold}`);
   if (extra.length) f.pio_extra = extra;
@@ -253,6 +254,7 @@ function loadForm() {
   applyForm(saved);
   const sp = prefs.get("spot", null);
   if (sp && sp.sig === sig(spotForm())) spot = sp;
+  else if (sp && sp.sig === legacySig(spotForm())) { spot = { ...sp, sig: sig(spotForm()) }; prefs.set("spot", spot); }
   markSpot();
   if (!saved) openDefaultSpot();
 }
@@ -296,9 +298,12 @@ function applyForm(f) {
     else if (key === "MergeSimilarBetsThreshold") threshold = value.trim();
     else pioExtra.push(line);
   }
-  $("f-merge-similar").checked = mergeFlag === true;
-  $("f-merge-threshold").disabled = !mergeFlag;
-  $("f-merge-threshold").value = threshold ?? (mergeFlag === undefined ? 5 : 12);
+  // merging similar sizes is the default (#630): only a spot that turns it off has it off
+  $("f-merge-similar").checked = mergeFlag !== false;
+  $("f-merge-threshold").disabled = mergeFlag === false;
+  // no threshold line: the builder's 12 with merging on (a PioViewer file), else the form's 5 (a spot saved
+  // with merging off and the threshold at 5 writes none)
+  $("f-merge-threshold").value = threshold ?? (mergeFlag === true ? 12 : 5);
   renderPioExtra();
   drawBoard();
   updateSpr();
@@ -332,6 +337,14 @@ function checkNumber(id) {
 function badNumbers(ids) { return ids.filter((id) => !checkNumber(id)).map((id) => NUMBER_FIELDS[id][0]); }
 
 const sig = (f) => JSON.stringify(f);
+/** A form's signature as it was before merging similar sizes became the default (#630), when the form
+ *  wrote no merge lines with merging off: so a spot remembered from then is still recognised. */
+function legacySig(f) {
+  const extra = (f.pio_extra || []).filter((l) => !/^#MergeSimilarBets(Threshold)?#/.test(l));
+  const g = { ...f };
+  if (extra.length) g.pio_extra = extra; else delete g.pio_extra;
+  return sig(g);
+}
 
 /* ------------------------------------------------------------------ spots (library configs, #116) */
 

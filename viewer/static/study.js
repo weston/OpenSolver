@@ -47,6 +47,10 @@ const S = {
   base: "/api",
   variant: null,     // the re-solve shown from its node down when this node is at or below it
                      // ({root, actor, sizes, label, ...}; viewer/resolve.py overlay), else null
+  // the grid's heights scaled so the heaviest class fills its box (#630): at a node few hands reach,
+  // every box is otherwise a sliver
+  normalize: prefs.get("normalize-heights", true) !== false,
+  evChips: null,     // {id, OOP, IP}: each range's EV at the node shown, in chips, once /api/ev answered
 };
 
 /* ------------------------------------------------------------------ actions */
@@ -556,6 +560,7 @@ async function fillRangeEvs(evs, pot) {
       num += mu * e.ev[i]; den += mu;
     }
     evs[pl].textContent = den > 0 ? fmtEvPct(num / den, pot) : "—";
+    if (den > 0) S.evChips = { ...(S.evChips && S.evChips.id === id ? S.evChips : { id }), [pl]: num / den };
   }
 }
 
@@ -734,9 +739,11 @@ function renderMatrix() {
     const pi = S.path.findIndex((p) => p.id === S.decId);
     const acts = actionsOf(d, pi);
     const blocked = blockedBy(boardOf(d.node));
-    for (const x of cells) {
-      const cw = classWeight(d.reach, x.cls, blocked);
-      if (cw.combos <= 0) { x.c.classList.add("blank"); x.c.classList.remove("on-fill"); x.fill.style.height = "0"; x.val.textContent = ""; continue; }
+    const weights = cells.map((x) => classWeight(d.reach, x.cls, blocked));
+    const boxes = boxHeights(weights, S.mode);
+    cells.forEach((x, ci) => {
+      const cw = weights[ci];
+      if (cw.combos <= 0) { x.c.classList.add("blank"); x.c.classList.remove("on-fill"); x.fill.style.height = "0"; x.val.textContent = ""; return; }
       x.c.classList.remove("blank");
       const agg = acts.map((a) => {
         let s = 0;
@@ -744,10 +751,9 @@ function renderMatrix() {
         return s / cw.combos;
       });
       setSegments(x.fill, acts.map((a, j) => [a.color, Math.max(agg[j], 0)]));
-      x.fill.style.height = (Math.min(1, cw.w) * 100).toFixed(1) + "%";
-      x.c.classList.toggle("on-fill", cw.w > 0.62);
+      setHeight(x, boxes.height(cw));
       x.val.textContent = "";
-    }
+    });
     // only a deal continues below; a fold or showdown ends the hand
     const more = n && n.type === "SPLIT_NODE" ? ` — pick a ${boardOf(n).length ? "card" : "flop"} to continue` : "";
     note.textContent = S.decId !== S.id ? `Last decision: ${d.actor} at ${S.decId}${more}` : "";
@@ -757,9 +763,11 @@ function renderMatrix() {
     const blocked = blockedBy(boardOf(n));
     const evd = S.mode === "ev" ? S.ev[pl] : null;
     const pot = potOf(n) || 1;
-    for (const x of cells) {
-      const cw = classWeight(w, x.cls, blocked);
-      if (cw.combos <= 0) { x.c.classList.add("blank"); x.c.classList.remove("on-fill"); x.fill.style.height = "0"; x.val.textContent = ""; continue; }
+    const weights = cells.map((x) => classWeight(w, x.cls, blocked));
+    const boxes = boxHeights(weights, S.mode);
+    cells.forEach((x, ci) => {
+      const cw = weights[ci];
+      if (cw.combos <= 0) { x.c.classList.add("blank"); x.c.classList.remove("on-fill"); x.fill.style.height = "0"; x.val.textContent = ""; return; }
       x.c.classList.remove("blank");
       let color = `var(--${pl.toLowerCase()})`, text = "";
       if (evd) {
@@ -777,14 +785,33 @@ function renderMatrix() {
         text = cw.w < 0.995 ? Math.round(cw.w * 100) + "" : "";
       }
       setSegments(x.fill, [[color, 1]]);
-      x.fill.style.height = (Math.min(1, cw.w) * 100).toFixed(1) + "%";
-      x.c.classList.toggle("on-fill", cw.w > 0.62);
+      setHeight(x, boxes.height(cw));
       x.val.textContent = text;
-    }
-    note.textContent = S.mode === "ev" ? `${pl} EV per class, % of pot` : `${pl} range at this node — bar height = weight`;
+    });
+    note.textContent = S.mode === "ev" ? `${pl} EV per class, % of pot`
+      : `${pl} range at this node — bar height = weight` + (boxes.scaled ? ", scaled to the largest" : "");
   }
   markSel();
   markCatHl();
+}
+
+/** The boxes' heights (#630). Off: a class's weight at the node, so where few hands reach every box is a
+ *  sliver. Normalize (the default): in Strategy and EV mode, which show a mix or an EV per hand, the whole
+ *  box; in Range mode, where the heights are the information, the weight scaled to the heaviest class. A
+ *  class under 1% of the heaviest stays a sliver either way, so hands that hardly reach here do not look
+ *  like part of the range. `scaled`: the heights are not the weights. */
+function boxHeights(weights, mode) {
+  let top = 0;
+  for (const cw of weights) if (cw.combos > 0 && cw.w > top) top = cw.w;
+  if (!S.normalize || !(top > 0)) return { height: (cw) => cw.w, scaled: false };
+  if (mode === "range") return { height: (cw) => cw.w / top, scaled: top < 0.995 };
+  return { height: (cw) => (cw.w >= 0.01 * top ? 1 : cw.w / top), scaled: true };
+}
+
+function setHeight(x, h) {
+  const v = Math.max(0, Math.min(1, h));
+  x.fill.style.height = (v * 100).toFixed(1) + "%";
+  x.c.classList.toggle("on-fill", v > 0.62);
 }
 
 function markSel() {
@@ -1729,6 +1756,13 @@ export function initStudy() {
       renderTitle(); renderMatrix(); renderSide(); syncUrl();
     };
   });
+  const norm = $("normalize-heights");
+  norm.checked = S.normalize;
+  norm.onchange = () => {
+    S.normalize = norm.checked;
+    prefs.set("normalize-heights", S.normalize);
+    if (S.loaded) renderMatrix();
+  };
   $("player-seg").querySelectorAll("button").forEach((b) => {
     b.onclick = async () => {
       S.player = b.dataset.player;
@@ -1798,6 +1832,12 @@ export function showEmpty() {
   $("side-blockers").textContent = "";
   $("side-graphs").textContent = "";
   $("side-beta").textContent = "";
+}
+
+/** `player`'s range EV at the node shown, in chips (as the pot line shows it), or null before it is known. */
+export function nodeEv(player) {
+  const e = S.evChips;
+  return e && e.id === S.id && Number.isFinite(e[player]) ? e[player] : null;
 }
 
 /** "OOP 50% · 125%": who plays which sizes in a shown re-solve. */

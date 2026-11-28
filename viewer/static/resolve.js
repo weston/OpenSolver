@@ -1,11 +1,14 @@
-// Sizes panel (#117, made seamless): at a decision, solve from here with other sizes, or find the
-// best N of a list of candidates. The result is shown in place: the tree being browsed answers from
+// Sizes panel (#117, made seamless; steps #630): at a decision, solve from here with other sizes, or find
+// the best N of a list of candidates. The result is shown in place: the tree being browsed answers from
 // the re-solve at and below that node (viewer/resolve.py overlay), with the same ids, tabs and line,
 // until "Restore original". Nothing is saved; the main tree itself is untouched.
+//
+// The panel goes through three steps, each with its buttons in a footer whose primary one is on the right:
+// choose (Close · Solve / Find best), solving (Stop), and the result (Restore original | Other sizes · Done).
 
 import { el } from "./cards.js";
 import { get, post, toast, fail, prefs, fmt, fmtEvPct } from "./api.js";
-import { study, sizesHere, variantChanged, variantText } from "./study.js";
+import { study, sizesHere, variantChanged, variantText, nodeEv } from "./study.js";
 import { STREETS, renderSizes, readSizes, validateSizes, SIZE_RE, RAISE_RE, sizeParts, inBounds } from "./sizes.js";
 
 const $ = (id) => document.getElementById(id);
@@ -14,13 +17,17 @@ const R = {
   id: null,        // the node the panel is open at
   ctx: null,       // /api/resolve/context there
   timer: null,     // status poll while a job runs
-  job: null,       // {kind, node} of the job this page started
+  job: null,       // {kind, node, before} of the job this page started
   shown: null,     // the applied re-solve ({root, sizes, ...}) last seen in /api/resolve/status
   pollSeq: 0,      // only the latest status request counts (one sent before a Start says "idle")
+  mode: prefs.get("rs-mode", "sizes") === "search" ? "search" : "sizes",   // the panel's tab
+  result: null,    // the job that finished at this node while the panel was open: {kind, applied, before}
+  st: null,        // the last /api/resolve/status
 };
 
 const potOf = (ctx) => ctx.pot.oop + ctx.pot.ip + ctx.pot.dead;
 const sizeLabel = (s) => (/^a$/i.test(s) ? "all-in" : /^[\d.]+$/.test(s) ? s + "%" : s);
+const mine = (st) => !!st && st.node === R.id;
 
 /* ------------------------------------------------------------------ the panel */
 
@@ -31,43 +38,62 @@ function field(cls, labelText, input) {
   return f;
 }
 
+function button(cls, text, onclick, id) {
+  const b = el("button", cls, text);
+  b.type = "button";
+  if (id) b.id = id;
+  b.onclick = onclick;
+  return b;
+}
+
 function draw() {
   const ctx = R.ctx;
   const pop = $("rs-pop");
   pop.textContent = "";
   const raising = !!ctx.facing;
+  const what = raising ? "raises" : "bets";
 
   const head = el("div", "rs-pop-head");
   head.append(el("span", `badge ${ctx.actor.toLowerCase()}`, ctx.actor),
-              el("b", null, raising ? "Raise sizes here" : "Bet sizes here"),
+              el("b", null, raising ? "Raise sizes" : "Bet sizes"),
               el("span", "muted", `${ctx.street} · pot ${fmt(potOf(ctx), 0)}`));
-  const x = el("button", "rs-x", "×");
+  const x = button("rs-x", "×", closeSizes);
   x.title = "Close (Esc)";
-  x.onclick = closeSizes;
+  x.setAttribute("aria-label", "Close");
   head.appendChild(x);
   pop.appendChild(head);
 
-  // 1. the sizes: type them, Solve
-  const row = el("div", "rs-row");
+  // the two ways in: type the sizes, or let it find the best ones
+  const tabs = el("div", "seg rs-tabs");
+  tabs.id = "rs-tabs";
+  for (const [mode, text] of [["sizes", "Choose sizes"], ["search", "Find the best"]]) {
+    const b = button(R.mode === mode ? "active" : "", text, () => setMode(mode));
+    b.dataset.mode = mode;
+    tabs.appendChild(b);
+  }
+  pop.appendChild(tabs);
+
+  // 1. the sizes
+  const choose = el("div", "rs-body");
+  choose.id = "rs-choose";
   const inp = el("input", "rs-sizes-in");
   inp.id = "rs-sizes";
   inp.spellcheck = false;
   inp.autocomplete = "off";
   inp.value = sizesHere();
   inp.placeholder = raising ? "e.g. 50, 100, a" : "e.g. 33, 75, a";
-  inp.oninput = validate;
-  inp.onkeydown = (e) => { if (e.key === "Enter") solve(); };
-  const go = el("button", "btn primary", "Solve");
-  go.id = "rs-solve";
-  go.onclick = solve;
-  row.append(inp, go);
-  pop.appendChild(row);
-  pop.appendChild(el("div", "hint rs-hint", raising
-    ? "% of the pot after calling, comma-separated (2.5x for a multiple); a = all-in."
-    : "% of the pot, comma-separated; a = all-in."));
+  inp.oninput = edited;
+  inp.onkeydown = (e) => { if (e.key === "Enter") primary(); };
+  choose.append(field("field", `${ctx.actor}'s ${what} here`, inp),
+                el("div", "hint rs-hint", raising
+                  ? "% of the pot after calling, comma-separated (2.5x for a multiple); a = all-in."
+                  : "% of the pot, comma-separated; a = all-in."));
+  pop.appendChild(choose);
 
   // 2. or the best N of some candidates
-  const srch = el("div", "rs-row rs-find");
+  const srch = el("div", "rs-body");
+  srch.id = "rs-find";
+  const row = el("div", "rs-row rs-find-row");
   const n = el("select");
   n.id = "rs-n";
   for (const k of [1, 2, 3, 4]) {
@@ -75,57 +101,137 @@ function draw() {
     if (k === Number(prefs.get("rs-n", 2))) o.selected = true;
     n.appendChild(o);
   }
+  n.onchange = edited;
   const cand = el("input");
   cand.id = "rs-candidates";
   cand.spellcheck = false;
   cand.value = prefs.get("rs-candidates", "25, 33, 50, 75, 100, 150");
-  cand.oninput = validate;
+  cand.oninput = edited;
+  cand.onkeydown = (e) => { if (e.key === "Enter") primary(); };
+  row.append(el("span", "rs-word", "Keep the best"), n, el("span", "rs-word", "of"), cand);
   const ai = el("input");
   ai.type = "checkbox";
   ai.id = "rs-allin";
   ai.checked = prefs.get("rs-allin", true) !== false;
-  const sb = el("button", "btn", "Find best");
-  sb.id = "rs-search";
-  sb.onclick = search;
-  srch.append(el("span", "rs-word", "Best"), n, el("span", "rs-word", "of"), cand,
-              field("check rs-ai", null, ai), sb);
-  srch.querySelector(".rs-ai").append(" + all-in");
-  srch.querySelector(".rs-ai").title = "Every subset also offers the all-in, on top of its N sizes";
+  ai.onchange = edited;
+  const aiLabel = field("check rs-ai", null, ai);
+  aiLabel.append(" and always all-in");
+  aiLabel.title = "Every set also offers the all-in, on top of its N sizes";
+  srch.append(row, aiLabel, el("div", "hint rs-hint",
+    `Each set of ${what} is solved to the accuracy below and ranked by ${ctx.actor}'s EV here; the best is then shown from here.`));
   pop.appendChild(srch);
 
   // 3. what else the subtree uses: the tree's own sizes on later streets, the accuracy
   const more = el("details", "rs-more");
-  more.appendChild(el("summary", null, "Other sizes and accuracy"));
+  more.appendChild(el("summary", null, "Accuracy and the other sizes"));
+  const acc = el("input");
+  acc.id = "rs-accuracy";
+  acc.type = "number"; acc.step = "0.1"; acc.min = "0.05";
+  acc.value = prefs.get("rs-accuracy", "0.5");
+  acc.oninput = edited;
+  const sfx = el("div", "suffix");
+  sfx.append(acc, el("i", null, "% pot"));
   const t = el("table", "sizes rs-sizes");
   t.innerHTML = "<thead><tr><th></th><th></th><th>Bet</th><th>Raise</th><th>Donk</th><th title=\"Maximum bets + raises on the street\">Cap</th><th>All-in</th></tr></thead>";
   const tb = el("tbody");
   tb.id = "rs-rows";
   t.appendChild(tb);
   renderSizes(tb, STREETS.slice(STREETS.indexOf(ctx.street)), ctx.built || prefs.get("build", {}) || {});
-  tb.addEventListener("input", validate);
-  const acc = el("input");
-  acc.id = "rs-accuracy";
-  acc.type = "number"; acc.step = "0.1"; acc.min = "0.05";
-  acc.value = prefs.get("rs-accuracy", "0.5");
-  acc.oninput = validate;
-  const accRow = el("div", "rs-acc-row");
-  const sfx = el("div", "suffix");
-  sfx.append(acc, el("i", null, "% pot"));
-  accRow.append(field("field", "Accuracy", sfx),
-                el("p", "hint", ctx.built ? "The tree's own sizes, as it was built. Your sizes above replace "
-                  + `${ctx.actor}'s ${raising ? "raises" : "bets"} on this street.` : "From the Tree form (this tree was loaded "
-                  + `from a file). Your sizes above replace ${ctx.actor}'s ${raising ? "raises" : "bets"} on this street.`));
-  more.append(t, accRow);
+  tb.addEventListener("input", edited);
+  more.append(field("field rs-acc", "Accuracy", sfx),
+              el("p", "hint", (ctx.built ? "The tree's own sizes, as it was built. " : "From the Tree form (this tree was loaded from a file). ")
+                + `The sizes above replace ${ctx.actor}'s ${what} on this street.`),
+              t);
   pop.appendChild(more);
 
-  // 4. progress and the search's table
+  // 4. progress, the result, the search's table
   const state = el("div", "rs-state hidden");
   state.id = "rs-state";
   pop.appendChild(state);
 
-  pop.appendChild(el("p", "hint rs-foot", "The opponent's range here stays as solved (an unsafe re-solve, like Pio's). "
-    + "The result replaces the strategies from this node down until you restore the original; nothing is saved."));
+  pop.appendChild(el("p", "hint rs-foot-note", "The opponent's range here stays as solved (an unsafe re-solve, like Pio's). "
+    + "Nothing is saved: Restore original brings the solve back."));
+
+  // 5. the buttons: secondary on the left, the step's primary action at the right
+  const foot = el("div", "rs-actions");
+  foot.id = "rs-actions";
+  pop.appendChild(foot);
+  sync();
+}
+
+/** Show the tab's fields and the step's state and buttons. */
+function sync() {
+  if (!R.ctx || !$("rs-pop") || !$("rs-actions")) return;
+  const st = R.st;
+  const busy = !!(st && st.busy);
+  const phase = busy ? "busy" : R.result ? "result" : "choose";
+  $("rs-pop").dataset.phase = phase;
+  for (const b of $("rs-tabs").querySelectorAll("button")) {
+    b.classList.toggle("active", b.dataset.mode === R.mode);
+    b.disabled = busy;
+  }
+  $("rs-choose").classList.toggle("hidden", R.mode !== "sizes");
+  $("rs-find").classList.toggle("hidden", R.mode !== "search");
+  for (const i of $("rs-pop").querySelectorAll("#rs-choose input, #rs-find input, #rs-find select, .rs-more input"))
+    i.disabled = busy;
+  drawState(st, phase);
+  drawActions(st, phase);
+}
+
+function setMode(mode) {
+  if (R.mode === mode) return;
+  R.mode = mode;
+  prefs.set("rs-mode", mode);
+  R.result = null;
+  sync();
+  const focus = $(mode === "sizes" ? "rs-sizes" : "rs-candidates");
+  if (focus) focus.focus();
+}
+
+/** An input changed: its result no longer describes what is typed, so back to choosing. */
+function edited() {
+  if (R.result) { R.result = null; sync(); }
   validate();
+}
+
+function drawActions(st, phase) {
+  const foot = $("rs-actions");
+  foot.textContent = "";
+  const left = el("div", "rs-actions-left"), right = el("div", "rs-actions-right");
+  foot.append(left, right);
+  const here = R.shown && R.shown.root === R.id;
+  if (phase === "busy") {
+    right.appendChild(button("btn danger", mine(st) ? "Stop" : `Stop the solve at ${st.node}`, stop, "rs-stop"));
+    return;
+  }
+  if (here) {
+    const r = button("btn ghost", "Restore original", restore, "rs-restore");
+    r.title = "Show the original solve again";
+    left.appendChild(r);
+  }
+  if (phase === "result") {
+    right.append(button("btn", R.mode === "search" ? "Search again" : "Other sizes", again, "rs-again"),
+                 button("btn primary", "Done", closeSizes, "rs-done"));
+    setTimeout(() => { const d = $("rs-done"); if (d && !$("rs-pop").classList.contains("hidden")) d.focus(); });
+    return;
+  }
+  right.appendChild(button("btn ghost", "Close", closeSizes, "rs-close"));
+  if (R.mode === "sizes") right.appendChild(button("btn primary", "Solve", solve, "rs-solve"));
+  else right.appendChild(button("btn primary", "Find best", search, "rs-search"));
+}
+
+/** "Other sizes" / "Search again": back to choosing, with what was solved still typed in. */
+function again() {
+  R.result = null;
+  sync();
+  const focus = $(R.mode === "sizes" ? "rs-sizes" : "rs-candidates");
+  if (focus) { focus.focus(); focus.select(); }
+}
+
+function primary() {
+  if (R.result) closeSizes();
+  else if (R.mode === "sizes") solve();
+  else search();
 }
 
 function validate() {
@@ -140,6 +246,7 @@ function validate() {
   $("rs-candidates").classList.toggle("invalid", !cOk);
   acc.classList.toggle("invalid", !aOk);
   const rowsOk = validateSizes($("rs-rows"));
+  if (!aOk || !rowsOk) $("rs-pop").querySelector(".rs-more").open = true;
   return { sizes: sOk && aOk && rowsOk, search: cOk && aOk && rowsOk };
 }
 
@@ -160,10 +267,12 @@ function body() {
 async function start(kind, extra) {
   const b = Object.assign(body(), extra);
   const prev = R.shown;
+  const before = nodeEv(R.ctx.actor);   // what this node shows now, for the result's "was"
   try {
     await post(kind === "search" ? "/api/resolve/search" : "/api/resolve/start", b);
   } catch (e) { fail(e); return; }
-  R.job = { kind, node: R.id };
+  R.job = { kind, node: R.id, before };
+  R.result = null;
   // the subgame solver's tree is being replaced: until the new one is ready, the original shows
   if (prev) { R.shown = null; variantChanged(prev.root); }
   watch();
@@ -206,28 +315,27 @@ async function poll() {
   try { st = await get("/api/resolve/status"); } catch (e) { return; }
   if (seq !== R.pollSeq) return;
   // a job running from before a reload (or another tab): show its result when it ends, too
-  if (st.busy && !R.job) R.job = { kind: st.kind, node: st.node };
+  if (st.busy && !R.job) R.job = { kind: st.kind, node: st.node, before: null };
   const before = R.shown;
   if (!st.busy) R.shown = st.applied || null;   // before drawing: the table marks the row shown
+  R.st = st;
   drawBusy(st);
-  drawState(st);
-  if (st.busy) { R.timer = setTimeout(poll, 600); return; }
+  if (st.busy) { sync(); R.timer = setTimeout(poll, 600); return; }
   // finished
   const job = R.job;
   R.job = null;
+  const open = !$("rs-pop").classList.contains("hidden");
+  if (job && st.applied && open && R.id === job.node && st.applied.root === R.id) {
+    // the panel's result step: what is shown now, and Done (the footer's right) to look at it
+    R.result = { kind: job.kind, applied: st.applied, before: job.before };
+    if (job.kind === "search" && $("rs-sizes")) { $("rs-sizes").value = st.applied.sizes.join(", "); validate(); }
+  }
+  sync();
   if (!job) return;
   if (st.error) { toast(st.error, "err"); return; }
   if (st.applied) {
     variantChanged(st.applied.root);
-    const what = variantText(st.applied);
-    if (job.kind === "resolve") {
-      closeSizes();
-      toast(`Now showing ${what} from here. Restore original any time.`);
-    } else {
-      toast(`Best: ${what}. Showing it from here.`);
-      const inp = $("rs-sizes");
-      if (inp && R.id === st.applied.root) { inp.value = st.applied.sizes.join(", "); validate(); }
-    }
+    if (!R.result) toast(`Now showing ${variantText(st.applied)} from ${st.applied.root}. Restore original any time.`);
   } else if (before) {
     variantChanged(before.root);
   }
@@ -239,76 +347,85 @@ function drawBusy(st) {
   if (!tag) return;
   tag.classList.toggle("hidden", !st.busy);
   if (!st.busy) return;
-  const ctx = st.context;
-  const pot = ctx ? ctx.pot.oop + ctx.pot.ip + ctx.pot.dead : 0;
-  let txt = st.kind === "search" ? `Finding sizes ${st.done}/${st.total || "…"}` : "Solving sizes…";
-  const ex = (st.solve && st.solve.progress || []).find((l) => l.startsWith("Exploitable"));
-  const exv = ex ? Number(ex.split(":")[1]) : null;
-  if (st.kind !== "search" && exv != null && pot) txt = `Solving sizes · ${fmt((exv / pot) * 100, 2)}%`;
-  tag.textContent = txt;
-  tag.title = `Re-solving at ${st.node}` + (st.kind === "search" ? ` (${st.method === "brute" ? "every subset" : "greedy"})` : "");
+  tag.textContent = progressText(st);
+  tag.title = `Re-solving at ${st.node}` + (st.kind === "search" ? ` (${st.method === "brute" ? "every set" : "greedy"})` : "");
 }
 
-/** The panel's progress line, Stop, and the search's table (Show any row). */
-function drawState(st) {
+function progressText(st) {
+  const ctx = st.context;
+  const pot = ctx ? ctx.pot.oop + ctx.pot.ip + ctx.pot.dead : 0;
+  if (st.kind === "search") return `Finding sizes ${st.done}/${st.total || "…"}`;
+  const ex = (st.solve && st.solve.progress || []).find((l) => l.startsWith("Exploitable"));
+  const exv = ex ? Number(ex.split(":")[1]) : null;
+  return exv != null && pot ? `Solving sizes · ${fmt((exv / pot) * 100, 2)}%` : "Solving sizes…";
+}
+
+/** The panel's state: progress while a job runs, what is shown after one, the search's table. */
+function drawState(st, phase) {
   const box = $("rs-state");
   if (!box || !R.ctx) return;
-  const mine = st.node === R.id;
-  if (!st.busy && !(mine && st.kind === "search" && st.rows && st.rows.length) && !(mine && st.error)) {
-    box.classList.add("hidden");
-    setRunning(false);
-    return;
-  }
-  box.classList.remove("hidden");
   box.textContent = "";
-  setRunning(st.busy);
-  if (st.busy && !mine) {
-    box.appendChild(el("div", "rs-status", `Solving sizes at ${st.node}: stop it to start one here.`));
-  }
-  if (st.busy) {
+  const pot = potOf(R.ctx);
+  if (phase === "busy") {
+    const line = el("div", "rs-status", mine(st) ? progressText(st)
+      : `Solving sizes at ${st.node}: stop it to start one here.`);
     const bar = el("div", "rs-bar" + (st.kind === "search" && st.total ? "" : " indet"));
     const fill = el("span");
     if (st.kind === "search" && st.total) fill.style.width = Math.round((100 * st.done) / st.total) + "%";
     bar.appendChild(fill);
-    const line = el("div", "rs-progress-line");
-    const sbtn = el("button", "btn small danger", "Stop");
-    sbtn.onclick = stop;
-    line.append(bar, sbtn);
-    box.appendChild(line);
+    box.append(line, bar);
   }
-  if (mine && st.error) box.appendChild(el("div", "rs-status rerr", st.error));
-  if (mine && st.kind === "search" && st.rows && st.rows.length) {
-    const pot = potOf(R.ctx);
-    // greedy's warm-up rows have fewer sizes than N: once it is done, only the N-size ones compete
-    const rows = [...st.rows].filter((r) => !st.best || r.sizes.length === st.best.sizes.length)
-      .sort((a, b) => b.ev - a.ev);
-    const top = rows.length ? rows[0].ev : 0;
-    const extra = st.allin ? ["a"] : [];
-    const shown = R.shown && R.shown.root === R.id ? JSON.stringify(R.shown.sizes) : null;
-    const t = el("table", "rs-table");
-    t.innerHTML = `<tr><th>Sizes</th><th>${R.ctx.actor} EV</th><th>vs best</th><th></th></tr>`;
-    for (const r of rows) {
-      const sizes = r.sizes.concat(extra);
-      const tr = el("tr");
-      const c = el("td");
-      for (const s of sizes) c.appendChild(el("span", "chip", sizeLabel(s)));
-      const d = r.ev - top;
-      const btd = el("td");
-      if (!st.busy) {
-        if (shown && JSON.stringify(sizes) === shown) btd.appendChild(el("span", "rs-shown", "Shown"));
-        else {
-          const b = el("button", "btn small", "Show");
-          b.title = "Solve with these sizes to the full accuracy and show them";
-          b.onclick = () => start("resolve", { sizes: sizes.join(",") });
-          btd.appendChild(b);
-        }
-      }
-      tr.append(c, el("td", "num", fmtEvPct(r.ev, pot)),
-                el("td", "num delta", r === rows[0] ? "best" : ptsBehind(d, pot)), btd);
-      t.appendChild(tr);
+  if (phase === "result") {
+    const a = R.result.applied;
+    const done = el("div", "rs-done");
+    done.append(el("span", "rs-check", "✓"),
+                el("span", null, R.result.kind === "search" ? "Best found, and shown from here: " : "Shown from here: "));
+    const chips = el("span", "rs-chips");
+    for (const s of a.sizes) chips.appendChild(el("span", "chip", sizeLabel(s)));
+    done.appendChild(chips);
+    box.appendChild(done);
+    const ev = a.ev && a.ev[R.ctx.actor];
+    if (Number.isFinite(ev)) {
+      const before = R.result.before;
+      let text = `${R.ctx.actor} EV ${fmtEvPct(ev, pot)} of the pot`;
+      if (Number.isFinite(before)) text += ` · was ${fmtEvPct(before, pot)} (${ptsDelta(ev - before, pot)})`;
+      if (a.accuracy > 0) text += ` · solved to ${fmt((100 * a.accuracy) / pot, 2)}% of the pot`;
+      box.appendChild(el("div", "rs-status", text));
     }
-    box.appendChild(t);
   }
+  if (mine(st) && !st.busy && st.error) box.appendChild(el("div", "rs-status rerr", st.error));
+  if (R.mode === "search" && mine(st) && st.kind === "search" && st.rows && st.rows.length) box.appendChild(searchTable(st, pot));
+  box.classList.toggle("hidden", !box.childNodes.length);
+}
+
+function searchTable(st, pot) {
+  // greedy's warm-up rows have fewer sizes than N: once it is done, only the N-size ones compete
+  const rows = [...st.rows].filter((r) => !st.best || r.sizes.length === st.best.sizes.length)
+    .sort((a, b) => b.ev - a.ev);
+  const top = rows.length ? rows[0].ev : 0;
+  const extra = st.allin ? ["a"] : [];
+  const shown = R.shown && R.shown.root === R.id ? JSON.stringify(R.shown.sizes) : null;
+  const t = el("table", "rs-table");
+  t.innerHTML = `<tr><th>Sizes</th><th>${R.ctx.actor} EV</th><th>vs best</th><th></th></tr>`;
+  for (const r of rows) {
+    const sizes = r.sizes.concat(extra);
+    const tr = el("tr");
+    const c = el("td");
+    for (const s of sizes) c.appendChild(el("span", "chip", sizeLabel(s)));
+    const btd = el("td");
+    if (!st.busy) {
+      if (shown && JSON.stringify(sizes) === shown) btd.appendChild(el("span", "rs-shown", "Shown"));
+      else {
+        const b = button("btn small", "Show", () => start("resolve", { sizes: sizes.join(",") }));
+        b.title = "Solve with these sizes to the full accuracy and show them";
+        btd.appendChild(b);
+      }
+    }
+    tr.append(c, el("td", "num", fmtEvPct(r.ev, pot)),
+              el("td", "num delta", r === rows[0] ? "best" : ptsBehind(r.ev - top, pot)), btd);
+    t.appendChild(tr);
+  }
+  return t;
 }
 
 /** How far a row is behind the best, in points of the pot: "−0.8 pts", "−0.04 pts" (never "−0.0"). */
@@ -317,8 +434,11 @@ function ptsBehind(d, pot) {
   return x < 0.005 ? "same" : `−${fmt(x, x < 0.1 ? 2 : 1)} pts`;
 }
 
-function setRunning(busy) {
-  for (const id of ["rs-solve", "rs-search"]) { const b = $(id); if (b) b.disabled = !!busy; }
+/** A change in points of the pot, signed: "+0.4 pts", "−0.04 pts", "the same". */
+function ptsDelta(d, pot) {
+  const x = (100 * d) / pot;
+  if (Math.abs(x) < 0.005) return "the same";
+  return `${x > 0 ? "+" : "−"}${fmt(Math.abs(x), Math.abs(x) < 0.1 ? 2 : 1)} pts`;
 }
 
 /* ------------------------------------------------------------------ public */
@@ -331,10 +451,11 @@ export async function openSizes(nodeId) {
   if (study.id !== nodeId) return;   // moved on meanwhile
   R.id = nodeId;
   R.ctx = ctx;
+  R.result = null;
   draw();
   pop.classList.remove("hidden");
   $("btn-resolve").classList.add("active");
-  const inp = $("rs-sizes");
+  const inp = $(R.mode === "sizes" ? "rs-sizes" : "rs-candidates");
   inp.focus();
   inp.select();
   poll();
@@ -344,6 +465,7 @@ export function closeSizes() {
   $("rs-pop").classList.add("hidden");
   $("btn-resolve").classList.remove("active");
   R.id = null;
+  R.result = null;
 }
 
 async function restore() {

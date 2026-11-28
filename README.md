@@ -729,7 +729,8 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
     (expanded with `tools/tree_builder.py`: `33` % pot, `2e` geometric over 2 streets, `3x` raise
     to 3×, `a` all-in), a per-street raise cap and all-in rules. API fields: `{street}_bet`,
     `_raise`, `_donk` and `_allin` are OOP's, and IP's too unless `{street}_bet_ip`, `_raise_ip` or
-    `_allin_ip` are given (#141). Isomorphism is always on.
+    `_allin_ip` are given (#141). Isomorphism is always on. **Merge similar bet sizes** is on by default
+    (5% of the pot; #630); a spot saved with it off keeps it off (`#MergeSimilarBets#False`).
   - a library (`~/.wsolver/library`, or `--library DIR`): save and load single ranges from each
     editor, or whole spots (ranges, board, sizes, target) from the spot bar, in `/`-separated
     folders, with search, preview, rename and delete.
@@ -763,9 +764,15 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
   - an action strip with the overall frequency bar and one button per action (frequency and
     combos). At chance nodes the strip becomes a card picker, and the matrix keeps showing the
     last decision.
-  - the 13×13 matrix. **Bar height is the hand's weight in the acting player's range at the node**
-    (not normalized, so rarely reached hands show short bars), split by action frequency.
-    Strategy, Range and EV modes; OOP/IP for the latter two.
+  - the 13×13 matrix, each box split by action frequency. Strategy, Range and EV modes; OOP/IP for
+    the latter two. **Normalize heights** (under the matrix, on by default, #630) fills every box in
+    Strategy and EV mode, so the mix stays readable at a node few hands reach; in Range mode it scales
+    the heights to the heaviest class. Hands under 1% of the heaviest stay slivers. Off: **bar height
+    is the hand's weight in the acting player's range at the node**, so rarely reached hands show
+    short bars.
+  - the node head: who acts and the Strategy / Range / EV switch on top; below, what you can do
+    here (Sizes…, Solve further…, Lock…, Drill here) and then the node's state (Custom sizes, Locked,
+    a solve running), so a tag that comes or goes moves no button (#630).
   - side panel, four tabs:
     - **Hand** tab: per-combo strategy and EV for the hovered or pinned hand.
     - **Cats** tab: one table row per made-hand category and draw. Each row has combos, share
@@ -796,22 +803,29 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
   Keys: ← or Backspace goes up one node, Esc unpins. The URL (`#study=r:0:b12&mode=ev&pin=AQs`,
   `&side=blockers&blk=AhKd`, `&side=graphs`) links to the current node and view.
 - **Sizes (#117):** at any decision, **Sizes…** opens a small panel with the acting player's sizes
-  there (bets as % of the pot; raises as % of the pot after the call, or `2.5x`; `a` = all-in).
-  - **Solve:** edit them and press Solve (or Enter). The subtree is re-solved in a second solver
+  there (bets as % of the pot; raises as % of the pot after the call, or `2.5x`; `a` = all-in). It
+  goes in steps, each with its buttons at the bottom and the step's main one on the right (#630):
+  choose (**Close · Solve** or **Find best**), solving (**Stop**), and the result (**Other sizes ·
+  Done**, with **Restore original** on the left).
+  - **Choose sizes:** edit them and press Solve (or Enter). The subtree is re-solved in a second solver
     process and then shown **in place**: the same tree, line, tabs and URLs, with the new strategies
-    from that node down. A **Custom sizes** tag marks it, and the line marks the node it starts at.
-  - **Find best:** keeps the best N of a candidate list for the acting player (**+ all-in** offers
-    the all-in beside every subset). The table ranks them by that player's EV, the best is shown in
-    place, and **Show** on any row solves and shows that one instead.
-  - **Restore original** goes back to the original solve everywhere. Locking, unlocking, Solve
-    further or a new tree also restore it, since the re-solve used the old ranges.
-  - *Other sizes and accuracy* holds the sizes the subtree uses after this decision: the tree's own
-    sizes as built (the Build form's for a tree loaded from a file).
+    from that node down. The panel then says what is shown and the acting player's EV against what
+    was shown before; **Done** closes it. A **Custom sizes** tag marks it, and the line marks the
+    node it starts at.
+  - **Find the best:** keeps the best N of a candidate list for the acting player (**and always
+    all-in** offers the all-in beside every subset). The table ranks them by that player's EV, the
+    best is shown in place, and **Show** on any row solves and shows that one instead.
+  - **Restore original** (in the panel, and beside Sizes… in the node head) goes back to the original
+    solve everywhere. Locking, unlocking, Solve further or a new tree also restore it, since the
+    re-solve used the old ranges.
+  - *Accuracy and the other sizes* holds the re-solve's accuracy and the sizes the subtree uses after
+    this decision: the tree's own sizes as built (the Build form's for a tree loaded from a file).
   - This is unsafe re-solving, like Pio's: the opponent's range stays fixed at the node, and nothing
     is saved.
 - **Solve further (#153):** at a solved decision, **Solve further…** continues solving from that
   node down on the *main* tree (the `solve_partial` path), to a target accuracy in % of the
-  node's pot, with live progress and a Stop button. Strategies at and below the node change in
+  node's pot, with live progress and a Stop button; when it is done, **Done** closes the dialog and
+  **Solve more** keeps going (to a lower target, say). Strategies at and below the node change in
   memory; everything above is untouched. At the tree root it simply continues the whole solve.
   Trees loaded from a file have no regrets to continue from, so the button is disabled there.
   API: `POST /api/solve_node` `{id, accuracy}` (accuracy in chips, % of the node pot × pot);

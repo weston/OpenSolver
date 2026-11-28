@@ -71,6 +71,9 @@ documentation; contains no PioSOLVER code.
 - A browser **viewer** (`viewer/`): tree navigation, 13x13 strategy matrices, range and EV display,
   subtree re-solves, a saved-spot library, and a solve-queue job system. A Tree tab with no form of
   its own (a first launch) opens on the library's HUNL 3BP spot (#580).
+  Browse normalizes the matrix's box heights by default, so a node few hands reach stays readable;
+  the Tree tab merges similar bet sizes by default; the Sizes panel and Solve further go in steps
+  with each step's main button on the right, ending in **Done** (#630).
 - `tools/tree_builder.py` reproduces PioViewer's `add_line` sequence for a tree configuration.
 - PioViewer tree files: `tools/tree_builder.py` reproduces all 145 of the owner's PioViewer configs
   line for line (merging, caps, forced bets, hand-edited lines; #314), and the viewer's Build tab imports

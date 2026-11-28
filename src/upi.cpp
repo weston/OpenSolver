@@ -426,10 +426,12 @@ void Upi::start_solver(double seconds, long long steps, std::shared_ptr<SubtreeJ
   // copied here, on the command thread: the new thread reading end_string_ raced set_end_string (#364)
   std::string endl_str = end_string_.empty() ? "END" : end_string_;
   const bool gpu = gpu_algorithm(algorithm), hybrid = hybrid_algorithm(algorithm);
+  // the default's hybrid has a share of its own, not one timed (#631): see solver_thread_main
+  const bool timed = hybrid && !algorithm_default_;
   solve_gpu_ = gpu;
-  solver_thread_ = std::thread([this, seconds, steps, gpu, hybrid, stable_flop, sub = std::move(sub),
+  solver_thread_ = std::thread([this, seconds, steps, gpu, hybrid, timed, stable_flop, sub = std::move(sub),
                                 endl_str = std::move(endl_str)] {
-    solver_thread_main(seconds, steps, std::move(sub), endl_str, gpu, hybrid, stable_flop);
+    solver_thread_main(seconds, steps, std::move(sub), endl_str, gpu, hybrid, timed, stable_flop);
   });
 }
 
@@ -457,7 +459,8 @@ void Upi::start_subtree_solve(const NodeRef& r, double seconds, long long steps)
 }
 
 void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<SubtreeJob> sub,
-                             const std::string& endl_str, bool gpu, bool hybrid_solve, bool stable_flop) {
+                             const std::string& endl_str, bool gpu, bool hybrid_solve, bool hybrid_timed,
+                             bool stable_flop) {
   out_raw(stable_flop ? "SOLVER: started (flop stability)\n" : "SOLVER: started\n");
   FlopStability stability;
   double best_e = std::numeric_limits<double>::infinity();  // 16-bit stall detection (#182)
@@ -497,11 +500,16 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
   // (half at first), as much as fits the GPU, and is set once from iterations 19 and 20, timed one
   // device after the other. WSOLVER_HYBRID=<share> (a developer switch) fixes it, and turns the hybrid on under the
   // CPU algorithms too.
+  // Apple Silicon's default (#631) has a fixed share, kHybridShare (or less where that does not fit), neither timed
+  // nor carried from the last solve: the share changes the rounding, so a timed one made the same tree solve to
+  // other results from run to run (test_upi.py's union_hands check, 0.050 vs 0.065). The M1 Ultra's timing settled
+  // on it anyway, and at any share below 1 the GPU's part is smaller than the GPU alone's.
   std::unique_ptr<SubtreeDevice> hybrid;
   uint64_t hybrid_generation = 0;
   const char* const fixed_share = std::getenv("WSOLVER_HYBRID");
   const bool hybrid_wanted = !gpu && (hybrid_solve || fixed_share);
-  double share = fixed_share ? std::clamp(std::atof(fixed_share), 0.0, 1.0) : hybrid_share_;
+  const bool timed_share = hybrid_timed && !fixed_share;
+  double share = fixed_share ? std::clamp(std::atof(fixed_share), 0.0, 1.0) : timed_share ? hybrid_share_ : kHybridShare;
   double hybrid_setup_seconds = 0;
   long long hybrid_first_tick = 0;
   // WSOLVER_HYBRID_DEBUG=1: where a hybrid solve's time went, on stderr at the end
@@ -655,7 +663,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
         const bool concurrent = hybrid && hybrid->times_passes();
         const long long window = concurrent ? 4 : 2, from = late ? (concurrent ? 3 : 1) : 19;
         const long long at = late ? done : tick;
-        const bool measure = hybrid && !fixed_share && at >= from && at < from + window;
+        const bool measure = hybrid && timed_share && at >= from && at < from + window;
         const bool decide = measure && at == from + window - 1;
         if (measure) {
           if (!solver_->hybrid_measure) solver_->hybrid_device_seconds = solver_->hybrid_cpu_seconds = 0;

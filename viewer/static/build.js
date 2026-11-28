@@ -213,7 +213,8 @@ function readForm() {
   const extra = [...pioExtra];
   const merge = $("f-merge-similar").checked;
   const threshold = $("f-merge-threshold").value;
-  if (merge) extra.push("#MergeSimilarBets#True");
+  // on by default: a form with it off says so (a spot that says nothing merges)
+  extra.push(`#MergeSimilarBets#${merge ? "True" : "False"}`);
   if (merge || (threshold !== "" && Number(threshold) !== 5))
     extra.push(`#MergeSimilarBetsThreshold#${threshold}`);
   if (extra.length) f.pio_extra = extra;
@@ -298,9 +299,10 @@ function applyForm(f) {
     else if (key === "MergeSimilarBetsThreshold") threshold = value.trim();
     else pioExtra.push(line);
   }
-  $("f-merge-similar").checked = mergeFlag === true;
-  $("f-merge-threshold").disabled = !mergeFlag;
-  $("f-merge-threshold").value = threshold ?? (mergeFlag === undefined ? 5 : 12);
+  const merge = mergeFlag ?? true;  // on unless the spot turns it off
+  $("f-merge-similar").checked = merge;
+  $("f-merge-threshold").disabled = !merge;
+  $("f-merge-threshold").value = threshold ?? (mergeFlag === true ? 12 : 5);  // 12: a PioViewer file turning it on alone
   renderPioExtra();
   drawBoard();
   updateSpr();
@@ -399,7 +401,6 @@ function showRanges(what) {
   rangeAreaHeight = Math.max(rangeAreaHeight, editorsEl.offsetHeight, grid.offsetHeight);  // and the other
   for (const e of [editorsEl, grid]) e.style.minHeight = `${rangeAreaHeight}px`;
 }
-window.addEventListener("resize", () => { rangeAreaHeight = 0; });
 
 /** The editors' headings, with the seats a preflop line gives them. */
 function seatTitles(oop, ip) {
@@ -725,6 +726,7 @@ export function initBuild({ built }) {
   for (const b of document.querySelectorAll("#range-source button"))
     b.onclick = () => (b.dataset.source === "preflop" ? attachLine() : detachLine());
   mountSpotPicker($("pf-panel"), $("pf-body"), applyPreflopSpot, showRanges, showSource);
+  window.addEventListener("resize", () => { rangeAreaHeight = 0; });
   $("spot-save").onclick = saveSpot;
   $("pio-extra-clear").onclick = () => { pioExtra = []; renderPioExtra(); saveForm(); };
   $("btn-build").onclick = () => { if (!busy) build(); };

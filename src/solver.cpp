@@ -2534,8 +2534,10 @@ void Solver::iterate(int t, int first) {
   double pb = std::pow(td, params.beta_at(t));
   pos_mult_ = static_cast<float>(pa / (pa + 1.0));
   neg_mult_ = static_cast<float>(pb / (pb + 1.0));
+  // A whole-tree GPU solve's bfloat16 regrets, emulated on the CPU (where it takes over). A hybrid's CPU keeps
+  // float32 rows: only its GPU share holds 16-bit words (#589).
   auto round_regrets = [&] {
-    if (!uses_bfloat_regrets(t)) return;
+    if (!uses_bfloat_regrets(t) || subtrees) return;
     for (float& x : g_.regrets) {
       x = expand_regret(bfloat_regret_word(std::bit_cast<uint32_t>(x)));
     }
@@ -2608,7 +2610,7 @@ void Solver::iterate(int t, int first) {
     // quarter of the cost (3.5% per iteration on threebet_mono's monotone flop when done every iteration)
     if (t % 4 == 0) symmetrize_root_street(p);
   }
-  if (uses_fp16_sums(t) && (t == 9 || accumulate_))
+  if (uses_fp16_sums(t) && (t == 9 || accumulate_) && !subtrees)
     for (float& x : g_.strat) x = fp16_sum_value(fp16_sum_word(x));
 }
 

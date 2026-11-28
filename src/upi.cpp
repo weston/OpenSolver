@@ -415,7 +415,9 @@ void Upi::start_solver(double seconds, long long steps, std::shared_ptr<SubtreeJ
   const std::string algorithm = solve_algorithm(sub != nullptr);
   if (stable_flop || algorithm == "original_pio" || algorithm == "pio_cfr")
     solver_->set_average_sampling(AverageSampling::Dense);
-  solver_->select_sampled_averaging(accuracy_solve ? target : 0., gpu_algorithm(algorithm));
+  // Metal's hybrid too: its GPU share holds bfloat16 regrets and fp16 sums where the whole-tree solve would
+  solver_->select_sampled_averaging(accuracy_solve ? target : 0.,
+                                    gpu_algorithm(algorithm) || (metal_available() && hybrid_algorithm(algorithm)));
   if (!sub && (accuracy_solve || target > 0.) && !solver_->is_bfloat_target(target))
     solver_->set_bfloat_regrets(false);
   if (solver_->fp16_sums() && (tree_->iterations >= 1024 ||
@@ -627,6 +629,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
           std::snprintf(buf, sizeof buf, "SOLVER: device hybrid (GPU %.0f%%)\n", 100 * share);
           out_raw(buf);
         } else {
+          solver_->set_bfloat_regrets(false);  // the CPU alone keeps its float32 rows, as it would have (#589)
           out_raw("SOLVER: device cpu (" + why + ")\n");
         }
       } else if (hybrid && hybrid_generation != pause_requests_.generation) {
@@ -690,8 +693,10 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
             char buf[160];
             if (why.empty())
               std::snprintf(buf, sizeof buf, "SOLVER: device hybrid (GPU %.0f%%, from %.0f%%)\n", 100 * share, 100 * before);
-            else
+            else {
+              solver_->set_bfloat_regrets(false);
               std::snprintf(buf, sizeof buf, "SOLVER: device cpu (%s)\n", why.c_str());
+            }
             out_raw(buf);
           }
           hybrid_share_ = hybrid ? share : hybrid_share_;

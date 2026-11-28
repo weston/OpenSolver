@@ -10,6 +10,7 @@ import { drawChart } from "./chart.js";
 import { openLibrary } from "./library.js";
 import { STREETS, renderSizes, readSizes, validateSizes as validateSizeTable } from "./sizes.js";
 import { chipsToBb100 } from "./preflop.js";
+import { mountSpotPicker, detachLine, attachLine } from "./spotpicker.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -36,7 +37,8 @@ class RangeEditor {
     root.textContent = "";
 
     const head = el("div", "editor-head");
-    head.append(el("span", `badge ${player.toLowerCase()}`, player), el("h2", null, player === "OOP" ? "Out of position" : "In position"));
+    this.title = el("h2", null, player === "OOP" ? "Out of position" : "In position");
+    head.append(el("span", `badge ${player.toLowerCase()}`, player), this.title);
     this.stats = el("div", "stats");
     head.appendChild(this.stats);
     const tools = el("div", "editor-tools");
@@ -211,7 +213,8 @@ function readForm() {
   const extra = [...pioExtra];
   const merge = $("f-merge-similar").checked;
   const threshold = $("f-merge-threshold").value;
-  if (merge) extra.push("#MergeSimilarBets#True");
+  // on by default: a form with it off says so (a spot that says nothing merges)
+  extra.push(`#MergeSimilarBets#${merge ? "True" : "False"}`);
   if (merge || (threshold !== "" && Number(threshold) !== 5))
     extra.push(`#MergeSimilarBetsThreshold#${threshold}`);
   if (extra.length) f.pio_extra = extra;
@@ -296,9 +299,10 @@ function applyForm(f) {
     else if (key === "MergeSimilarBetsThreshold") threshold = value.trim();
     else pioExtra.push(line);
   }
-  $("f-merge-similar").checked = mergeFlag === true;
-  $("f-merge-threshold").disabled = !mergeFlag;
-  $("f-merge-threshold").value = threshold ?? (mergeFlag === undefined ? 5 : 12);
+  const merge = mergeFlag ?? true;  // on unless the spot turns it off
+  $("f-merge-similar").checked = merge;
+  $("f-merge-threshold").disabled = !merge;
+  $("f-merge-threshold").value = threshold ?? (mergeFlag === true ? 12 : 5);  // 12: a PioViewer file turning it on alone
   renderPioExtra();
   drawBoard();
   updateSpr();
@@ -354,6 +358,8 @@ function openSpot() {
   openLibrary({
     kind: "config", mode: "load",
     onLoad: (c, name) => {
+      detachLine();  // the spot's own ranges
+      seatTitles();
       applyForm(c);
       validateSizes();
       prefs.set("build", readForm());
@@ -366,6 +372,61 @@ function openSpot() {
 }
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+/* ------------------------------------------------------------------ the preflop line (#643) */
+
+// The Ranges card's preflop line (spotpicker.js) fills both ranges, the pot and the stack at each
+// heads-up flop it reaches; while it is open the deciding seat's strategy grid stands where the editors
+// are. Custom, a range changed by hand, or a saved spot's ranges grey the line out (the editors show,
+// nothing else moves) until Preset is chosen or an action picked.
+function showSource(source) {
+  const seg = $("range-source");
+  seg.classList.toggle("hidden", !source);
+  for (const b of seg.querySelectorAll("button")) {
+    b.classList.toggle("active", b.dataset.source === source);
+    b.setAttribute("aria-pressed", String(b.dataset.source === source));
+  }
+}
+
+// The editors and the strategy grid take turns in one place, as tall as the taller of them, so that
+// nothing below moves when they swap.
+let rangeAreaHeight = 0;
+function showRanges(what) {
+  const editorsEl = document.querySelector(".range-setup .editors"), grid = $("pf-body");
+  for (const e of [editorsEl, grid]) e.style.minHeight = "";
+  rangeAreaHeight = Math.max(rangeAreaHeight, editorsEl.offsetHeight, grid.offsetHeight);  // the one showing
+  editorsEl.classList.toggle("hidden", what !== "ranges");
+  document.querySelector(".weight-tool").classList.toggle("hidden", what !== "ranges");  // painting is for the editors
+  grid.classList.toggle("hidden", what === "ranges");
+  rangeAreaHeight = Math.max(rangeAreaHeight, editorsEl.offsetHeight, grid.offsetHeight);  // and the other
+  for (const e of [editorsEl, grid]) e.style.minHeight = `${rangeAreaHeight}px`;
+}
+
+/** The editors' headings, with the seats a preflop line gives them. */
+function seatTitles(oop, ip) {
+  editors.OOP.title.textContent = `Out of position${oop ? ` · ${oop}` : ""}`;
+  editors.IP.title.textContent = `In position${ip ? ` · ${ip}` : ""}`;
+}
+
+/** A heads-up flop from the preflop line: its ranges, pot and stack into the form; the board and the
+ *  sizes stay. */
+function applyPreflopSpot(o, set) {
+  editors.OOP.setText(o.range_oop, true, false);
+  editors.IP.setText(o.range_ip, true, false);
+  editors.OOP.source = `${set.name}/${o.label} ${o.oop}`;
+  editors.IP.source = `${set.name}/${o.label} ${o.ip}`;
+  seatTitles(o.oop, o.ip);
+  $("f-pot").value = o.pot;
+  $("f-stack").value = o.stack;
+  checkNumber("f-pot");
+  checkNumber("f-stack");
+  saveForm();
+}
+
+function rangeEdited() {
+  detachLine();
+  saveForm();
+}
 
 /** Save the form as a spot. The node locks set on the tree built from this very form go with it
  *  (#200); building the spot again sets them again. */
@@ -618,8 +679,8 @@ export function initBuild({ built }) {
   $("flop-stability").addEventListener("change", syncSolveMode);
   syncSolveMode();
   onBuilt = built || onBuilt;
-  editors.OOP = new RangeEditor(document.querySelector('.editor[data-player="OOP"]'), "OOP", saveForm);
-  editors.IP = new RangeEditor(document.querySelector('.editor[data-player="IP"]'), "IP", saveForm);
+  editors.OOP = new RangeEditor(document.querySelector('.editor[data-player="OOP"]'), "OOP", rangeEdited);
+  editors.IP = new RangeEditor(document.querySelector('.editor[data-player="IP"]'), "IP", rangeEdited);
   buildDeck();
   const picker = $("tree-board-picker"), selectBoard = $("board-select");
   selectBoard.onclick = () => {
@@ -662,6 +723,10 @@ export function initBuild({ built }) {
   if (acc) $("f-accuracy").value = acc;
 
   $("spot-open").onclick = openSpot;
+  for (const b of document.querySelectorAll("#range-source button"))
+    b.onclick = () => (b.dataset.source === "preflop" ? attachLine() : detachLine());
+  mountSpotPicker($("pf-panel"), $("pf-body"), applyPreflopSpot, showRanges, showSource);
+  window.addEventListener("resize", () => { rangeAreaHeight = 0; });
   $("spot-save").onclick = saveSpot;
   $("pio-extra-clear").onclick = () => { pioExtra = []; renderPioExtra(); saveForm(); };
   $("btn-build").onclick = () => { if (!busy) build(); };

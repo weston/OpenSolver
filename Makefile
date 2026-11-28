@@ -72,11 +72,13 @@ test: solver build/test_eval build/test_range build/test_categories build/test_s
 	python3 tests/test_upi.py ./solver
 	python3 viewer/test_server.py ./solver
 	python3 viewer/test_library.py
+	python3 viewer/test_preflop_ranges.py
 	python3 viewer/test_resolve.py ./solver
 	python3 viewer/test_locks.py ./solver
 	python3 viewer/test_nl_lock.py ./solver
 	if command -v node >/dev/null; then node viewer/test_lock_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_lock_js.mjs; else echo "node not found: skipping viewer/test_lock_js.mjs"; fi
 	if command -v node >/dev/null; then node viewer/test_sizes_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_sizes_js.mjs; else echo "node not found: skipping viewer/test_sizes_js.mjs"; fi
+	if command -v node >/dev/null; then node viewer/test_preflop_spots_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_preflop_spots_js.mjs; else echo "node not found: skipping viewer/test_preflop_spots_js.mjs"; fi
 	if command -v node >/dev/null; then node viewer/test_blockers_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_blockers_js.mjs; else echo "node not found: skipping viewer/test_blockers_js.mjs"; fi
 	if command -v node >/dev/null; then node viewer/test_graphs_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_graphs_js.mjs; else echo "node not found: skipping viewer/test_graphs_js.mjs"; fi
 	if command -v node >/dev/null; then node viewer/test_sidecache_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_sidecache_js.mjs; else echo "node not found: skipping viewer/test_sidecache_js.mjs"; fi
@@ -107,11 +109,13 @@ test-big: solver build/test_eval build/test_range build/test_categories build/te
 	python3 tests/test_upi.py ./solver --big
 	python3 viewer/test_server.py ./solver
 	python3 viewer/test_library.py
+	python3 viewer/test_preflop_ranges.py
 	python3 viewer/test_resolve.py ./solver
 	python3 viewer/test_locks.py ./solver
 	python3 viewer/test_nl_lock.py ./solver
 	if command -v node >/dev/null; then node viewer/test_lock_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_lock_js.mjs; else echo "node not found: skipping viewer/test_lock_js.mjs"; fi
 	if command -v node >/dev/null; then node viewer/test_sizes_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_sizes_js.mjs; else echo "node not found: skipping viewer/test_sizes_js.mjs"; fi
+	if command -v node >/dev/null; then node viewer/test_preflop_spots_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_preflop_spots_js.mjs; else echo "node not found: skipping viewer/test_preflop_spots_js.mjs"; fi
 	if command -v node >/dev/null; then node viewer/test_blockers_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_blockers_js.mjs; else echo "node not found: skipping viewer/test_blockers_js.mjs"; fi
 	if command -v node >/dev/null; then node viewer/test_graphs_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_graphs_js.mjs; else echo "node not found: skipping viewer/test_graphs_js.mjs"; fi
 	if command -v node >/dev/null; then node viewer/test_sidecache_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_sidecache_js.mjs; else echo "node not found: skipping viewer/test_sidecache_js.mjs"; fi

@@ -1,6 +1,10 @@
 #include <metal_stdlib>
 using namespace metal;
-#if WSOLVER_BFLOAT
+#if WSOLVER_SUMS_AS_REGRETS
+using RegretWord = half;  // a hybrid's report pass over fp16 sums (their proportions: the scale drops out)
+float load_regret(RegretWord x) { return float(x); }
+RegretWord store_regret(float x) { return RegretWord(x); }
+#elif WSOLVER_BFLOAT
 using RegretWord = ushort;
 float load_regret(RegretWord x) { return as_type<float>(bfloat_regret_bits(x)); }
 RegretWord store_regret(float x) {

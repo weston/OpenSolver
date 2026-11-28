@@ -3133,6 +3133,21 @@ def check_hybrid(exe):
               again["strategy"] == once["strategy"] and again["measured"] == once["measured"],
               f"the default's share is neither timed nor carried over: the same tree solves the same "
               f"({again['devices']}, {again['measured']} vs {once['measured']})")
+        # A 0.3% target on a Smart tree: the GPU's share holds bfloat16 regrets and fp16 sums (packed, its plan's
+        # offsets remapped), its reports read them, and the tree gets them back when the solve ends.
+        env = dict(os.environ, WSOLVER_HYBRID="0.5", WSOLVER_HYBRID_DEBUG="1")
+        script = ["set_algorithm v4_hybrid", "set_threads 4", "small_strats off", "set_board Ah3cQd", "set_pot 0 0 100",
+                  "set_eff_stack 300", "set_range OOP KK,JJ,87s,AQs,98s,TT,44,22,AKo,KQs,T9s",
+                  "set_range IP 99,77,TT,AQs,KJs,55,66,ATo,QJs,A5s", "add_line 0 30 90", "add_line 0 0 0 0 10",
+                  "add_line 0 0 0 0 30", "add_line 0 0 0 0 65", "build_tree smart_rivers auto_flop_order sqrt_flop_opening",
+                  "set_accuracy 0.003 fraction", "set_info_freq 5", "go", "wait_for_solver", "calc_results", "exit"]
+        run = subprocess.run([exe], input="\n".join(script) + "\n", capture_output=True, text=True, env=env, timeout=600)
+        lines = [line for line in run.stdout.splitlines() if line.startswith("Exploitable for:")]
+        values = [float(line.split(": ")[1]) for line in lines]
+        check("16-bit words where the solve has them" in run.stderr and len(values) >= 2 and values[-2] <= 0.3 and
+              abs(values[-1] - values[-2]) <= 1e-3 * max(1.0, values[-1]),
+              f"a 0.3% solve's GPU share in 16-bit words: it reaches the target, and the tree it publishes measures "
+              f"what its last report did ({values[-2:]})")
 
 
 def main(exe, big=False):

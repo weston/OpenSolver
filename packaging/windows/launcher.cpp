@@ -15,8 +15,8 @@
 //
 // Opening OpenSolver again while it runs brings this window back and the page up again.
 //
-// At startup it reads installers/windows/latest.txt from the project's main branch on GitHub (see
-// "updates" below) and, when that names an installer built from later source than this copy, asks
+// At startup it reads latest.txt from the project's windows-latest release on GitHub, which CI publishes
+// on every push to main (see "updates" below) and, when that names an installer built from later source than this copy, asks
 // whether to install it: it is downloaded, checked against its SHA-256, and started once this window
 // has closed (the installer will not replace a running OpenSolver). OPENSOLVER_UPDATE_URL replaces the
 // folder those are read from (tests); OPENSOLVER_NO_UPDATE_CHECK turns the check off.
@@ -55,7 +55,9 @@ const int kPort = 8765;                     // viewer/server.py's default
 const char kReady[] = "UI on http://";      // in the line the viewer prints when it is up
 
 enum : UINT { WM_APP_READY = WM_APP + 1, WM_APP_ENDED, WM_APP_SHOW, WM_APP_UPDATE, WM_APP_PROGRESS, WM_APP_DOWNLOADED };
-const wchar_t kUpdateFolder[] = L"https://raw.githubusercontent.com/weston/OpenSolver/main/installers/windows/";
+// the rolling release CI publishes each push to main to (#659); apps from before it read
+// installers/windows on main, whose last installer is one reading from here
+const wchar_t kUpdateFolder[] = L"https://github.com/weston/OpenSolver/releases/download/windows-latest/";
 enum { ID_OPEN = 100, ID_LOG, ID_QUIT };
 
 struct Options {
@@ -375,7 +377,7 @@ bool quit(bool ask) {
 }
 
 // ----- updates ----------------------------------------------------------------------------------
-// installers/windows/latest.txt, written by packaging/windows/build.sh next to the installer, is a few
+// latest.txt (dist/windows-latest.txt, written by packaging/windows/build.sh next to the installer) is a few
 // "key value" lines: version, built (the commit time of its source, Unix seconds), revision, file (the
 // installer's name) and sha256.
 
@@ -556,7 +558,7 @@ DWORD WINAPI downloadUpdate(void *arg) {
     uint64_t size = 0, done = 0;
     int shown = -1;
     // ?sha256=: a URL of its own for each build, so that a cached copy of an earlier one with the same
-    // name is never what arrives (raw.githubusercontent.com caches for minutes)
+    // name is never what arrives (raw.githubusercontent.com, where earlier apps look, caches for minutes)
     std::wstring from = updateFolder() + widen(d->offer["file"]) + L"?sha256=" + widen(d->offer["sha256"]);
     bool got = httpGet(from, [&](const char *p, DWORD n) {
       DWORD w = 0;

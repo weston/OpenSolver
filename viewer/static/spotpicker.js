@@ -1,13 +1,13 @@
-// The Tree tab's preflop spot picker (#643), always on the tab: a library range set (by game, stack
-// depth and name) walked to a heads-up flop whose ranges, pot and stack go into the Build form. A row of decision cards (each seat's actions with
-// their frequencies, the one taken marked; seats still to act further on), the deciding seat's hands as a
-// 13x13 strategy grid, and the spot the line ends in. The walking is preflop_spots.js.
+// The Tree tab's Preflop range source (#643): a library range set (by game, stack depth and name) walked
+// seat by seat to a heads-up flop, whose ranges, pot and stack then fill the Build form. A row of
+// decision cards (each seat's actions with their frequencies, the one taken marked; the seats still to
+// act after the active card) sits at the top of the Ranges card; while the line is open the deciding
+// seat's hands show as a 13x13 strategy grid where the range editors are. The walking is preflop_spots.js.
 
 import { el, H } from "./cards.js";
 import { get, prefs, fail } from "./api.js";
-import { parseRange } from "./ranges.js";
 import { actionColor } from "./drill_controls.js";
-import { act, foldTo, choices, decision, outcome, actionLabel, replay, mix, sizeOf } from "./preflop_spots.js";
+import { act, foldTo, choices, outcome, actionLabel, replay, mix, sizeOf } from "./preflop_spots.js";
 
 const $ = (id) => document.getElementById(id);
 const bb = (x) => `${Math.round(x * 100) / 100}`;
@@ -17,8 +17,8 @@ const sum = (w) => w.reduce((x, y) => x + y, 0);
 let sets = [];          // library entries
 let set = null;         // the open range set
 let h = null;           // the hand walked so far
-let view = null;        // the final ranges' tab: "oop" | "ip"
-let onApply = () => {};
+let active = false;     // the ranges come from the line (else the picker only shows)
+let hooks = { apply() {}, layout() {} };
 
 function color(hand, action) {
   if (action === "F") return actionColor({ kind: "fold" });
@@ -48,7 +48,8 @@ function segment(id, values, current, choose) {
   seg.classList.toggle("hidden", !values.length);
 }
 
-/** The game, depth and set selectors for the open set (or the given game / depth). */
+/** The game, depth and set selectors for the open set (or the given game / depth); the set to open
+ *  when that choice is another set's, else null. */
 function renderPickers(game, depth) {
   const all = sets.map((e) => ({ ...parts(e.name), name: e.name }));
   const games = [...new Set(all.map((e) => e.game))].sort((a, b) => gameOrder(a) - gameOrder(b) || a.localeCompare(b));
@@ -69,10 +70,9 @@ function renderPickers(game, depth) {
   return keep && (!set || keep !== set.name) ? keep : null;
 }
 
-function build(root) {
-  root.textContent = "";
+function build(panel, body) {
+  panel.textContent = body.textContent = "";
   const head = el("div", "pf-head");
-  const title = el("h2", null, "Preflop");
   const game = el("div", "seg small");
   game.id = "pf-game";
   game.setAttribute("aria-label", "Game");
@@ -85,29 +85,27 @@ function build(root) {
   pick.onchange = () => openSet(pick.value);
   const name = el("span", "muted pf-set-name");
   name.id = "pf-set-name";
-  head.append(title, game, depth, pick, name);
+  const status = el("div", "pf-result");
+  status.id = "pf-result";
+  head.append(game, depth, pick, name, status);
   const cards = el("div", "pf-cards");
   cards.id = "pf-cards";
-  const body = el("div", "pf-body");
+  panel.append(head, cards);
   const grid = el("div", "pf-grid");
   grid.id = "pf-grid";
   const side = el("div", "pf-side");
   side.id = "pf-side";
   body.append(grid, side);
-  const foot = el("div", "pf-foot");
-  const result = el("div", "pf-result");
-  result.id = "pf-result";
-  const use = el("button", "btn primary", "Use this spot");
-  use.id = "pf-use";
-  foot.append(result, use);
-  root.append(head, cards, body, foot);
 }
 
 function show(next) {
   h = next;
-  view = null;
   if (h) prefs.set("preflop-spot", { set: set.name, line: h.steps.map((s) => `${s.seat} ${s.action}`) });
   render();
+  if (!active) return;
+  const o = h ? outcome(h) : { kind: "none" };
+  hooks.layout(o.kind === "flop" ? "ranges" : "grid");
+  if (o.kind === "flop") hooks.apply(o, set);
 }
 
 /* ------------------------------------------------------------------ decision cards */
@@ -120,10 +118,10 @@ function card(seat, behind, cls) {
   return c;
 }
 
-/** One decision's actions as rows; `taken` marks one, `pick` makes them buttons. */
+/** One decision's actions as rows, the biggest raise first; `taken` marks one. */
 function actionRows(before, list, taken, pick) {
   const rows = el("div", "pf-card-acts");
-  for (const c of [...list].reverse()) {  // the biggest raise first, the fold last
+  for (const c of [...list].reverse()) {
     const row = el("button", `pf-act${c.action === taken ? " taken" : ""}`);
     row.type = "button";
     row.style.setProperty("--c", color(before, c.action));
@@ -139,7 +137,7 @@ function renderCards() {
   cards.textContent = "";
   h.steps.forEach((st, i) => {
     if (!st.node) {  // a seat with no decision in the set: folds by itself
-      const c = card(st.seat, h.set.stack - (st.seat in h.set.blinds ? h.set.blinds[st.seat] : 0), "past auto");
+      const c = card(st.seat, h.set.stack - (h.set.blinds[st.seat] || 0), "past auto");
       c.appendChild(el("div", "pf-card-note muted", "Folds"));
       cards.appendChild(c);
       return;
@@ -182,7 +180,7 @@ function renderCards() {
   requestAnimationFrame(() => { cards.scrollLeft = cards.scrollWidth; });
 }
 
-/* ------------------------------------------------------------------ the 13x13 grid */
+/* ------------------------------------------------------------------ the strategy grid */
 
 /** Per hand class: [{color, part}] with parts adding up to the class's share in the range (0..1). */
 function classParts(layers) {
@@ -213,8 +211,8 @@ function renderGrid(layers, detail) {
       fill.style.height = `${Math.min(100, 100 * total)}%`;
       fill.style.background = stops.length === 1 ? stops[0].color
         : `linear-gradient(to right, ${stops.map((s) => `${s.color} ${s.at}% ${s.to}%`).join(", ")})`;
-      if (total >= 0.6) cell.classList.add("in");  // the label sits on the fill
       cell.appendChild(fill);
+      if (total >= 0.6) cell.classList.add("in");  // the label sits on the fill
     } else cell.classList.add("empty");
     cell.appendChild(el("span", null, cls));
     cell.onmouseenter = () => detail(cls, p, total);
@@ -222,84 +220,55 @@ function renderGrid(layers, detail) {
   });
 }
 
-/* ------------------------------------------------------------------ side panel and footer */
-
 function renderSide() {
   const side = $("pf-side");
   side.textContent = "";
-  const o = outcome(h);
-  const info = el("div", "pf-detail muted");
-  if (h.toAct) {
-    const m = mix(h);
-    const all = m.reduce((x, c) => x + sum(c.w), 0);
-    side.appendChild(el("div", "pf-side-title", `${h.toAct} · ${Math.round(all)} combos`));
-    const legend = el("div", "pf-legend");
-    for (const c of [...m].reverse()) {
-      const row = el("div", "pf-legend-row");
-      row.style.setProperty("--c", color(h, c.action));
-      row.append(el("i"), el("span", null, actionLabel(h, c.action)), el("span", "pf-share", pct(c.share)),
-        el("span", "muted", `${Math.round(sum(c.w))}`));
-      legend.appendChild(row);
-    }
-    side.append(legend, info);
-    const layers = [...m].reverse().map((c) => ({ color: color(h, c.action), w: c.w, label: actionLabel(h, c.action) }));
-    renderGrid(layers, (cls, parts, total) => {
-      info.textContent = "";
-      const top = el("div");
-      top.append(el("b", null, cls), total <= 0.001 ? " · not in the range" : ` · ${pct(total)} in the range`);
-      info.appendChild(top);
-      if (total <= 0.001) return;
-      parts.forEach((p, i) => { if (p.part > 0) info.appendChild(el("div", null, `${layers[i].label}: ${pct(p.part / total)}`)); });
-    });
-  } else if (o.kind === "flop") {
-    view = view || "oop";
-    const tabs = el("div", "pf-tabs");
-    for (const [key, seat, text] of [["oop", o.oop, o.range_oop], ["ip", o.ip, o.range_ip]]) {
-      const t = el("button", `btn small${view === key ? " primary" : " ghost"}`, `${seat} · ${key.toUpperCase()} · ${Math.round(sum(parseRange(text)))} combos`);
-      t.onclick = () => { view = key; renderSide(); };
-      tabs.appendChild(t);
-    }
-    side.append(el("div", "pf-side-title", o.label), tabs, info);
-    const w = parseRange(view === "oop" ? o.range_oop : o.range_ip);
-    renderGrid([{ color: "var(--accent)", w }], (cls, parts, total) => {
-      info.textContent = "";
-      const top = el("div");
-      top.append(el("b", null, cls), total > 0.001 ? ` · ${pct(total)} in the range` : " · not in the range");
-      info.appendChild(top);
-    });
-  } else {
-    side.appendChild(el("div", "pf-side-title", o.kind === "multiway" ? "Multiway" : o.kind === "allin" ? "All-in preflop" : "Hand over"));
-    $("pf-grid").textContent = "";
+  $("pf-grid").textContent = "";
+  if (!h.toAct) return;
+  const m = mix(h);
+  const all = m.reduce((x, c) => x + sum(c.w), 0);
+  side.appendChild(el("div", "pf-side-title", `${h.toAct} · ${Math.round(all)} combos`));
+  const legend = el("div", "pf-legend");
+  for (const c of [...m].reverse()) {
+    const row = el("div", "pf-legend-row");
+    row.style.setProperty("--c", color(h, c.action));
+    row.append(el("i"), el("span", null, actionLabel(h, c.action)), el("span", "pf-share", pct(c.share)),
+      el("span", "muted", `${Math.round(sum(c.w))}`));
+    legend.appendChild(row);
   }
+  const info = el("div", "pf-detail muted");
+  side.append(legend, info);
+  const layers = [...m].reverse().map((c) => ({ color: color(h, c.action), w: c.w, label: actionLabel(h, c.action) }));
+  renderGrid(layers, (cls, parts, total) => {
+    info.textContent = "";
+    const top = el("div");
+    top.append(el("b", null, cls), total <= 0.001 ? " · not in the range" : ` · ${pct(total)} in the range`);
+    info.appendChild(top);
+    if (total <= 0.001) return;
+    parts.forEach((p, i) => { if (p.part > 0) info.appendChild(el("div", null, `${layers[i].label}: ${pct(p.part / total)}`)); });
+  });
 }
 
-function renderFoot() {
+function renderStatus() {
   const o = outcome(h);
   const result = $("pf-result");
   result.textContent = "";
   if (o.kind === "flop")
-    result.append(el("b", null, o.label), el("span", "muted", ` · pot ${bb(o.potBb)} bb · ${bb(o.stackBb)} bb behind · ${o.oop} out of position`));
-  else if (o.kind === "multiway") result.append(el("span", "muted", `${o.seats.join(", ")} see the flop: only heads-up spots solve`));
-  else if (o.kind === "allin") result.append(el("span", "muted", "All-in before the flop: no postflop spot"));
+    result.append(el("b", null, o.label), el("span", "muted", ` · pot ${bb(o.potBb)} bb · ${bb(o.stackBb)} bb behind`));
+  else if (o.kind === "multiway") result.append(el("span", "muted", `${o.seats.join(", ")} see the flop: pick a line that ends heads-up`));
+  else if (o.kind === "allin") result.append(el("span", "muted", "All-in before the flop: pick a line with a flop to play"));
   else if (o.kind === "folded") result.append(el("span", "muted", `Everyone folds to ${o.winner}`));
   else result.append(el("span", "muted", `${h.toAct} to act`));
-  $("pf-use").disabled = o.kind !== "flop";
-  $("pf-use").onclick = () => { if (o.kind === "flop") onApply(o, set); };
 }
 
 function render() {
   if (!h) {
-    $("pf-cards").textContent = "";
-    $("pf-grid").textContent = "";
-    $("pf-side").textContent = "";
-    $("pf-side").appendChild(el("div", "muted", sets.length ? "" : "No preflop range sets in the library yet."));
-    $("pf-result").textContent = "";
-    $("pf-use").disabled = true;
+    $("pf-cards").textContent = $("pf-grid").textContent = $("pf-side").textContent = $("pf-result").textContent = "";
     return;
   }
   renderCards();
   renderSide();
-  renderFoot();
+  renderStatus();
 }
 
 async function openSet(name, line = []) {
@@ -312,11 +281,12 @@ async function openSet(name, line = []) {
   show(set ? replay(set, line) : null);  // the line last walked, as far as it still goes
 }
 
-/** Put the picker in root (the Tree tab); apply(spot, set) gets a heads-up flop spot from
- *  preflop_spots.outcome. It opens on the set and line last walked, else the first heads-up set. */
-export async function mountSpotPicker(root, apply) {
-  onApply = apply;
-  build(root);
+/** Put the picker in panel (above the range editors) and body (beside them, for the strategy grid).
+ *  apply(spot, set) gets each heads-up flop the line reaches while the source is Preflop; layout("grid" |
+ *  "ranges") says which of the grid and the editors to show. Resolves to whether there are range sets. */
+export async function mountSpotPicker(panel, body, apply, layout) {
+  hooks = { apply, layout };
+  build(panel, body);
   try { sets = (await get("/api/library/list?kind=preflop")).entries; } catch (e) { sets = []; fail(e); }
   const last = prefs.get("preflop-spot", null);
   const known = (n) => sets.some((s) => s.name === n);
@@ -324,6 +294,13 @@ export async function mountSpotPicker(root, apply) {
   const name = last && known(last.set) ? last.set : first && first.name;
   await openSet(name, name && last && last.set === name ? last.line || [] : []);
   if (!name) renderPickers();
+  return sets.length > 0;
+}
+
+/** Whether the ranges come from the line: on, it applies the line's flop (or shows its grid). */
+export function setPreflopActive(on) {
+  active = on;
+  if (on) show(h);
 }
 
 export const _test = { classParts };

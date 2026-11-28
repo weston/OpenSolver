@@ -1437,9 +1437,11 @@ button.rl-card.end { cursor: default; }
 }
 
 /* Preflop spot picker (#643), on the Tree tab: decision cards, a strategy grid, the spot */
-.pf-panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.range-title { display: flex; align-items: center; gap: 12px; }
+.range-title h2 { margin: 0; }
+.pf-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin-bottom: 14px; }
 .pf-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.pf-head h2 { margin: 0 6px 0 0; font-size: 15px; }
+.pf-head .pf-result { margin-left: auto; font-size: 13px; }
 .pf-head select { min-width: 0; max-width: 360px; }
 .pf-set-name { font-size: 13px; }
 .pf-cards { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; align-items: stretch; scroll-behavior: smooth; }
@@ -1463,7 +1465,7 @@ button.rl-card.end { cursor: default; }
 .pf-card.folded .pf-act:not(.taken) { display: none; }
 .pf-share { opacity: .8; font-variant-numeric: tabular-nums; }
 .pf-reset { flex: none; align-self: center; }
-.pf-body { display: grid; grid-template-columns: minmax(0, 360px) minmax(200px, 1fr); gap: 20px; align-items: start; }
+.pf-body { display: grid; grid-template-columns: minmax(0, 420px) minmax(200px, 1fr); gap: 20px; align-items: start; }
 .pf-grid { display: grid; grid-template-columns: repeat(13, 1fr); gap: 2px; aspect-ratio: 1; }
 .pf-cell { position: relative; border-radius: 3px; background: var(--surface-3); overflow: hidden; display: flex;
   align-items: flex-start; justify-content: flex-start; }
@@ -1479,9 +1481,6 @@ button.rl-card.end { cursor: default; }
 .pf-legend-row .muted { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
 .pf-tabs { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .pf-detail { min-height: 64px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
-.pf-foot { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
-.pf-result { flex: 1; min-width: 0; }
 @media (max-width: 720px) {
   .pf-body { grid-template-columns: 1fr; }
-  .pf-foot { flex-direction: column; align-items: stretch; }
 }

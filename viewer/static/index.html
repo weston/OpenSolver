@@ -259,10 +259,14 @@
         <button class="btn small" id="spot-open">Open spot…</button>
         <button class="btn small" id="spot-save">Save spot…</button>
       </div>
-      <section class="card pf-panel" id="pf-panel" aria-label="Preflop"></section>
       <section class="card">
         <div class="card-head">
-          <h2>Ranges</h2>
+          <div class="range-title">
+            <h2>Ranges</h2>
+            <div class="seg small hidden" id="range-source" role="group" aria-label="Where the ranges come from">
+              <button type="button" data-source="preflop">Preflop</button><button type="button" data-source="custom">Custom</button>
+            </div>
+          </div>
           <div class="weight-tool">
             <label for="weight">Click weight</label>
             <input id="weight" type="range" min="0" max="100" step="1" value="100">
@@ -272,11 +276,13 @@
             </div>
           </div>
         </div>
+        <div id="pf-panel" class="pf-panel hidden" aria-label="Preflop line"></div>
         <div class="range-setup">
           <div class="editors">
             <div class="editor" data-player="OOP"></div>
             <div class="editor" data-player="IP"></div>
           </div>
+          <div id="pf-body" class="pf-body hidden"></div>
           <div class="tree-basics">
             <section class="tree-board">
               <h2>Board</h2>

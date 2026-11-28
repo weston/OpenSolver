@@ -10,7 +10,7 @@ import { drawChart } from "./chart.js";
 import { openLibrary } from "./library.js";
 import { STREETS, renderSizes, readSizes, validateSizes as validateSizeTable } from "./sizes.js";
 import { chipsToBb100 } from "./preflop.js";
-import { mountSpotPicker } from "./spotpicker.js";
+import { mountSpotPicker, setPreflopActive } from "./spotpicker.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -37,7 +37,8 @@ class RangeEditor {
     root.textContent = "";
 
     const head = el("div", "editor-head");
-    head.append(el("span", `badge ${player.toLowerCase()}`, player), el("h2", null, player === "OOP" ? "Out of position" : "In position"));
+    this.title = el("h2", null, player === "OOP" ? "Out of position" : "In position");
+    head.append(el("span", `badge ${player.toLowerCase()}`, player), this.title);
     this.stats = el("div", "stats");
     head.appendChild(this.stats);
     const tools = el("div", "editor-tools");
@@ -355,6 +356,7 @@ function openSpot() {
   openLibrary({
     kind: "config", mode: "load",
     onLoad: (c, name) => {
+      setRangeSource("custom");  // the spot's own ranges
       applyForm(c);
       validateSizes();
       prefs.set("build", readForm());
@@ -368,19 +370,57 @@ function openSpot() {
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
-/** A heads-up flop from a preflop range set (#643): its ranges, pot and stack into the form; the board
- *  and the sizes stay. */
+/* ------------------------------------------------------------------ range source (#643) */
+
+// The ranges come from a preflop line (the Ranges card's Preflop) or are the editors' own (Custom):
+// with Preflop each heads-up flop the line reaches fills both ranges, the pot and the stack, and
+// while the line is open the deciding seat's strategy grid stands where the editors are. Painting or
+// typing a range, or opening a saved spot, makes the ranges Custom (they stay as they are).
+let rangeSource = "custom";
+
+function setRangeSource(source) {
+  rangeSource = source;
+  if (source !== "preflop") seatTitles();
+  prefs.set("range-source", source);
+  for (const b of document.querySelectorAll("#range-source button")) {
+    b.classList.toggle("active", b.dataset.source === source);
+    b.setAttribute("aria-pressed", String(b.dataset.source === source));
+  }
+  $("pf-panel").classList.toggle("hidden", source !== "preflop");
+  if (source !== "preflop") showRanges("ranges");
+  setPreflopActive(source === "preflop");
+}
+
+function showRanges(what) {
+  document.querySelector(".range-setup .editors").classList.toggle("hidden", what !== "ranges");
+  document.querySelector(".weight-tool").classList.toggle("hidden", what !== "ranges");  // painting is for the editors
+  $("pf-body").classList.toggle("hidden", what === "ranges");
+}
+
+/** The editors' headings, with the seats a preflop line gives them. */
+function seatTitles(oop, ip) {
+  editors.OOP.title.textContent = `Out of position${oop ? ` · ${oop}` : ""}`;
+  editors.IP.title.textContent = `In position${ip ? ` · ${ip}` : ""}`;
+}
+
+/** A heads-up flop from the preflop line: its ranges, pot and stack into the form; the board and the
+ *  sizes stay. */
 function applyPreflopSpot(o, set) {
   editors.OOP.setText(o.range_oop, true, false);
   editors.IP.setText(o.range_ip, true, false);
   editors.OOP.source = `${set.name}/${o.label} ${o.oop}`;
   editors.IP.source = `${set.name}/${o.label} ${o.ip}`;
+  seatTitles(o.oop, o.ip);
   $("f-pot").value = o.pot;
   $("f-stack").value = o.stack;
   checkNumber("f-pot");
   checkNumber("f-stack");
   saveForm();
-  toast(`${o.label}: ${o.oop} out of position, ${o.ip} in position`);
+}
+
+function rangeEdited() {
+  if (rangeSource === "preflop") setRangeSource("custom");
+  saveForm();
 }
 
 /** Save the form as a spot. The node locks set on the tree built from this very form go with it
@@ -634,8 +674,8 @@ export function initBuild({ built }) {
   $("flop-stability").addEventListener("change", syncSolveMode);
   syncSolveMode();
   onBuilt = built || onBuilt;
-  editors.OOP = new RangeEditor(document.querySelector('.editor[data-player="OOP"]'), "OOP", saveForm);
-  editors.IP = new RangeEditor(document.querySelector('.editor[data-player="IP"]'), "IP", saveForm);
+  editors.OOP = new RangeEditor(document.querySelector('.editor[data-player="OOP"]'), "OOP", rangeEdited);
+  editors.IP = new RangeEditor(document.querySelector('.editor[data-player="IP"]'), "IP", rangeEdited);
   buildDeck();
   const picker = $("tree-board-picker"), selectBoard = $("board-select");
   selectBoard.onclick = () => {
@@ -678,7 +718,11 @@ export function initBuild({ built }) {
   if (acc) $("f-accuracy").value = acc;
 
   $("spot-open").onclick = openSpot;
-  mountSpotPicker($("pf-panel"), applyPreflopSpot);
+  for (const b of document.querySelectorAll("#range-source button")) b.onclick = () => setRangeSource(b.dataset.source);
+  mountSpotPicker($("pf-panel"), $("pf-body"), applyPreflopSpot, showRanges).then((any) => {
+    $("range-source").classList.toggle("hidden", !any);
+    setRangeSource(any ? prefs.get("range-source", "preflop") : "custom");
+  });
   $("spot-save").onclick = saveSpot;
   $("pio-extra-clear").onclick = () => { pioExtra = []; renderPioExtra(); saveForm(); };
   $("btn-build").onclick = () => { if (!busy) build(); };

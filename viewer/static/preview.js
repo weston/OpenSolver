@@ -21,7 +21,8 @@ const P = {
   events: null, refresh: null,                        // last solver event count seen
 };
 
-export const previewOn = () => prefs.get("fast-preview", true) !== false;
+// Always on: the Tree tab's switch for it is gone (a "fast-preview" pref left from it is ignored).
+export const previewOn = () => true;
 
 /* ------------------------------------------------------------------ 1. the wait for a readable strategy */
 
@@ -243,13 +244,4 @@ export function initPreview() {
   // Study view then does not open by itself.
   const build = $("view-build");
   if (build) for (const ev of ["pointerdown", "keydown"]) build.addEventListener(ev, () => { P.touched = true; }, true);
-  const cb = $("f-preview");
-  if (cb) {
-    cb.checked = previewOn();
-    cb.onchange = () => {
-      prefs.set("fast-preview", cb.checked);
-      if (!cb.checked && !P.shown?.smart) post("/api/refine/clear", {}).catch(() => {});
-      drawBadge();
-    };
-  }
 }

@@ -209,6 +209,31 @@ FN void count_fold_reach(G const BoardPrefixes* board, G const PrefixEntry* indi
 FN float compatible_fold_reach(L const float* totals, L const float* reach, uchar2 cards, short same) {
   return totals[52] - totals[cards.x] - totals[cards.y] + (same >= 0 ? reach[same] : 0.f);
 }
+// The same for N reaches side by side (totals: 53 slots of N floats), each channel's additions in the
+// one-channel order.
+#define FOLD_FNS(N, T, ZERO)                                                                                   \
+  FN void count_fold_reach##N(G const BoardPrefixes* board, G const PrefixEntry* indices, L const float* reach,\
+                              L float* totals, uint hands, L float* tmp) {                                     \
+    const uint tid = TID, width = WIDTH;                                                                       \
+    BARRIER();                                                                                                 \
+    if (tid < 52) {                                                                                            \
+      T sum = ZERO;                                                                                            \
+      for (uint j = board->start[tid + 1] + 1; j < board->start[tid + 2]; ++j)                                 \
+        sum += vload##N(indices[board->index_offset + j].hand, reach);                                         \
+      vstore##N(sum, tid, totals);                                                                             \
+    }                                                                                                          \
+    T sum = ZERO;                                                                                              \
+    for (uint j = tid; j < hands; j += width) sum += vload##N(j, reach);                                       \
+    for (uint c = 0; c < N; ++c) {                                                                             \
+      const float s = group_sum(((float*)&sum)[c], tmp);                                                       \
+      if (tid == 0) totals[N * 52 + c] = s;                                                                    \
+    }                                                                                                          \
+  }                                                                                                            \
+  FN T compatible_fold_reach##N(L const float* totals, L const float* reach, uchar2 cards, short same) {       \
+    return vload##N(52, totals) - vload##N(cards.x, totals) - vload##N(cards.y, totals) +                      \
+           (same >= 0 ? vload##N(same, reach) : ZERO);                                                         \
+  }
+FOLD_FNS(2, float2, F2S(0.f))
 
 // ----- the tree passes ----------------------------------------------------------------------------
 KERNEL void propagate_reach(TRAVERSAL_ARGS) {
@@ -309,6 +334,147 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
         showdown_payoff1(m, prefix, same, mass, n.win[q.p], n.loss[q.p], n.tie[q.p], 0.f);
   }
 }
+
+// Call/fold pairs and river showdowns N on one board (pairs: and one actor) a work-group, N ids each
+// (gpu_pack.hpp layout_river_lists): river_call_fold's and terminal's work for the N with one scan of the
+// board's table (prefix: N floats a slot).
+#define CALL_FOLD_BATCH(NAME, N, T, ZERO, PREFIXES)                                                            \
+  KERNEL void NAME(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {                                                 \
+    SCRATCH_DECL                                                                                               \
+    SHARED uint starts[54];                                                                                    \
+    SHARED float heads[N * 53];                                                                                \
+    SHARED float tmp[MAX_WIDTH];                                                                               \
+    const uint k = GROUP_X, tid = TID, width = WIDTH;                                                          \
+    const uint H = q.p ? q.hands1 : q.hands0, O = q.p ? q.hands0 : q.hands1;                                   \
+    uint opp_row[N], own_row[N], vrow[N], storage[N], count = 0;                                               \
+    float fold_pay[N];                                                                                         \
+    T win = ZERO, loss = ZERO, tie = ZERO;                                                                     \
+    for (uint c = 0; c < N; ++c) {                                                                             \
+      const uint id = ids[id_offset + N * k + c];                                                              \
+      if (id == 0xffffffffu) break;                                                                            \
+      const TraversalNode n = nodes[id], call = nodes[n.child];                                                \
+      opp_row[c] = n.reach_offset[1 - q.p];                                                                    \
+      own_row[c] = n.reach_offset[q.p];                                                                        \
+      vrow[c] = n.value_row;                                                                                   \
+      storage[c] = n.storage;                                                                                  \
+      fold_pay[c] = nodes[n.child + 1].win[q.p];                                                               \
+      ((float*)&win)[c] = call.win[q.p];                                                                       \
+      ((float*)&loss)[c] = call.loss[q.p];                                                                     \
+      ((float*)&tie)[c] = call.tie[q.p];                                                                       \
+      count = c + 1;                                                                                           \
+    }                                                                                                          \
+    const TraversalNode n = nodes[ids[id_offset + N * k]];                                                     \
+    G const BoardPrefixes* b = boards + nodes[n.child].aux;                                                    \
+    G const float* opp = q.p ? oop_reach : ip_reach;                                                           \
+    const bool updating = q.p == n.actor;                                                                      \
+    const uint sw = q.sqrt_regret_weights;                                                                     \
+    L float* prefix = scratch;                                                                                 \
+    L float* reach = prefix + N * b->prefix_count; /* updating: the opponent's reach; else its calls */        \
+    L float* fold_reach = reach + N * O;                                                                       \
+    L float* fold_mass = fold_reach + N * O;       /* 53 slots */                                              \
+    if (updating) {                                                                                            \
+      for (uint j = tid; j < O; j += width) {                                                                  \
+        T r = ZERO;                                                                                            \
+        for (uint c = 0; c < count; ++c) ((float*)&r)[c] = opp[opp_row[c] + j];                                \
+        vstore##N(r, j, reach);                                                                                \
+      }                                                                                                        \
+      load_starts(b, starts);                                                                                  \
+    } else {                                                                                                   \
+      for (uint j = tid; j < O; j += width) {                                                                  \
+        T cr = ZERO, fr = ZERO;                                                                                \
+        const bool out = blocked(cards[(1 - q.p) * q.stride + j], n.public_cards);                             \
+        for (uint c = 0; c < count; ++c) {                                                                     \
+          const float cw = regret_weight(load_regret(regrets[storage[c] + j]), sw);                            \
+          const float fw = regret_weight(load_regret(regrets[storage[c] + O + j]), sw);                        \
+          const float total = cw + fw;                                                                         \
+          const float mass = out ? 0.f : opp[opp_row[c] + j];                                                  \
+          ((float*)&cr)[c] = mass * (total > 0 ? cw / total : .5f);                                            \
+          ((float*)&fr)[c] = mass * (total > 0 ? fw / total : .5f);                                            \
+        }                                                                                                      \
+        vstore##N(cr, j, reach);                                                                               \
+        vstore##N(fr, j, fold_reach);                                                                          \
+      }                                                                                                        \
+      load_starts(b, starts);                                                                                  \
+      count_fold_reach##N(b, indices, fold_reach, fold_mass, O, tmp);                                          \
+      BARRIER();                                                                                               \
+    }                                                                                                          \
+    PREFIXES(b, indices, reach, prefix, starts, heads, tmp);                                                   \
+    for (uint h = tid; h < H; h += width) {                                                                    \
+      const HandPrefixes m = heroes[b->hand_offset + h];                                                       \
+      const uchar2 cd = cards[q.p * q.stride + h];                                                             \
+      const T same = m.same < 0 ? ZERO : vload##N(m.same, reach);                                              \
+      const T compat = compatible_mass##N(prefix, cd, same);                                                   \
+      const T cv = showdown_payoff##N(m, prefix, same, compat, win, loss, tie, ZERO);                          \
+      const T folds = updating ? ZERO : compatible_fold_reach##N(fold_mass, fold_reach, cd, m.same);           \
+      for (uint c = 0; c < count; ++c) {                                                                       \
+        const float call_value = ((const float*)&cv)[c];                                                       \
+        float v;                                                                                               \
+        if (updating) {                                                                                        \
+          const float fv = fold_pay[c] * ((const float*)&compat)[c];                                           \
+          const uint j = storage[c] + h;                                                                       \
+          const float rc = load_regret(regrets[j]), rf = load_regret(regrets[j + H]);                          \
+          const float total = regret_weight(rc, sw) + regret_weight(rf, sw);                                   \
+          const float sc = total > 0 ? regret_weight(rc, sw) / total : .5f;                                    \
+          const float sf = total > 0 ? regret_weight(rf, sw) / total : .5f;                                    \
+          v = q.mode == 2 ? max(call_value, fv) : fma(sf, fv, sc * call_value);                                \
+          if (!q.mode) {                                                                                       \
+            regrets[j] = store_regret(discounted(rc, call_value - v, q));                                      \
+            regrets[j + H] = store_regret(discounted(rf, fv - v, q));                                          \
+            const float own = blocked(cd, n.public_cards) ? 0.f : (q.p ? ip_reach : oop_reach)[own_row[c] + h];\
+            update_average(strategy_sums, j, own, sc, q);                                                      \
+            update_average(strategy_sums, j + H, own, sf, q);                                                  \
+          }                                                                                                    \
+        } else {                                                                                               \
+          v = call_value + fold_pay[c] * ((const float*)&folds)[c];                                            \
+        }                                                                                                      \
+        values[vrow[c] * q.stride + h] = v;                                                                    \
+      }                                                                                                        \
+    }                                                                                                          \
+  }
+CALL_FOLD_BATCH(river_call_fold2, 2, float2, F2S(0.f), river_prefixes_l2)
+
+#define TERMINAL_BATCH(NAME, N, T, ZERO, PREFIXES)                                                             \
+  KERNEL void NAME(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {                                                 \
+    SCRATCH_DECL                                                                                               \
+    SHARED uint starts[54];                                                                                    \
+    SHARED float heads[N * 53];                                                                                \
+    SHARED float tmp[MAX_WIDTH];                                                                               \
+    const uint k = GROUP_X, tid = TID, width = WIDTH;                                                          \
+    const uint H = q.p ? q.hands1 : q.hands0, O = q.p ? q.hands0 : q.hands1;                                   \
+    uint row[N], vrow[N], count = 0;                                                                           \
+    T win = ZERO, loss = ZERO, tie = ZERO;                                                                     \
+    for (uint c = 0; c < N; ++c) {                                                                             \
+      const uint id = ids[id_offset + N * k + c];                                                              \
+      if (id == 0xffffffffu) break;                                                                            \
+      const TraversalNode n = nodes[id];                                                                       \
+      row[c] = n.reach_offset[1 - q.p];                                                                        \
+      vrow[c] = n.value_row;                                                                                   \
+      ((float*)&win)[c] = n.win[q.p];                                                                          \
+      ((float*)&loss)[c] = n.loss[q.p];                                                                        \
+      ((float*)&tie)[c] = n.tie[q.p];                                                                          \
+      count = c + 1;                                                                                           \
+    }                                                                                                          \
+    G const BoardPrefixes* b = boards + nodes[ids[id_offset + N * k]].aux;                                     \
+    G const float* opp = q.p ? oop_reach : ip_reach;                                                           \
+    L float* reach = scratch;          /* O hands, N floats each */                                            \
+    L float* prefix = scratch + N * O; /* the board's prefix slots, N floats each */                           \
+    for (uint j = tid; j < O; j += width) {                                                                    \
+      T r = ZERO;                                                                                              \
+      for (uint c = 0; c < count; ++c) ((float*)&r)[c] = opp[row[c] + j];                                      \
+      vstore##N(r, j, reach);                                                                                  \
+    }                                                                                                          \
+    load_starts(b, starts);                                                                                    \
+    PREFIXES(b, indices, reach, prefix, starts, heads, tmp);                                                   \
+    for (uint h = tid; h < H; h += width) {                                                                    \
+      const HandPrefixes m = heroes[b->hand_offset + h];                                                       \
+      const T same = m.same >= 0 ? vload##N(m.same, reach) : ZERO;                                             \
+      const uchar2 c = cards[q.p * q.stride + h];                                                              \
+      const T mass = compatible_mass##N(prefix, c, same);                                                      \
+      const T v = showdown_payoff##N(m, prefix, same, mass, win, loss, tie, ZERO);                             \
+      for (uint i = 0; i < count; ++i) values[vrow[i] * q.stride + h] = ((const float*)&v)[i];                 \
+    }                                                                                                          \
+  }
+TERMINAL_BATCH(terminal2, 2, float2, F2S(0.f), river_prefixes_l2)
 
 KERNEL void river_call_fold(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
   SCRATCH_DECL

@@ -765,6 +765,45 @@ per-hand loop moves ~1.1-1.3 GB a pass (the owner's 5-6 rows read and written, t
 near the M4's memory bandwidth. So batching a board's showdown scans (the PC's next idea for SRP's
 `terminal` work) would not pay on Metal. (On a 16 GB Mac the Smart SRP is a 16-bit tree, so it solves on the CPU.)
 
+## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
+
+M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.
+Hybrid runs use a fixed share (`WSOLVER_HYBRID=0.75`) and reports every 5 iterations, so iteration counts are
+deterministic; another solver shared the machine, so wall times here are rough. Each idea was killed or kept
+by its cheapest experiment, from prototypes that were not merged.
+
+- **Kept: the equity prior on every device (#634).** #606's prior ran on `v4_gpu` only, so Apple's default
+  hybrid and the CPU started without it. Iterations to 0.3% on SRP: hybrid A♥3♣Q♦ 222 -> 201, K♣8♦2♥
+  228 -> 204, J♥9♣4♦ 233 -> 202; CPU A♥3♣Q♦ 229 -> 208. Its weight (5) is already best: 2 / 12 / 30 give
+  217 / 271 / 537 on the hybrid's A♥3♣Q♦, so a prior this coarse cannot be trusted more.
+- **Ruled out: more passes for the river subgames that hold the exploitability ("multi-rate rivers").**
+  Measured at each report on 3BP (CPU, isomorphism off so every runout weighs the same): each river root's
+  local gain from deviating there alone, Σ_h reach_h (BR_h − EV_h), against its subtree's rows. River-local
+  gaps are 14% of the exploitability at iteration 10 and ~49% from iteration 60 on; the rest is the flop
+  and turn. They are only moderately concentrated: the river roots with the most gap per row hold 6-9% of
+  it in 1% of the rows, 20-26% in 5%, 62-73% in 25%, 90-93% in 50%. With gap ∝ iterations^-κ, the best
+  static rate per root (∝ (gap / rows)^(1/(κ+1))) does the river's work in 0.82-0.86x at κ 2-3, so
+  0.84-0.88x of a solve, before any cost from stale reaches. And most of that comes from visiting the
+  cold half of the rivers half as often, close to the river-card sampling ruled out above.
+- **Ruled out: both players' river passes in one visit ("river-major").** The first pass also ran the
+  other player's update on each river subtree, against the traverser's reach from its *old* flop and
+  turn strategy, caching its values for the second pass. That saves a regret matching per node and a
+  cold read of the rows. 3BP on the CPU: level with the baseline to iteration 10, then a floor of ~50-100
+  chips from iteration 60 (baseline 57 -> 5.9) and 975 iterations to the target against 125. The flop
+  and turn must see the river values of the updated strategy.
+- **The GPU is partly idle, not saturated.** Two `v4_gpu` 3BP solves at once (4 CPU threads each) end
+  at 5.8 and 7.6 s against 5.0-5.4 s alone: 1.37x the throughput, so ~25-30% of one solve's GPU time
+  is idle. The hybrid balances on 3BP (per pass: GPU 8.4 ms, CPU 9.9 ms, ~11 ms with the flop), so
+  filling that idle time is worth at most ~1.2x of a hybrid solve.
+- **`bench/run.py` does not measure the default solve (#635).** It sends `go <max_seconds> seconds`, and a timed
+  `go` is not an accuracy solve (`Upi::start_solver`: `accuracy_solve` needs no steps and no seconds):
+  averaging is dense, and the prior, bfloat regrets and late pairs are off. The viewer sends a plain `go`.
+  Compare against the viewer's path when a change touches any of those.
+- **Large float32 trees solve on the CPU only (#636).** The bench's plain-`build_tree` `hunl_srp` preset
+  (5,962,831 nodes, 34 GB) exceeds `PostflopSolve`'s 32-bit index checks, which are on the whole tree
+  even for the hybrid's share: 235 s on the CPU, where the Smart SRP's 3.3x hybrid ratio would put it
+  near 75 s.
+
 ## Showdown terminals per river subtree, measured on arm64 (#186)
 
 #186 wants a river subtree's showdown terminals evaluated in one sweep over the board's strength

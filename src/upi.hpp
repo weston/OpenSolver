@@ -96,6 +96,7 @@ struct NodeRef {
 struct AutoReportSchedule {
   long long last_t = 0;  // the previous report (0: none since the solve started)
   double last_e = 0;
+  double last_decay = 0;  // the last fitted decay (0: none since the solve or the average's restart)
   bool checked_near_target = false;
   bool forecast_hit_limit = false;
   // The iteration of the next report, after one at iteration t with exploitability e.
@@ -103,6 +104,7 @@ struct AutoReportSchedule {
     long long gap = std::max<long long>(5, t / 4);
     if (reset_t > 0 && last_t < reset_t && t >= reset_t) {
       last_t = 0;
+      last_decay = 0;
       forecast_hit_limit = false;
     }
     if (target > 0 && e > target) {
@@ -117,8 +119,14 @@ struct AutoReportSchedule {
       if (e > 2.0 * target) forecast_hit_limit = false;
       if (last_t > 0 && t > last_t && last_e > e) {
         double decay = std::log(last_e / e) / std::log(static_cast<double>(t) / static_cast<double>(last_t));
-        gap = forecast(std::clamp(decay, 0.5, fastest_decay));
+        last_decay = std::clamp(decay, 0.5, fastest_decay);
+        gap = forecast(last_decay);
         if (e <= 2.0 * target && gap == limit) forecast_hit_limit = true;
+      } else if (last_t > 0 && last_decay > 0) {
+        // No progress since the last report: sampled averaging can lift exploitability between two reports
+        // just above the target (#634: 1.502 then 1.536 on a 1.5 target), and t/4 then waited 44 iterations
+        // past a crossing near the next 5. The trend fitted before still holds; never wait longer than t/4.
+        gap = std::min(gap, forecast(last_decay));
       }
       if (forecast_hit_limit) gap = std::min(gap, forecast(fastest_decay));
     }

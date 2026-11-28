@@ -30,9 +30,10 @@ const char kernel_source[] =
 struct Metal {
   id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
   id<MTLCommandQueue> queue = [dev newCommandQueue];
-  id<MTLLibrary> library, compact_library[2][2];
-  std::once_flag compact_once[2][2];
-  id<MTLLibrary> compile(bool compact, bool half_sums = false) {
+  id<MTLLibrary> library, compact_library[2][2][2];
+  std::once_flag compact_once[2][2][2];
+  // sums_as_regrets: a report pass of a hybrid's fp16 sums (#589), which reads them in the regrets' place
+  id<MTLLibrary> compile(bool compact, bool half_sums = false, bool sums_as_regrets = false) {
     NSError* error = nil;
     auto options = [MTLCompileOptions new];
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
@@ -44,8 +45,9 @@ struct Metal {
 #else
     options.fastMathEnabled = NO;
 #endif
-    if (compact || half_sums)
-      options.preprocessorMacros = @{@"WSOLVER_BFLOAT": @(compact), @"WSOLVER_FP16_SUMS": @(half_sums)};
+    if (compact || half_sums || sums_as_regrets)
+      options.preprocessorMacros = @{@"WSOLVER_BFLOAT": @(compact), @"WSOLVER_FP16_SUMS": @(half_sums),
+                                     @"WSOLVER_SUMS_AS_REGRETS": @(sums_as_regrets)};
     auto result = [dev newLibraryWithSource:[NSString stringWithUTF8String:kernel_source] options:options error:&error];
     if (!result) fail(error);
     return result;
@@ -59,11 +61,12 @@ struct Metal {
   }
   id<MTLComputePipelineState> pipeline(NSString* name, bool replay = false, bool early = false,
                                        AverageMode average_mode = DenseAverage, bool compact = false, bool half_sums = false,
-                                       unsigned pass_mode = 0) {
+                                       unsigned pass_mode = 0, bool sums_as_regrets = false) {
     auto selected_library = library;
-    if (compact || half_sums) {
-      auto& cached = compact_library[compact][half_sums];
-      std::call_once(compact_once[compact][half_sums], [&] { cached = compile(compact, half_sums); });
+    if (compact || half_sums || sums_as_regrets) {
+      auto& cached = compact_library[compact][half_sums][sums_as_regrets];
+      std::call_once(compact_once[compact][half_sums][sums_as_regrets],
+                     [&] { cached = compile(compact, half_sums, sums_as_regrets); });
       selected_library = cached;
     }
     NSError* error = nil;
@@ -309,6 +312,7 @@ class PostflopSolve final : public MetalSolve {
   vector<array<Range, 2>> reach_levels;
   Range terminal_range, pair_range, round_range, bet_check_range, two_bet_range, lead_check_range, allin_range;
   size_t stride, state_bytes, round_bytes[2]{};
+  uint64_t workspace_peak = 0;
   bool stage_regrets = false, stage_sums = false;
   int prepared_iteration = 0;
   struct Replay {
@@ -320,7 +324,7 @@ class PostflopSolve final : public MetalSolve {
   } replays;
   bool write_sums = true;
   bool early_replay = false;
-  NSMutableDictionary<NSString*,id<MTLComputePipelineState>>* specialized_pipelines[4][2][3][3]{};  // + pass mode
+  NSMutableDictionary<NSString*,id<MTLComputePipelineState>>* specialized_pipelines[8][2][3][3]{};  // + pass mode
   id<MTLBuffer> params[2];
   template <class V>
   id<MTLBuffer> copy_buffer(const V& x) {
@@ -347,6 +351,7 @@ class PostflopSolve final : public MetalSolve {
     const uint64_t limit = m.dev.recommendedMaxWorkingSetSize;
     if (peak > available || peak > limit)
       throw std::runtime_error("Metal workspace exceeds available memory");
+    workspace_peak = peak;
     // Zero-copy rows also bind the published CPU arrays for the duration of each command.
     stage_sums = peak + 2 * state_bytes > limit;
     stage_regrets = peak + state_bytes > limit;
@@ -834,15 +839,18 @@ class PostflopSolve final : public MetalSolve {
       const bool policy = early_replay && pipe != terminals && pipe != allins;
       const bool writes_strategy = pipe != terminals && pipe != allins && pipe != propagate_reach;
       const AverageMode average = writes_strategy ? mode : DenseAverage;
-      const bool compact = compact_regrets && pipe != terminals && pipe != allins;
+      // a report reads the sums where the regrets are (buffers above): in their own words, fp16 or float32
+      const bool sums_as_regrets = pass_mode && compact_sums && pipe != terminals && pipe != allins;
+      const bool compact = !pass_mode && compact_regrets && pipe != terminals && pipe != allins;
       const bool half_sums = writes_strategy && compact_sums;
       const unsigned pass = writes_strategy ? pass_mode : 0;
-      if (compact || half_sums || policy || average != DenseAverage || pass) {
-        auto& variants = specialized_pipelines[unsigned(compact) + 2 * unsigned(half_sums)][policy][average][pass];
+      if (compact || half_sums || sums_as_regrets || policy || average != DenseAverage || pass) {
+        auto& variants = specialized_pipelines[unsigned(compact) + 2 * unsigned(half_sums) + 4 * unsigned(sums_as_regrets)]
+                                              [policy][average][pass];
         if (!variants) variants = [NSMutableDictionary new];
         selected = variants[pipe.label];
         if (!selected) {
-          selected = m.pipeline(pipe.label, true, policy, average, compact, half_sums, pass);
+          selected = m.pipeline(pipe.label, true, policy, average, compact, half_sums, pass, sums_as_regrets);
           variants[pipe.label] = selected;
         }
       }
@@ -1114,6 +1122,12 @@ class MetalSubtrees final : public SubtreeDevice {
       }
       if (lo < hi) ranges.push_back({lo, hi - lo});
     }
+    // what the 16-bit words hold (set_precision): the GPU's rows, and the one-action rows its subtrees share
+    half_ranges = ranges;
+    for (const auto& n : g.nodes)
+      if (n.kind == ANodeKind::Decision && GameTree::shares_row(n) &&
+          std::none_of(half_ranges.begin(), half_ranges.end(), [&](const auto& r) { return r.first == n.storage; }))
+        half_ranges.push_back({n.storage, size_t(n.num_children) * g.num_hands(n.player)});
     @autoreleasepool {
       s = std::make_unique<PostflopSolve>(g, available, &roots);
       // The whole of the tree's rows is bound (each share's subtrees are spread through it), so a smaller share
@@ -1122,9 +1136,16 @@ class MetalSubtrees final : public SubtreeDevice {
       if (m.dev.currentAllocatedSize + rows > m.dev.recommendedMaxWorkingSetSize)
         throw std::runtime_error("the tree is larger than the GPU's working set");
       bind();
+      // 16-bit words only where they fit beside the workspace: their touched pages (the GPU's share) in the memory
+      // given, their whole arrays in the GPU's working set; float32 in place otherwise.
+      size_t half_floats = 0;
+      for (auto [start, count] : half_ranges) half_floats += count;
+      half_fits = s->workspace_peak + 2 * half_floats * sizeof(uint16_t) <= available &&
+                  m.dev.currentAllocatedSize + (g.regrets.size() + g.strat.size()) * sizeof(uint16_t) <=
+                      m.dev.recommendedMaxWorkingSetSize;
       if (std::getenv("WSOLVER_HYBRID_DEBUG"))
-        std::fprintf(stderr, "GPU profile: hybrid, %zu turn subtrees, the tree's rows %s\n", roots.size(),
-                     copied ? "copied" : "bound in place");
+        std::fprintf(stderr, "GPU profile: hybrid, %zu turn subtrees, the tree's rows %s%s\n", roots.size(),
+                     copied ? "copied" : "bound in place", half_fits ? ", 16-bit words where the solve has them" : "");
       check = m.buffer(4 * roots.size() * s->stride * sizeof(float));
     }
   }
@@ -1141,6 +1162,7 @@ class MetalSubtrees final : public SubtreeDevice {
 
   void launch(Solver& solver, int t, int phase, int p) override {
     @autoreleasepool {
+      if (phase == 0) set_precision(solver, t);
       const bool early = solver.sqrt_regret_weights();
       if (early != s->early_replay) {
         s->early_replay = early;
@@ -1237,7 +1259,13 @@ class MetalSubtrees final : public SubtreeDevice {
   // new arrays, which are bound again. Copied rows go back as the GPU's subtrees' ranges, and up whole.
   void publish(GameTree&) override {
     finish();
-    if (!copied || !device_newer) return;
+    if (!device_newer) return;
+    if (compact_r || compact_s) {
+      ranges_to_tree(compact_r, compact_s);
+      device_newer = false;
+      return;
+    }
+    if (!copied) return;
     for (auto [start, count] : ranges) {
       memcpy(g.regrets.data() + start, static_cast<const float*>(s->regrets.input.contents) + start, count * sizeof(float));
       memcpy(g.strat.data() + start, static_cast<const float*>(s->strategy_sums.input.contents) + start, count * sizeof(float));
@@ -1255,9 +1283,56 @@ class MetalSubtrees final : public SubtreeDevice {
     } else if (copied) {
       copy_up();
     }
+    if (compact_r) to_compact(true, false);
+    if (compact_s) to_compact(false, true);
   }
 
  private:
+  // bfloat16 regrets and fp16 sums for the GPU's subtrees where the solver's schedule has them (as the whole-tree
+  // solve: regrets from iteration 9, sums to 1024), in arrays of their own beside the tree's float32 rows. Unified
+  // memory is the bottleneck on an Apple GPU, so half the bytes is most of a pass. The tree's rows of the GPU's
+  // subtrees are written from them when published, and they are written from the tree's after an upload.
+  void set_precision(const Solver& solver, int t) {
+    const bool want_r = half_fits && !copied && solver.uses_bfloat_regrets(t),
+               want_s = half_fits && !copied && solver.uses_fp16_sums(t);
+    if (want_r == compact_r && want_s == compact_s) return;
+    finish();
+    if (device_newer) ranges_to_tree(compact_r && !want_r, compact_s && !want_s);
+    const bool up_r = want_r && !compact_r, up_s = want_s && !compact_s;
+    compact_r = want_r;
+    compact_s = want_s;
+    if (up_r && !half_r) half_r = m.buffer(std::max<size_t>(1, g.regrets.size()) * sizeof(uint16_t));
+    if (up_s && !half_s) half_s = m.buffer(std::max<size_t>(1, g.strat.size()) * sizeof(uint16_t));
+    to_compact(up_r, up_s);
+    s->compact_regrets = compact_r;
+    s->compact_sums = compact_s;
+    s->regrets.input = s->regrets.output = compact_r ? half_r : float_r;
+    s->strategy_sums.input = s->strategy_sums.output = compact_s ? half_s : float_s;
+    s->replays = {};
+    for (auto& p : checks)
+      for (auto& plan : p) plan = {};
+    refresh_reach = true;
+  }
+  void to_compact(bool regrets, bool sums) {
+    for (auto [start, count] : half_ranges) {
+      if (regrets)
+        transfer_state(g.regrets.data() + start, static_cast<uint16_t*>(half_r.contents) + start, count,
+                       [](float value) { return bfloat_regret_word(std::bit_cast<uint32_t>(value)); });
+      if (sums)
+        transfer_state(g.strat.data() + start, static_cast<uint16_t*>(half_s.contents) + start, count,
+                       [](float value) { return fp16_sum_word(value); });
+    }
+  }
+  void ranges_to_tree(bool regrets, bool sums) {
+    for (auto [start, count] : ranges) {
+      if (regrets)
+        transfer_state(static_cast<const uint16_t*>(half_r.contents) + start, g.regrets.data() + start, count,
+                       [](uint16_t word) { return std::bit_cast<float>(bfloat_regret_bits(word)); });
+      if (sums)
+        transfer_state(static_cast<const uint16_t*>(half_s.contents) + start, g.strat.data() + start, count,
+                       [](uint16_t word) { return fp16_sum_value(word); });
+    }
+  }
   void bind() {
     auto regrets = MetalRows::shared(m, g.regrets), sums = MetalRows::shared(m, g.strat);
     copied = !regrets || !sums;
@@ -1265,8 +1340,10 @@ class MetalSubtrees final : public SubtreeDevice {
       regrets = m.buffer(g.regrets.size() * sizeof(float));
       sums = m.buffer(g.strat.size() * sizeof(float));
     }
-    s->regrets.input = s->regrets.output = regrets;
-    s->strategy_sums.input = s->strategy_sums.output = sums;
+    float_r = regrets;
+    float_s = sums;
+    s->regrets.input = s->regrets.output = compact_r ? half_r : regrets;
+    s->strategy_sums.input = s->strategy_sums.output = compact_s ? half_s : sums;
     if (copied) copy_up();
     s->replays = {};
     refresh_reach = true;
@@ -1304,6 +1381,11 @@ class MetalSubtrees final : public SubtreeDevice {
   size_t bound_floats = 0;
   vector<std::pair<size_t, size_t>> ranges;  // the GPU's subtrees' rows in storage: start, floats
   bool copied = false;                       // the rows are a copy (the tree's arrays could not be bound)
+  id<MTLBuffer> float_r = nil, float_s = nil;  // the tree's rows (or their copy)
+  id<MTLBuffer> half_r = nil, half_s = nil;    // bfloat16 regrets, fp16 sums: the GPU's while compact_r, compact_s
+  bool compact_r = false, compact_s = false;
+  bool half_fits = false;                      // the 16-bit words fit (constructor)
+  vector<std::pair<size_t, size_t>> half_ranges;  // the rows they hold: ranges, and the shared one-action rows
   bool device_newer = false;                 // a copy has iterations the tree lacks
   bool refresh_reach = true;                 // the next pass propagates both players' reaches
   int last_player = -1;                      // the player of the last solving pass

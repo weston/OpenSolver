@@ -2534,8 +2534,10 @@ void Solver::iterate(int t, int first) {
   double pb = std::pow(td, params.beta_at(t));
   pos_mult_ = static_cast<float>(pa / (pa + 1.0));
   neg_mult_ = static_cast<float>(pb / (pb + 1.0));
+  // A whole-tree GPU solve's bfloat16 regrets, emulated on the CPU (where it takes over). A hybrid's CPU keeps
+  // float32 rows: only its GPU share holds 16-bit words (#589).
   auto round_regrets = [&] {
-    if (!uses_bfloat_regrets(t)) return;
+    if (!uses_bfloat_regrets(t) || subtrees) return;
     for (float& x : g_.regrets) {
       x = expand_regret(bfloat_regret_word(std::bit_cast<uint32_t>(x)));
     }
@@ -2549,7 +2551,7 @@ void Solver::iterate(int t, int first) {
   // pruning activates only after two full periods (see Solver::pruning): pruning from t=1
   // destroys convergence (flop_3bet to 0.2% pot: 50 -> 230 iterations at period 32).
   prune_this_iter_ = pruning && prune_period > 1 && t > 2 * prune_period && t % prune_period != 0;  // #380
-  if (subtrees && cpu_roots_for_ != subtrees) {
+  if (subtrees && cpu_roots_for_ != subtrees->serial) {
     cpu_roots_.clear();
     cpu_root_index_.clear();
     for (uint32_t i = 0; i < g_.nodes.size(); ++i) {
@@ -2565,7 +2567,7 @@ void Solver::iterate(int t, int first) {
     cpu_root_stride_ = static_cast<size_t>(std::max(g_.num_hands(0), g_.num_hands(1)));
     for (auto& r : cpu_root_reach_) r.assign(cpu_roots_.size() * cpu_root_stride_, 0.0f);
     cpu_root_values_.assign(cpu_roots_.size() * cpu_root_stride_, 0.0f);
-    cpu_roots_for_ = subtrees;
+    cpu_roots_for_ = subtrees->serial;
   }
   for (int k = 0; k < 2; ++k) {
     int p = k == 0 ? first : 1 - first;
@@ -2608,7 +2610,7 @@ void Solver::iterate(int t, int first) {
     // quarter of the cost (3.5% per iteration on threebet_mono's monotone flop when done every iteration)
     if (t % 4 == 0) symmetrize_root_street(p);
   }
-  if (uses_fp16_sums(t) && (t == 9 || accumulate_))
+  if (uses_fp16_sums(t) && (t == 9 || accumulate_) && !subtrees)
     for (float& x : g_.strat) x = fp16_sum_value(fp16_sum_word(x));
 }
 
@@ -3266,7 +3268,7 @@ RootStats Solver::root_stats() {
   if (M <= 0) return st;
   // A hybrid solve's report (#582): the device measures its turn subtrees from its own rows while the CPU
   // measures the others; the flop walk below then takes both.
-  if (subtrees && hybrid_reports && !write_best_response && cpu_roots_for_ == subtrees) {
+  if (subtrees && hybrid_reports && !write_best_response && cpu_roots_for_ == subtrees->serial) {
     device_reach(0, g_.init_reach[0].data(), g_.init_reach[1].data(), true);
     subtrees->launch_check();
     const auto rt0 = std::chrono::steady_clock::now();

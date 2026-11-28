@@ -673,8 +673,9 @@ class ViewerTest(unittest.TestCase):
             self.req("/api/device", "POST", {"device": original})
 
     def test_smart_flop_solve_browses_and_saves_the_configured_river(self):
+        # two IP turn sizes: Strong keeps one of them (#650), so it is smaller than Medium
         cfg = dict(CFG, board="Kh9h4h", pot=100, stack=700, flop_bet="", flop_bet_ip="40",
-                   turn_bet="", turn_bet_ip="100", river_bet="25,75,150,300", river_raise="50",
+                   turn_bet="", turn_bet_ip="50,100", river_bet="25,75,150,300", river_raise="50",
                    river_bet_ip="75", river_allin=False, river_allin_ip=False, allin_threshold=100)
         river = "r:0:c:c:2d:c:c:3s"
         def build(smart):

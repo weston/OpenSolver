@@ -200,6 +200,10 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
   Since #628 two showdowns, or two call/fold pairs with one actor, on one board share a work-group and
   one scan (`terminal2`, `river_call_fold2`, where two channels fit the work-group memory);
   `WSOLVER_SHOWDOWN_BATCHES=1` (a developer switch) keeps every node to its own work-group.
+- **Registers and scratch (#640).** Radeon GPU Analyzer (GPUOpen's `rga`, offline, no GPU needed) reports
+  each OpenCL kernel's registers, LDS and scratch for an AMD target: see bench/where-the-time-goes.md for
+  the command. Index a private struct's arrays by a run-time value (a player) with `PICK`, never `[i]`:
+  that puts the struct in scratch memory, which cost the kernels ~20% on SRP.
 - **Hybrid solve (#582, `v4_hybrid`).** `Solver::subtrees` is a `SubtreeDevice` (gpu_solve.cpp
   `Subtrees`): each pass the CPU writes both players' reaches at the GPU's turn roots
   (`device_reach`), launches it, walks its own turn roots (`hybrid_turns`) and then the flop, taking

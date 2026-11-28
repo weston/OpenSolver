@@ -722,6 +722,14 @@ class PostflopSolve final : public MetalSolve {
       }
       reach_levels.push_back(by_player);
     }
+    // The river's work by board, as gpu_pack.hpp does for OpenCL and CUDA (#599): the threadgroups running at
+    // once then share the board's tables in the cache. The same results, since each threadgroup is one node or
+    // record; HUNL 3BP's iterations ~10% faster on the M4.
+    std::stable_sort(terminal_ids.begin(), terminal_ids.end(),
+                     [&](unsigned a, unsigned b) { return packed_nodes[a].aux < packed_nodes[b].aux; });
+    std::stable_sort(paired_ids.begin(), paired_ids.end(), [&](unsigned a, unsigned b) {
+      return packed_nodes[packed_nodes[a].child].aux < packed_nodes[packed_nodes[b].child].aux;
+    });
     terminal_range = {list.size(), terminal_ids.size()};
     list.insert(list.end(), terminal_ids.begin(), terminal_ids.end());
     pair_range = {list.size(), paired_ids.size()};
@@ -754,6 +762,13 @@ class PostflopSolve final : public MetalSolve {
       memcpy(r[p].contents, g.init_reach[p].data(), g.num_hands(p) * 4);
     }
     v = m.buffer(size_t(value_rows) * stride * sizeof(float));
+    // The river rounds by board too (see the terminals above).
+    auto by_board = [](const auto& x, const auto& y) { return x.board < y.board; };
+    std::stable_sort(betting_rounds.begin(), betting_rounds.end(), by_board);
+    std::stable_sort(final_bets.begin(), final_bets.end(), by_board);
+    std::stable_sort(two_bet_rivers.begin(), two_bet_rivers.end(), by_board);
+    std::stable_sort(lead_check_rounds.begin(), lead_check_rounds.end(),
+                     [](const auto& x, const auto& y) { return x.branches[0].board < y.branches[0].board; });
     round_range = {0, betting_rounds.size()};
     rounds = copy_buffer(betting_rounds);
     two_bet_range = {0, two_bet_rivers.size()};

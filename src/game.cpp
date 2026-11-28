@@ -696,7 +696,11 @@ bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
   ap.dead = cfg.pot[2];
   aroot = build_action_tree(ap, cfg.lines, err);
   if (!aroot) return false;
-  smart_turns = bl == 3 && cfg.river_sizing != RiverSizing::Full && simplify_rivers(*aroot, cfg.eff_stack, cfg.river_sizing);
+  smart_turns = false;
+  if (bl == 3 && cfg.river_sizing != RiverSizing::Full) {
+    smart_turns = simplify_rivers(*aroot, cfg.eff_stack, cfg.river_sizing);
+    if (cfg.geometric_turns) smart_turns |= simplify_turns(*aroot, cfg.eff_stack);
+  }
   if (!smart_turns) cfg.river_sizing = RiverSizing::Full;
   schematic_roots.clear();
   if (cfg.full_preflop()) {

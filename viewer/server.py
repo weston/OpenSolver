@@ -1696,12 +1696,13 @@ def smart_tree_mode(value):
 
 
 def tree_build_command(command, smart_tree):
+    """Smart tree building: Medium (True) simplifies the rivers, Strong ("single", the name it had when it
+    kept one river size) the turns as well (geometric_turns, #650)."""
     mode = smart_tree_mode(smart_tree)
-    if mode == "single":
-        return command + " single_river_size"
+    options = " smart_rivers geometric_turns" if mode == "single" else " smart_rivers" if mode else ""
     if mode and command == "build_tree":
-        return command + " smart_rivers auto_flop_order sqrt_flop_opening"
-    return command + (" smart_rivers" if mode else "")
+        options += " auto_flop_order sqrt_flop_opening"
+    return command + options
 
 
 def setup_from_body(b):

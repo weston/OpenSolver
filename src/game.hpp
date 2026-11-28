@@ -76,6 +76,7 @@ struct SubsetFlop {
 
 struct GameConfig {
   RiverSizing river_sizing = RiverSizing::Full;
+  bool geometric_turns = false;    // with Smart rivers, one bet and one raise on the turn too (simplify_turns)
   bool preflop = false;            // preflop tree (board empty): lines are preflop lines
   std::vector<Schematic> schematics;
   std::vector<SubsetFlop> subset;  // used only when schematics are attached (full preflop tree)

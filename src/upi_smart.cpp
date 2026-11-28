@@ -10,6 +10,7 @@ Upi& Upi::river_view() {
   if (!river_view_) {
     GameConfig full = tree_->cfg;
     full.river_sizing = RiverSizing::Full;
+    full.geometric_turns = false;
     auto view = std::make_unique<Upi>();
     view->tree_ = std::make_unique<GameTree>();
     std::string err;
@@ -39,6 +40,17 @@ Upi& Upi::river_view() {
     }
     full.recalced.clear();
     std::vector<float> row;
+    // Each of the trained tree's actions is the configured action with the same kind and size: the same
+    // child, unless the trained turn kept fewer (geometric_turns, #650). The configured actions it left
+    // out get nothing (their reach is 0: opening that turn solves it with them).
+    auto match = [&](const GNode& from, const GNode& to, unsigned k) -> unsigned {
+      if (from.num_children == to.num_children) return k;
+      const Action& a = tree_->anodes[from.anode]->actions[k];
+      const auto& all = full.anodes[to.anode]->actions;
+      for (unsigned j = 0; j < all.size(); ++j)
+        if (all[j].kind == a.kind && all[j].total == a.total) return j;
+      throw CmdError{"the trained tree has an action the configured tree does not"};
+    };
     auto copy = [&](auto&& self, uint32_t src, uint32_t dst) -> void {
       const auto& from = tree_->nodes[src];
       auto& to = full.nodes[dst];
@@ -47,12 +59,30 @@ Upi& Upi::river_view() {
         if (from.flags & GF_COMBO_LOCKED) full.combo_lock[dst] = tree_->combo_lock.at(src);
         if (from.flags & GF_INCENTIVES) full.incentives[dst] = tree_->incentives.at(src);
         if (!GameTree::shares_row(to)) {  // #567: one action, nothing stored
-          row.resize(tree_->node_size(from));
-          std::copy_n(tree_->regrets_ro(from, row.data()), row.size(), full.regrets.data() + to.storage);
-          std::copy_n(tree_->strat_ro(from, row.data()), row.size(), full.strat.data() + to.storage);
+          if (from.num_children == to.num_children) {
+            row.resize(tree_->node_size(from));
+            std::copy_n(tree_->regrets_ro(from, row.data()), row.size(), full.regrets.data() + to.storage);
+            std::copy_n(tree_->strat_ro(from, row.data()), row.size(), full.strat.data() + to.storage);
+          } else {  // fewer trained actions: theirs in place, the others empty
+            const size_t H = full.hands[to.player].size();
+            float* regrets = full.regrets.data() + to.storage;
+            float* sums = full.strat.data() + to.storage;
+            std::fill_n(regrets, full.node_size(to), 0.0f);
+            std::fill_n(sums, full.node_size(to), 0.0f);
+            if (GameTree::shares_row(from)) {  // one trained action, taken by every hand
+              std::fill_n(sums + match(from, to, 0) * H, H, 1.0f);
+            } else {
+              row.resize(tree_->node_size(from));
+              const float* r = tree_->regrets_ro(from, row.data());
+              for (unsigned k = 0; k < from.num_children; ++k) std::copy_n(r + k * H, H, regrets + match(from, to, k) * H);
+              const float* s = tree_->strat_ro(from, row.data());
+              for (unsigned k = 0; k < from.num_children; ++k) std::copy_n(s + k * H, H, sums + match(from, to, k) * H);
+            }
+          }
         }
       } else if (from.kind != ANodeKind::Chance || from.board_len == 4) return;
-      for (unsigned k = 0; k < from.num_children; ++k) self(self, from.first_child + k, to.first_child + k);
+      for (unsigned k = 0; k < from.num_children; ++k)
+        self(self, from.first_child + k, to.first_child + (from.kind == ANodeKind::Decision ? match(from, to, k) : k));
     };
     copy(copy, 0, 0);
     if (full.payoff_version != tree_->payoff_version) {

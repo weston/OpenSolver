@@ -308,6 +308,27 @@ class RefineIntegrationTest(unittest.TestCase):
                 self.req("/api/build", "POST")
                 self.req("/api/device", "POST", {"device": "cpu"})
 
+    def test_strong_turn_trains_one_size_and_opens_with_all(self):
+        # Strong (#650): the flop solve's turn keeps one bet; opening the turn solves it with every size
+        cfg = dict(CFG, stack=400, turn_bet="25,50,100", river_bet="25,75,150,300", smart_tree="single",
+                   allin_threshold=100)
+        try:
+            self.assertEqual(self.req("/api/generate", "POST", cfg)[0], 200)
+            self.assertEqual(self.req("/api/build", "POST")[0], 200)
+            self.main.cmds(["set_accuracy 0", "go 8 steps", "wait_for_solver"])
+            trained = [k["id"] for k in vsrv.parse_children(self.main.cmd("show_children " + TURN))]
+            self.assertEqual(sum(":b" in k for k in trained), 1, trained)
+            initial = self.req("/api/strategy?id=" + TURN)[1]
+            self.assertIn("SMART_TURN", initial["node"]["flags"])
+            ready = self.view_and_wait(TURN)
+            self.assertIsNone(ready["error"])
+            live = self.req("/api/strategy?id=" + TURN)[1]
+            self.assertTrue(live["refined"]["smart_turn"])
+            self.assertEqual(len(live["freq"]), 4, "check and the three configured bets")
+        finally:
+            self.req("/api/generate", "POST", CFG)
+            self.req("/api/build", "POST")
+
     def test_smart_saved_turn_keeps_locks_and_switches_to_latest_card(self):
         cfg = dict(CFG, smart_tree=True, stack=400, river_bet="25,75,150,300", allin_threshold=100)
         try:

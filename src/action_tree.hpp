@@ -69,6 +69,8 @@ std::string action_label(const ActionNode& node, const Action& a);
 
 enum class RiverSizing { Full, Smart, Single };
 bool simplify_rivers(ActionNode& node, int32_t stack, RiverSizing sizing);
+// Strong Smart trees (geometric_turns): each turn decision keeps one opening bet and one raise.
+bool simplify_turns(ActionNode& node, int32_t stack);
 
 // Collect nodes in DFS order (assigns ids).
 void index_action_tree(ActionNode* root, std::vector<ActionNode*>& out);

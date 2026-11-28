@@ -217,8 +217,8 @@
           <span id="smart-tree-tip" class="tip" role="tooltip" hidden>
             <b>Off</b> uses all configured sizes.<br>
             <b>Medium</b> picks river sizes based on the stack-to-pot ratio and the betting action.<br>
-            <b>Strong</b> keeps one river bet size and allows one raise. Both use the configured size closest to 75% pot, measured after calling for a raise.<br>
-            Medium and Strong keep all flop and turn actions. Fewer river options speed up flop solves and can change how often individual hands bet. Opening a turn or river solves that spot with all configured sizes.
+            <b>Strong</b> does the same and also keeps one turn bet size and one raise: the configured sizes closest to a geometric bet (the same share of the pot on the turn and river gets all-in) and to a raise that leaves a pot-sized river bet.<br>
+            Both keep all flop actions. Fewer options speed up flop solves and can change how often individual hands bet. Opening a turn or river solves that spot with all configured sizes.
           </span>
         </div>
         <label class="check"><input id="flop-stability" type="checkbox">Stop when flop strategy is stable</label>

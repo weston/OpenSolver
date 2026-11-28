@@ -2456,6 +2456,71 @@ def check_save_robustness(exe):
               f"go / go_partial on an unreadable lazy tree answer once each ({blocks[:3]})")
 
 
+def check_geometric_turns(exe):
+    """Strong Smart trees (#650): geometric_turns keeps one turn bet (the configured size closest to the
+    geometric bet over turn and river) and one raise; browsing and saves map the trained turn onto the
+    configured one, the sizes it left out at 0."""
+    def run(u, command):
+        reply = u.cmd(command)
+        assert not reply.startswith("ERROR"), (command, reply)
+        return reply
+
+    def setup(u):
+        for cmd in ("set_threads 4", "set_accuracy 0", "set_board Ah3cQd", "set_pot 0 0 100", "set_eff_stack 1000",
+                    "set_range OOP KK,JJ,87s,AQs,98s,TT,44,22,AKo", "set_range IP 99,77,TT,AQs,KJs,55,66,ATo"):
+            run(u, cmd)
+        # flop: check or bet 50; turn after check-check: OOP bets 20 / 50 / 100, IP raises a 100 to 300 or
+        # 600; river: bet 50 or all-in
+        for line in ("0 50", "0 0 20", "0 0 50", "0 0 100", "0 0 100 300", "0 0 100 600",
+                     "0 0 0 0 50", "0 0 0 0 1000", "0 0 100 100 150", "0 0 20 20 70"):
+            run(u, "add_line " + line)
+
+    def children(u, node):
+        return [b.split("\n")[0].strip() for b in re.split(r"child \d+:\n", run(u, "show_children " + node))[1:]]
+
+    u = Upi(exe)
+    try:
+        setup(u)
+        medium = int(re.search(r"v4_small\): (\d+)", run(u, "estimate_schematic_tree smart_rivers")).group(1))
+        strong = int(re.search(r"v4_small\): (\d+)", run(u, "estimate_schematic_tree smart_rivers geometric_turns")).group(1))
+        run(u, "build_tree smart_rivers geometric_turns")
+        turn = "r:0:c:c:2s"
+        kept = sorted(children(u, turn))
+        check(kept == [turn + ":b100", turn + ":c"],
+              f"geometric_turns keeps the check and the bet closest to the geometric one, 100 of 20/50/100 ({kept})")
+        raises = sorted(c.rsplit(":", 1)[1] for c in children(u, turn + ":b100"))
+        check(raises == ["b300", "c", "f"],
+              f"and facing it the raise closest to leaving a pot-sized river bet, 300 of 300/600 ({raises})")
+        run(u, "go 40 steps")
+        run(u, "wait_for_solver")
+        played = floats(run(u, f"show_range OOP {turn}:b100:c:5h"))
+        left_out = floats(run(u, f"show_range OOP {turn}:b20:c:5h"))
+        check(sum(played) > 0 and sum(left_out) == 0,
+              "browsing a river: the trained turn bet reaches it, a size the turn left out does not")
+        strategy = floats(run(u, f"show_strategy {turn}:b100:c:5h"))
+        check(len(strategy) > 0 and all(v == v for v in strategy), "a river below the trained turn bet has a strategy")
+        with tempfile.TemporaryDirectory() as tmp:
+            save = os.path.join(tmp, "strong.cfr")
+            run(u, f'dump_tree "{save}" no_rivers')
+            v = Upi(exe)
+            try:
+                run(v, "set_threads 4")
+                run(v, f'load_tree "{save}" full')
+                configured = children(v, turn)
+                s = floats(run(v, f"show_strategy {turn}"))
+                A = len(configured)
+                live = [h for h in range(1326) if sum(s[a * 1326 + h] for a in range(A)) > 0]
+                at = {c.rsplit(":", 1)[1]: a for a, c in enumerate(configured)}
+                check(A == 4 and live and all(abs(sum(s[a * 1326 + h] for a in range(A)) - 1) < 1e-3 for h in live)
+                      and all(s[at[b] * 1326 + h] == 0 for b in ("b20", "b50") for h in live),
+                      f"a saved Strong tree reopens with the configured turn, the sizes it left out at 0 ({configured})")
+            finally:
+                v.close()
+        check(strong < medium, f"Strong is smaller than Medium ({strong} against {medium} MB)")
+    finally:
+        u.close()
+
+
 def check_flop_update_order(exe, test_metal=True):
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "viewer"))
     from server import tree_build_command
@@ -3139,6 +3204,7 @@ def main(exe, big=False):
     check_hybrid(exe)
     check_solve_device(exe)
     check_flop_update_order(exe)
+    check_geometric_turns(exe)
     check_near_target_report(exe)
     check_sampled_averaging(exe)
     check_framing(exe)

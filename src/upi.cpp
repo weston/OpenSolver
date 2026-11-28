@@ -908,9 +908,11 @@ std::string Upi::cmd_build_tree(const Args& a) {
     else if (s == "sqrt_flop_opening") sqrt_opening = true;
     else if (s == "mem_ignore") mem_ignore = true;
     else if (s == "mem_pessimistic") pessimistic = true;
+    else if (s == "geometric_turns") c.geometric_turns = true;
     else if (auto sizing = river_sizing_option(s); sizing != RiverSizing::Full) c.river_sizing = sizing;
     else throw CmdError{"incorrect or missing argument"};
   }
+  if (c.geometric_turns && c.river_sizing == RiverSizing::Full) c.river_sizing = RiverSizing::Smart;
   // Pio 3.10.1: no board, or no lines added, is "missing/incorrect tree" (probe 19)
   if (cfg_.board.size() < 3 || cfg_.lines.add.empty()) throw CmdError{"missing/incorrect tree"};
   c.preflop = false;
@@ -1053,8 +1055,11 @@ std::string Upi::estimate_text(const Args& args) {
   t.set_payoff(payoff_);
   std::string err;
   GameConfig config = cfg_;
-  for (const auto& arg : args)
-    if (auto sizing = river_sizing_option(arg); sizing != RiverSizing::Full) config.river_sizing = sizing;
+  for (const auto& arg : args) {
+    if (arg == "geometric_turns") config.geometric_turns = true;
+    else if (auto sizing = river_sizing_option(arg); sizing != RiverSizing::Full) config.river_sizing = sizing;
+  }
+  if (config.geometric_turns && config.river_sizing == RiverSizing::Full) config.river_sizing = RiverSizing::Smart;
   if (!t.build(config, err, false)) throw CmdError{err};
   uint64_t b = t.memory_bytes_for(false, predictive_), bs = t.memory_bytes_for(true, predictive_);
   // Pio prints both algorithms; here v4_large = float32 storage, v4_small = 16-bit (small_strats).

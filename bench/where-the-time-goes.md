@@ -660,9 +660,10 @@ HUNL 3BP (684K nodes on Medium, 7.0 s, 0.84 points): Strong 427K, 4.0 s, 2.50 po
 6.8 s, 0.83; plus rivers under 0.5% 585K, 6.4 s, 0.99; the budgets 670-684K, 7.5-8.0 s, 0.84-0.88.
 
 - **What decides the error is how much a pruned line's sizing moves the values the flop sees, not how
-  much play it carries.** The turn lines under 0.5% add up to far more than 4% of the play and cost
-  0.06 points; the river lines under 0.5% cost 1.1. A budget on the pruned play keeps the accuracy but,
-  spent on many tiny river lines, prunes almost nothing.
+  much play it carries.** Pruning the turn lines under 0.5% costs 0.06 points, the river lines under
+  0.5% as well 1.1 more. A budget on the pruned play (the rarest lines first) keeps the accuracy, but
+  the rarest lines are tiny river ones: 4% of the play buys a 6% smaller tree, against 38% for the turn
+  threshold.
 - **A frequency is measured given the cards** (both players' reach at the decision over theirs at the
   root, the turn and river cards' own chance not counted), averaged over the cards: a line common on a
   few cards only stays above the threshold. Taking the largest share over the cards instead ("rare on

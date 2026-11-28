@@ -1,5 +1,5 @@
 version 0.1.0
-built 1795908627
-revision f92e5994e3213e7068dd0c639a132bb71b8d4dd7
+built 1795910042
+revision d06a5c0f5a8f9fdbd4b98b80bf04b0f9c4f6179b
 file OpenSolver-0.1.0-macos-arm64.pkg
-sha256 b89ee6962cbef520414b89080562263bdb9b4ae9225a154dd1da3db99eaccb7e
+sha256 b1fdcf6763d7527ee8fce4c7878d3551ca7f9a4e18b2865104fadcdede2d92ed

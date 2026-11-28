@@ -744,6 +744,27 @@ the first compiles the Metal kernels (4BP on the GPU alone: 0.83 s first, 0.63 s
 - Not done: a 16-bit tree solves on the CPU. On ARM `small_strats auto` keeps float32 wherever it fits, and a
   float32 copy of the GPU's share beside a 16-bit tree costs more memory than the float32 tree in place.
 
+## Metal on the M4: the river by board, and where its time goes (#627)
+
+Apple M4 (10 GPU cores, 16 GB), `v4_gpu`, HUNL 3BP (`bench` 3BP spot, 2.5 GB float32 estimate; bfloat16
+regrets and fp16 sums), 28,224 two-bet rivers and 28,224 betting rounds on 1,176 river boards, 24 a board.
+
+**Kept: the river's records and terminals sorted by board** (`metal.mm`'s `pack_nodes`, as `gpu_pack.hpp` does
+since #599). The packing's breadth-first order put a board's 24 subtrees far apart, so each threadgroup read its
+board's index and hand tables (~22 KB) from memory. 60 steps 6.33 -> 5.83 s; to 0.3% of pot 8.90 -> 8.01 s
+(123 iterations, the same exploitability). Bit-identical (`abcmp`, 6 bench trees on Metal, outputs and saves).
+
+**Kernel shares after it** (60 steps, each kernel left out of the plan in turn, `WSOLVER_GPU_PROFILE` has no
+Metal timer since the plan is an indirect command buffer): `river_two_bets` 2.16 s of ~5.5, `river_betting_round`
+1.38, `update_values` 0.69, `river_bet_check` 0.44, `river_call_fold` 0.29, `allin` 0.27, `propagate_reach`
+0.16, `terminal` 0.06.
+
+**Inside `river_two_bets`** (2.11 s over an empty kernel): without the per-hand loop (payoffs, regret and sum
+updates) 0.61 s; without the prefix scans 2.05 s; without both 0.34 s. The scans are not the cost here: the
+per-hand loop moves ~1.1-1.3 GB a pass (the owner's 5-6 rows read and written, the opponent's read) in ~12 ms,
+near the M4's memory bandwidth. So batching a board's showdown scans (the PC's next idea for SRP's
+`terminal` work) would not pay on Metal. (On a 16 GB Mac the Smart SRP is a 16-bit tree, so it solves on the CPU.)
+
 ## Showdown terminals per river subtree, measured on arm64 (#186)
 
 #186 wants a river subtree's showdown terminals evaluated in one sweep over the board's strength

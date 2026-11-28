@@ -61,6 +61,9 @@ FN float store_sum(float x) { return x; }
 #define MAX_WIDTH 256
 #define MAX_ROWS ((1326 + 127) / 128)  // hands per work-item at the narrowest width, 128
 
+// A node's per-player field, by a run-time player index: a select, where indexing the array would put the
+// whole private copy of the struct in scratch memory (88 bytes a work-item, written at every kernel's start, #640)
+#define PICK(field, i) ((i) ? (field)[1] : (field)[0])
 FN float pos0(float x) { return x > 0.f ? x : 0.f; }
 FN float regret_weight(float value, uint sqrt_weights) {
   const float positive = pos0(value);
@@ -243,7 +246,7 @@ KERNEL void propagate_reach(TRAVERSAL_ARGS) {
   const uint hands = player ? q.hands1 : q.hands0;
   G float* reach = player ? ip_reach : oop_reach;
   for (uint h = tid; h < hands; h += width) {
-    const float parent = reach[n.reach_offset[player] + h];
+    const float parent = reach[PICK(n.reach_offset, player) + h];
     float total = 0;
     for (uint a = 0; a < n.count; ++a)
       total += regret_weight(load_regret(regrets[n.storage + a * hands + h]), q.sqrt_regret_weights);
@@ -291,7 +294,7 @@ KERNEL void update_values(TRAVERSAL_ARGS, G const uint2* iso, G const ushort* pe
         const float r = load_regret(regrets[j]);
         const float s = sum > 0 ? regret_weight(r, sw) / sum : 1.f / n.count;
         regrets[j] = store_regret(discounted(r, values[(a == 0 ? n.value_row : n.child_value + a - 1) * q.stride + h] - node_value, q));
-        const float reach = blocked(cards[q.p * q.stride + h], n.public_cards) ? 0.f : own_reach[n.reach_offset[q.p] + h];
+        const float reach = blocked(cards[q.p * q.stride + h], n.public_cards) ? 0.f : own_reach[PICK(n.reach_offset, q.p) + h];
         update_average(strategy_sums, j, reach, s, q);
       }
     values[n.value_row * q.stride + h] = node_value;
@@ -308,7 +311,7 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
   const TraversalNode n = nodes[ids[id_offset + k]];
   G const BoardPrefixes* b = boards + n.aux;
   const uint H = q.p ? q.hands1 : q.hands0;
-  G const float* reach = (q.p ? oop_reach : ip_reach) + n.reach_offset[1 - q.p];
+  G const float* reach = (q.p ? oop_reach : ip_reach) + PICK(n.reach_offset, 1 - q.p);
   if (n.kind == Fold) {
     L float* live = prefix + 53;
     const uint O = q.p ? q.hands0 : q.hands1;
@@ -319,7 +322,7 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
     for (uint h = tid; h < H; h += width) {
       const uchar2 c = cards[q.p * q.stride + h];
       const short same = heroes[b->hand_offset + h].same;
-      values[n.value_row * q.stride + h] = n.win[q.p] * compatible_fold_reach(prefix, live, c, same);
+      values[n.value_row * q.stride + h] = PICK(n.win, q.p) * compatible_fold_reach(prefix, live, c, same);
     }
     return;
   }
@@ -331,7 +334,7 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
     const uchar2 c = cards[q.p * q.stride + h];
     const float mass = compatible_mass1(prefix, c, same);
     values[n.value_row * q.stride + h] =
-        showdown_payoff1(m, prefix, same, mass, n.win[q.p], n.loss[q.p], n.tie[q.p], 0.f);
+        showdown_payoff1(m, prefix, same, mass, PICK(n.win, q.p), PICK(n.loss, q.p), PICK(n.tie, q.p), 0.f);
   }
 }
 
@@ -353,14 +356,14 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
       const uint id = ids[id_offset + N * k + c];                                                              \
       if (id == 0xffffffffu) break;                                                                            \
       const TraversalNode n = nodes[id], call = nodes[n.child];                                                \
-      opp_row[c] = n.reach_offset[1 - q.p];                                                                    \
-      own_row[c] = n.reach_offset[q.p];                                                                        \
+      opp_row[c] = PICK(n.reach_offset, 1 - q.p);                                                              \
+      own_row[c] = PICK(n.reach_offset, q.p);                                                                  \
       vrow[c] = n.value_row;                                                                                   \
       storage[c] = n.storage;                                                                                  \
       fold_pay[c] = nodes[n.child + 1].win[q.p];                                                               \
-      ((float*)&win)[c] = call.win[q.p];                                                                       \
-      ((float*)&loss)[c] = call.loss[q.p];                                                                     \
-      ((float*)&tie)[c] = call.tie[q.p];                                                                       \
+      ((float*)&win)[c] = PICK(call.win, q.p);                                                                 \
+      ((float*)&loss)[c] = PICK(call.loss, q.p);                                                               \
+      ((float*)&tie)[c] = PICK(call.tie, q.p);                                                                 \
       count = c + 1;                                                                                           \
     }                                                                                                          \
     const TraversalNode n = nodes[ids[id_offset + N * k]];                                                     \
@@ -447,11 +450,11 @@ CALL_FOLD_BATCH(river_call_fold2, 2, float2, F2S(0.f), river_prefixes_l2)
       const uint id = ids[id_offset + N * k + c];                                                              \
       if (id == 0xffffffffu) break;                                                                            \
       const TraversalNode n = nodes[id];                                                                       \
-      row[c] = n.reach_offset[1 - q.p];                                                                        \
+      row[c] = PICK(n.reach_offset, 1 - q.p);                                                                  \
       vrow[c] = n.value_row;                                                                                   \
-      ((float*)&win)[c] = n.win[q.p];                                                                          \
-      ((float*)&loss)[c] = n.loss[q.p];                                                                        \
-      ((float*)&tie)[c] = n.tie[q.p];                                                                          \
+      ((float*)&win)[c] = PICK(n.win, q.p);                                                                    \
+      ((float*)&loss)[c] = PICK(n.loss, q.p);                                                                  \
+      ((float*)&tie)[c] = PICK(n.tie, q.p);                                                                    \
       count = c + 1;                                                                                           \
     }                                                                                                          \
     G const BoardPrefixes* b = boards + nodes[ids[id_offset + N * k]].aux;                                     \
@@ -488,7 +491,7 @@ KERNEL void river_call_fold(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
   const float fold_pay = nodes[n.child + 1].win[q.p];
   G const BoardPrefixes* b = boards + call.aux;
   const uint H = q.p ? q.hands1 : q.hands0, O = q.p ? q.hands0 : q.hands1;
-  G const float* opp = (q.p ? oop_reach : ip_reach) + n.reach_offset[1 - q.p];
+  G const float* opp = (q.p ? oop_reach : ip_reach) + PICK(n.reach_offset, 1 - q.p);
   const bool updating = q.p == n.actor;
   const uint sw = q.sqrt_regret_weights;
   L float* call_reach = prefix + b->prefix_count;
@@ -515,7 +518,7 @@ KERNEL void river_call_fold(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
     const uchar2 c = cards[q.p * q.stride + h];
     const float same = m.same < 0 ? 0.f : updating ? opp[m.same] : call_reach[m.same];
     const float compat = compatible_mass1(prefix, c, same);
-    const float cv = showdown_payoff1(m, prefix, same, compat, call.win[q.p], call.loss[q.p], call.tie[q.p], 0.f);
+    const float cv = showdown_payoff1(m, prefix, same, compat, PICK(call.win, q.p), PICK(call.loss, q.p), PICK(call.tie, q.p), 0.f);
     float v;
     if (updating) {
       const float fv = fold_pay * compat;
@@ -531,7 +534,7 @@ KERNEL void river_call_fold(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
       }
       regrets[j] = store_regret(discounted(rc, cv - v, q));
       regrets[j + H] = store_regret(discounted(rf, fv - v, q));
-      const float reach = blocked(c, n.public_cards) ? 0.f : (q.p ? ip_reach : oop_reach)[n.reach_offset[q.p] + h];
+      const float reach = blocked(c, n.public_cards) ? 0.f : (q.p ? ip_reach : oop_reach)[PICK(n.reach_offset, q.p) + h];
       update_average(strategy_sums, j, reach, sc, q);
       update_average(strategy_sums, j + H, reach, sf, q);
     } else {
@@ -713,8 +716,8 @@ KERNEL void river_bet_check(TRAVERSAL_ARGS, TABLE_ARGS, G const RiverRound* roun
   G const BoardPrefixes* b = boards + r->board;
   const uint p = q.p, H = p ? q.hands1 : q.hands0, O = p ? q.hands0 : q.hands1, sw = q.sqrt_regret_weights;
   const bool bettor = n.actor == p;
-  G const float* opp = (p ? oop_reach : ip_reach) + n.reach_offset[1 - p];
-  G const float* own = (p ? ip_reach : oop_reach) + n.reach_offset[p];
+  G const float* opp = (p ? oop_reach : ip_reach) + PICK(n.reach_offset, 1 - p);
+  G const float* own = (p ? ip_reach : oop_reach) + PICK(n.reach_offset, p);
   L float* reaches = prefix + 2 * b->prefix_count;
   load_starts(b, starts);
   for (uint j = tid; j < O; j += width) {
@@ -811,8 +814,8 @@ FN float update_two_bet_river(G const TwoBetRiver* r, const IterationParams q, G
     const TraversalNode n = nodes[r->root];                                                                    \
     G const BoardPrefixes* b = boards + r->board;                                                              \
     const uint p = q.p, H = p ? q.hands1 : q.hands0, O = p ? q.hands0 : q.hands1, sw = q.sqrt_regret_weights; \
-    G const float* opp = (p ? oop_reach : ip_reach) + n.reach_offset[1 - p];                                  \
-    G const float* own = (p ? ip_reach : oop_reach) + n.reach_offset[p];                                      \
+    G const float* opp = (p ? oop_reach : ip_reach) + PICK(n.reach_offset, 1 - p);                             \
+    G const float* own = (p ? ip_reach : oop_reach) + PICK(n.reach_offset, p);                                 \
     L float* reaches = prefix + N * b->prefix_count;                                                           \
     const bool bettor = n.actor == p;                                                                          \
     float first_mass[MAX_ROWS][2], first_payoff[MAX_ROWS][2], fold_value[MAX_ROWS];                            \
@@ -897,8 +900,8 @@ TWO_BET_KERNEL(river_two_bets_wide, 2, float2, F2S(0.f), river_prefixes_l2)
     const TraversalNode root = nodes[record->root];                                                            \
     G const BoardPrefixes* b = boards + branches[0].board;                                                     \
     const uint p = q.p, H = p ? q.hands1 : q.hands0, O = p ? q.hands0 : q.hands1, sw = q.sqrt_regret_weights; \
-    G const float* opp = (p ? oop_reach : ip_reach) + root.reach_offset[1 - p];                               \
-    G const float* own = (p ? ip_reach : oop_reach) + root.reach_offset[p];                                   \
+    G const float* opp = (p ? oop_reach : ip_reach) + PICK(root.reach_offset, 1 - p);                          \
+    G const float* own = (p ? ip_reach : oop_reach) + PICK(root.reach_offset, p);                              \
     const bool leading = PAIRED ? root.actor != p : root.actor == p;                                           \
     L float* reaches = prefix + N * b->prefix_count;                                                           \
     float lead_values[MAX_ROWS];                                                                               \

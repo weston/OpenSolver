@@ -617,6 +617,25 @@ their sampling noise is not averaged away.
   each over the board's ~3,000-entry table and the opponent's 963 reaches, ~250,000 a pass), not the value
   rows around them.
 
+## The GPU kernels' node copies out of scratch memory (#640)
+
+Radeon GPU Analyzer 2.15 (GPUOpen, `rga -s opencl -c gfx1200 -a analysis.csv kernels.cl` on
+build/opencl_kernels.inc's text, with `-cl-std=CL1.2 -cl-fp32-correctly-rounded-divide-sqrt` and
+`#define __OPENCL_VERSION__ 120` in front) gives each kernel's registers, LDS and scratch for the RX 9060
+XT. Registers were not the limit (84 VGPRs for `river_betting_round`, 119 the most, of 256), but every hot
+kernel used 88-172 bytes of scratch a work-item: the private `TraversalNode` copy (84 bytes) stored at the
+kernel's start so that `n.reach_offset[1 - q.p]` or `n.win[q.p]` could index it at run time, ~22 KB of
+scratch writes a 256-wide work-group. Those two-element arrays are now read with a select (`PICK`): no
+scratch in any kernel SRP runs (the `_wide` variants keep theirs, their own arrays), and fewer registers
+(`terminal` 23 -> 15, `river_call_fold` 47 -> 32, `update_values` 37 -> 30).
+
+HUNL SRP's GPU share over 15 iterations (`WSOLVER_GPU_PROFILE=1`, idle machine): kernels 4.25 -> 3.32 s
+(-22%): `update_values` 1.02 -> 0.70, `river_betting_round` 1.39 -> 1.12, `river_call_fold2` 0.75 -> 0.59,
+`propagate_reach` 0.39 -> 0.31, `terminal2` 0.33 -> 0.27 s. The SRP solve to 0.3% on CPU and GPU: 53.3 /
+52.6 s -> 46.8 / 46.1 s (229 iterations each, the same exploitability); 3BP on the GPU alone 5.5 -> 4.9 s
+(on CPU and GPU unchanged at 3.56 s: its CPU half sets the pace). The same pattern is in postflop.metal; not
+measured there.
+
 ## River showdowns two to a work-group on the GPU (#628)
 
 HUNL SRP's GPU share (hybrid, 50%, RX 9060 XT) over 15 iterations, `WSOLVER_GPU_PROFILE=1`: 4.6 s of

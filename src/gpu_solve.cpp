@@ -59,12 +59,13 @@ namespace {
 
 enum KernelId {
   kPropagate, kUpdate, kTerminal, kCallFold, kAllin, kBetCheck, kTwoBets, kTwoBetsWide,
-  kRounds, kRoundsWide, kLeadCheck, kLeadCheckWide, kKernelCount
+  kRounds, kRoundsWide, kLeadCheck, kLeadCheckWide, kTerminal2, kCallFold2, kKernelCount
 };
 const char* const kKernelNames[kKernelCount] = {
     "propagate_reach",   "update_values",       "terminal",       "river_call_fold",
     "allin",             "river_bet_check",     "river_two_bets", "river_two_bets_wide",
-    "river_betting_round", "river_betting_round_wide", "river_lead_check", "river_lead_check_wide"};
+    "river_betting_round", "river_betting_round_wide", "river_lead_check", "river_lead_check_wide",
+    "terminal2", "river_call_fold2"};
 
 // A device allocation, released with its owner.
 struct DeviceBuffer {
@@ -144,6 +145,17 @@ class Solve final : public MetalSolve {
       plan.pack_hands(g);
       plan.pack_allins(g);
     }
+    {  // river showdowns and call/fold pairs two a work-group where their two channels fit (#628). Two beat
+       // four on SRP (RX 9060 XT): terminals 466 against 511 ms over 15 iterations, the work-groups
+       // that use less work-group memory running more at once; four call/fold pairs do not fit in 32 KB.
+      bool terminals = true, pairs = true;
+      for (unsigned p = 0; p < 2; ++p) {
+        const size_t O = g.num_hands(1 - p), channel = plan.round_bytes[p], prefix = channel - O * sizeof(float);
+        terminals &= 2 * channel <= limits[kTerminal2];
+        pairs &= 2 * (prefix + (2 * O + 53) * sizeof(float)) <= limits[kCallFold2];
+      }
+      plan.layout_river_lists(terminals ? 2 : 1, pairs ? 2 : 1);
+    }
     for (unsigned p = 0; p < 2; ++p) {  // what each pass needs fits
       const size_t O = g.num_hands(1 - p), channel = plan.round_bytes[p], prefix = channel - O * sizeof(float);
       if (plan.terminal_range.count && std::max(prefix, (O + 53) * sizeof(float)) > limits[kTerminal])
@@ -166,10 +178,11 @@ class Solve final : public MetalSolve {
     }
     if (profile().on)
       std::fprintf(stderr,
-                   "GPU profile: %s, hands %d/%d, stride %zu, state %llu MB, %zu levels; terminals %zu, river call/fold "
-                   "%zu, rounds %zu, bet/check %zu, two bets %zu, lead/check %zu, all-in batches %zu; value rows %u\n",
+                   "GPU profile: %s, hands %d/%d, stride %zu, state %llu MB, %zu levels; terminals %zu + %zu pairs, river call/fold "
+                   "%zu + %zu pairs, rounds %zu, bet/check %zu, two bets %zu, lead/check %zu, all-in batches %zu; value rows %u\n",
                    b.api(), g.num_hands(0), g.num_hands(1), plan.stride, (unsigned long long)(state_bytes >> 20),
-                   plan.levels.size(), plan.terminal_range.count, plan.pair_range.count, plan.rounds.size(),
+                   plan.levels.size(), plan.terminal_range.count, plan.showdown_batch_range.count, plan.pair_range.count,
+                   plan.pair_batch_range.count, plan.rounds.size(),
                    plan.bet_checks.size(), plan.two_bets.size(), plan.lead_checks.size(), plan.allin_batches.size(),
                    plan.value_rows);
     if (g.perm_all.size() > 1) {
@@ -327,7 +340,9 @@ class Solve final : public MetalSolve {
     args.push_back(arg(indices[p].buf));
     args.push_back(arg(heroes[p].buf));
     dispatch(variant, kTerminal, plan.terminal_range, args, std::max(prefix, (O + 53) * sizeof(float)));
+    dispatch(variant, kTerminal2, plan.showdown_batch_range, args, 2 * channel);
     dispatch(variant, kCallFold, plan.pair_range, args, prefix + (2 * O + 53) * sizeof(float));
+    dispatch(variant, kCallFold2, plan.pair_batch_range, args, 2 * (prefix + (2 * O + 53) * sizeof(float)));
     auto records = [&](const DeviceBuffer& buffer, size_t count, KernelId wide, KernelId narrow, size_t wide_bytes,
                        size_t narrow_bytes) {
       args.resize(13);

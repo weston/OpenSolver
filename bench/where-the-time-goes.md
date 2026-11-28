@@ -617,6 +617,28 @@ their sampling noise is not averaged away.
   each over the board's ~3,000-entry table and the opponent's 963 reaches, ~250,000 a pass), not the value
   rows around them.
 
+## River showdowns two to a work-group on the GPU (#628)
+
+HUNL SRP's GPU share (hybrid, 50%, RX 9060 XT) over 15 iterations, `WSOLVER_GPU_PROFILE=1`: 4.6 s of
+kernels, of which `river_betting_round` 1.36 s, `update_values` 1.02 s, `river_call_fold` 0.90 s,
+`terminal` 0.60 s, `propagate_reach` 0.38 s, `allin` 0.22 s. **What the prefix scans cost**: with every scan
+run twice (the same values, so the same Smart tree and plan; a build that skips them changes the tree,
+which the Smart sizing's own solve picks), `terminal` +60%, `river_call_fold` +40%, `river_betting_round`
++24%: ~1.05 s of the 4.5, about 23%.
+
+Two showdowns, or two call/fold pairs with one actor, on one board now share a work-group: their reaches
+side by side as two channels, one scan of the board's table (`terminal2`, `river_call_fold2`; a board's odd
+last node and the folds one a work-group as before). Bit-identical (the same additions per channel). Kernels
+4.60 -> 4.30 s (-7%): showdowns 0.60 -> 0.47 s, call/fold 0.95 -> 0.77 s. The SRP solve to 0.3% on CPU and
+GPU: 56.7 / 53.0 s -> 51.4 / 51.9 s. Measured and not taken:
+- *Four a work-group*: showdowns 0.51 s against two's 0.47 (four use twice the work-group memory, so
+  fewer run at once); four call/fold pairs need 43 KB, and OpenCL gives this GPU 32 KB.
+- *Betting rounds*: already three showdown channels a node; two rounds need six channels, ~41 KB.
+- *One scan step for all channels* (the N channels' work-group scans sharing barriers): no change, so the
+  scans are not bound by their barriers.
+The ceiling here is low: the GPU solves half the tree beside the CPU, so even free scans would make SRP
+~13% faster.
+
 ## A predicted warm start, and a river-strategy network (#623)
 
 Can a prediction (a neural network trained on our own solves) start the exact solver close enough that it
@@ -721,6 +743,27 @@ the first compiles the Metal kernels (4BP on the GPU alone: 0.83 s first, 0.63 s
   against 7.7 s on the GPU alone) and on 0.75 for the Smart SRP.
 - Not done: a 16-bit tree solves on the CPU. On ARM `small_strats auto` keeps float32 wherever it fits, and a
   float32 copy of the GPU's share beside a 16-bit tree costs more memory than the float32 tree in place.
+
+## Metal on the M4: the river by board, and where its time goes (#627)
+
+Apple M4 (10 GPU cores, 16 GB), `v4_gpu`, HUNL 3BP (`bench` 3BP spot, 2.5 GB float32 estimate; bfloat16
+regrets and fp16 sums), 28,224 two-bet rivers and 28,224 betting rounds on 1,176 river boards, 24 a board.
+
+**Kept: the river's records and terminals sorted by board** (`metal.mm`'s `pack_nodes`, as `gpu_pack.hpp` does
+since #599). The packing's breadth-first order put a board's 24 subtrees far apart, so each threadgroup read its
+board's index and hand tables (~22 KB) from memory. 60 steps 6.33 -> 5.83 s; to 0.3% of pot 8.90 -> 8.01 s
+(123 iterations, the same exploitability). Bit-identical (`abcmp`, 6 bench trees on Metal, outputs and saves).
+
+**Kernel shares after it** (60 steps, each kernel left out of the plan in turn, `WSOLVER_GPU_PROFILE` has no
+Metal timer since the plan is an indirect command buffer): `river_two_bets` 2.16 s of ~5.5, `river_betting_round`
+1.38, `update_values` 0.69, `river_bet_check` 0.44, `river_call_fold` 0.29, `allin` 0.27, `propagate_reach`
+0.16, `terminal` 0.06.
+
+**Inside `river_two_bets`** (2.11 s over an empty kernel): without the per-hand loop (payoffs, regret and sum
+updates) 0.61 s; without the prefix scans 2.05 s; without both 0.34 s. The scans are not the cost here: the
+per-hand loop moves ~1.1-1.3 GB a pass (the owner's 5-6 rows read and written, the opponent's read) in ~12 ms,
+near the M4's memory bandwidth. So batching a board's showdown scans (the PC's next idea for SRP's
+`terminal` work) would not pay on Metal. (On a 16 GB Mac the Smart SRP is a 16-bit tree, so it solves on the CPU.)
 
 ## Showdown terminals per river subtree, measured on arm64 (#186)
 

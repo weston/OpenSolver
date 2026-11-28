@@ -21,8 +21,9 @@ const P = {
   events: null, refresh: null,                        // last solver event count seen
 };
 
-// Always on: the Tree tab's switch for it is gone (a "fast-preview" pref left from it is ignored).
-export const previewOn = () => true;
+// Off: a solve runs to its target before Browse opens (the Tree tab's switch for it is gone; a
+// "fast-preview" pref left from it is ignored).
+export const previewOn = () => false;
 
 /* ------------------------------------------------------------------ 1. the wait for a readable strategy */
 

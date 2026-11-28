@@ -610,7 +610,8 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
           }
         }
       }
-      if (done == 0) solver_->apply_equity_prior(metal && metal_available() && !stable_flop && steps == 0 && seconds == 0);
+      // before the hybrid binds the tree's rows: the prior is written into them (#606 on every device)
+      if (done == 0) solver_->apply_equity_prior(!sub && !stable_flop && steps == 0 && seconds == 0);
       if (done == 0 && hybrid_wanted) {
         const char* fallback = nullptr;
         if (sub || tree_->cfg.preflop) fallback = "subtree and preflop iterations use CPU";

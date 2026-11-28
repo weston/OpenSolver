@@ -128,6 +128,21 @@ static bool equity_prior_startup() {
     short_stack.apply_equity_prior(true);
     if (std::any_of(game.regrets.begin(), game.regrets.end(), [](float r) { return r != 0; })) return false;
   }
+  // #634: float32 regrets (the CPU, Apple's hybrid) take the prior at 0.3% of pot, chosen as the solve's
+  // target is, and not at 1%
+  for (const double target : {0.003, 0.01}) {
+    GameTree game;
+    if (!game.build(cfg, error)) return false;
+    Solver s(game);
+    elect(s);
+    s.set_bfloat_regrets(false);
+    s.set_average_sampling(AverageSampling::AwaitingFirstGo);
+    s.select_sampled_averaging(target * cfg.start_pot());
+    if (s.bfloat_regrets() || !s.uses_sampled_averaging()) return false;
+    s.apply_equity_prior(true);
+    const bool seeded = std::any_of(game.regrets.begin(), game.regrets.end(), [](float r) { return r != 0; });
+    if (seeded != (target == 0.003)) return false;
+  }
   elect(cpu);
   cpu_game.regrets.back() = 7.f;
   cpu.apply_equity_prior(false);
@@ -1665,8 +1680,18 @@ static bool auto_report_schedule() {
   const auto after_miss = sampled.next(197, 1.516, 1.5, 33, 199);
   AutoReportSchedule skipped;
   const auto next_weighted = skipped.next(65, 1.51, 1.5, 33, 69);
+  // #634, J94 SRP on CPU and GPU: 1.887 at 171, 1.502 at 196 (rechecked at 199), 1.536 there; the next
+  // report follows the earlier trend (205) rather than t/4 (248), and far above the target t/4 still holds
+  AutoReportSchedule rose;
+  rose.next(171, 1.887, 1.5, 33, 172);
+  const auto rose_check = rose.next(196, 1.502, 1.5, 33, 199);
+  const auto after_rise = rose.next(rose_check, 1.536, 1.5, 33, 201);
+  AutoReportSchedule far;
+  far.next(60, 40.0, 1.5, 33);
+  const auto far_rise = far.next(far.next(80, 20.0, 1.5, 33), 21.0, 1.5, 33);  // 120 + t/4
   bool ok = a == 41 && b == 51 && n == 15 && od == 49 && e1 == e2 &&
-            recheck == 197 && after_miss > 199 && next_weighted == 69;
+            recheck == 197 && after_miss > 199 && next_weighted == 69 && rose_check == 199 &&
+            after_rise > 199 && after_rise <= 206 && far_rise == 150;
   std::printf("[auto reports] after the average restarts: reports at 10, %lld, %lld (old schedule %lld), near the target %lld: %s\n",
               a, b, od, n, ok ? "ok" : "WRONG");
   return ok;

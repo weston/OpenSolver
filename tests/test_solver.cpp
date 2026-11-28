@@ -128,6 +128,21 @@ static bool equity_prior_startup() {
     short_stack.apply_equity_prior(true);
     if (std::any_of(game.regrets.begin(), game.regrets.end(), [](float r) { return r != 0; })) return false;
   }
+  // #634: float32 regrets (the CPU, Apple's hybrid) take the prior at 0.3% of pot, chosen as the solve's
+  // target is, and not at 1%
+  for (const double target : {0.003, 0.01}) {
+    GameTree game;
+    if (!game.build(cfg, error)) return false;
+    Solver s(game);
+    elect(s);
+    s.set_bfloat_regrets(false);
+    s.set_average_sampling(AverageSampling::AwaitingFirstGo);
+    s.select_sampled_averaging(target * cfg.start_pot());
+    if (s.bfloat_regrets() || !s.uses_sampled_averaging()) return false;
+    s.apply_equity_prior(true);
+    const bool seeded = std::any_of(game.regrets.begin(), game.regrets.end(), [](float r) { return r != 0; });
+    if (seeded != (target == 0.003)) return false;
+  }
   elect(cpu);
   cpu_game.regrets.back() = 7.f;
   cpu.apply_equity_prior(false);

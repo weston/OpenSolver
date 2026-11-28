@@ -171,7 +171,7 @@ class Solver {
     sqrt_weights_ = opening_ == FlopOpening::SquareRoot && uses_flop_ip_first() && g_.iterations < 8;
   }
   void prepare_equity_prior();
-  void apply_equity_prior(bool metal_accuracy_solve);
+  void apply_equity_prior(bool accuracy_solve);
   void cancel_flop_opening() {
     equity_prior_pending_ = false;
     if (opening_ == FlopOpening::SquareRoot) set_flop_opening(FlopOpening::Edited);
@@ -204,6 +204,7 @@ class Solver {
            target_chips <= std::nextafter(target, std::numeric_limits<double>::infinity());
   }
   void select_sampled_averaging(double target_chips, bool metal = false) {
+    prior_target_ = is_bfloat_target(target_chips);
     if (average_sampling_ != AverageSampling::AwaitingFirstGo) return;
     const bool compact = bfloat_regrets_ && metal && is_bfloat_target(target_chips);
     // targets measured in #612 (0.1-1% of pot): sampled averaging up to 1%, its late pairs from 0.2%
@@ -217,6 +218,7 @@ class Solver {
     return average_step(t, params.gamma, avg_delay, avg_reset, uses_sampled_averaging(), uses_fp16_sums(t), late_pairs_);
   }
   bool late_pairs_ = false;  // a sampled solve to 0.2-1% of pot pairs its later iterations (#598, #612)
+  bool prior_target_ = false;  // this solve's target is 0.3% of pot, where the equity prior was measured (#606)
   bool fp16_sums() const { return fp16_sums_; }
   bool uses_fp16_sums(int t) const { return fp16_sums_ && t <= 1024 && bfloat_regrets_ && uses_sampled_averaging(); }
   void set_fp16_sums(bool enabled) {

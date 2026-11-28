@@ -572,6 +572,8 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .sizes td:has(.cap) { width: 74px; }
 
 .solve-form { display: flex; flex-direction: column; gap: 12px; }
+/* a solved tree: browsing it is the next step */
+#btn-to-study.ready { height: 40px; font-size: 14px; font-weight: 600; animation: pulse 1.1s ease-out 2; }
 .btn-row { display: flex; gap: 8px; }
 .btn-row .btn { flex: 1; }
 .btn-row.end { justify-content: flex-end; }
@@ -586,6 +588,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 @media (prefers-reduced-motion: reduce) {
   #solve-progress[data-motion] > span { transform: scaleX(var(--measured, 0)) !important; transition: none; }
   #solve-progress[data-motion="running"] > span::after { animation: none; background: none; }
+  #btn-to-study.ready { animation: none; }
 }
 .chart-box { margin-top: 16px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 10px 4px; }
 .chart-head { display: flex; justify-content: space-between; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); padding: 0 4px 4px; }

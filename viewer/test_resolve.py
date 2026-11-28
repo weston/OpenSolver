@@ -174,11 +174,25 @@ class SizeFormsTest(unittest.TestCase):
         pats = dict(re.findall(r"export const (SIZE_RE|RAISE_RE) = /\^\((.*)\)\$/i;", js))
         self.assertEqual(set(pats), {"SIZE_RE", "RAISE_RE"})
         cases = ["33", "0.5", ".5", "5.", "e", "2e", "e50", "2e75", "2e0", "0e50", "3x", "1.5x", "0.5x", "a",
-                 "allin", "+5", "-0", "1_0", "x", "ee", "2e.a", "100", "0.05"]
+                 "allin", "+5", "-0", "1_0", "x", "ee", "2e.a", "100", "0.05",
+                 "1bb", "2.5bb", "0.5BB", "0bb", "bb", ".5bb", "2b", "2bbb"]
         for name, srv in (("SIZE_RE", vsrv.SIZE_RE), ("RAISE_RE", vsrv.RAISE_RE)):
             form = re.compile(pats[name].replace("(", "(?:").replace("(?:?:", "(?:"), re.I)
             for c in cases:
                 self.assertEqual(bool(form.fullmatch(c)), bool(srv.fullmatch(c)), f"{name} {c}")
+
+    def test_big_blind_sizes(self):
+        """#661: Nbb in bet and raise fields; the big blind is sent as #BigBlind#, 100 chips by default."""
+        self.assertEqual(vresolve._field_sizes({"flop_bet": "1bb 2.5BB"}, "flop_bet"), "1bb,2.5BB")
+        for bad in ("0bb", "100001bb", "bb"):
+            with self.assertRaises(vsrv.SolverError, msg=bad):
+                vresolve._field_sizes({"flop_bet": bad}, "flop_bet")
+        tb = vresolve._tree_builder()
+        self.assertIn("#BigBlind#100", vsrv.sizing_header({}, tb))
+        self.assertIn("#BigBlind#2", vsrv.sizing_header({"big_blind": 2}, tb))
+        for bad in (0, -5, 2.5, "x", True, [2]):
+            with self.assertRaises(vsrv.SolverError, msg=repr(bad)):
+                vsrv.sizing_header({"big_blind": bad}, tb)
 
     def test_pio_extra_one_line_only(self):
         """#354: Python's splitlines also splits on \\u2028, \\x0b, \\x85 ...: such a line is refused."""
@@ -246,12 +260,17 @@ class SizeFormsTest(unittest.TestCase):
         self.assertEqual([s.value for s in cfg.streets[2][tb.IP].bet], [75])
 
     def test_raise_cap_passthrough(self):
-        # without a cap the re-raise continues to the all-in; cap 1 stops at IP's raise
+        # without a cap the re-raise continues to the all-in; cap 1 stops at IP's raise, which is the
+        # all-in while the last raise is all-in (cap_allin, on by default, #661)
         lines = _lines(_ctx("IP", "river", 10, 0, 20, 100), {"river_raise": "50"})
         self.assertEqual(lines, [[10, 30, 100]])
         lines = _lines(_ctx("IP", "river", 10, 0, 20, 100),
-                       {"river_raise": "50", "river_raisecap": 1})
+                       {"river_raise": "50", "river_raisecap": 1, "cap_allin": False})
         self.assertEqual(lines, [[10, 30]])
+        lines = _lines(_ctx("IP", "river", 10, 0, 20, 100), {"river_raise": "50", "river_raisecap": 1})
+        self.assertEqual(lines, [[10, 100]])
+        lines = _lines(_ctx("IP", "river", 10, 0, 20, 100), {"river_raise": "50", "river_raisecap": 2})
+        self.assertEqual(lines, [[10, 30, 100]])
 
 
 def kill_solver(s):

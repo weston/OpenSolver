@@ -8,9 +8,10 @@ import { el } from "./cards.js";
 export const STREETS = ["flop", "turn", "river"];
 
 // tools/tree_builder.py grammar (#114, #315), no zero sizes: % of pot, Ne / e, NeP / eP (geometric,
-// at most P% of the pot), Nx (raises only), a. Entries are separated by commas, spaces or both.
-export const SIZE_RE = /^([1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*|([1-9]\d*)?e([1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*)?|a)$/i;
-export const RAISE_RE = /^([1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*|([1-9]\d*)?e([1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*)?|[1-9]\d*(\.\d+)?x|a)$/i;
+// at most P% of the pot), Nx (raises only), Nbb (big blinds, #661), a. Entries are separated by
+// commas, spaces or both.
+export const SIZE_RE = /^([1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*|([1-9]\d*)?e([1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*)?|([1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*)bb|a)$/i;
+export const RAISE_RE = /^([1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*|([1-9]\d*)?e([1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*)?|[1-9]\d*(\.\d+)?x|([1-9]\d*(\.\d+)?|0\.\d*[1-9]\d*)bb|a)$/i;
 /** The entries of a size field: split on commas and whitespace, as tools/tree_builder.py does. */
 export const sizeParts = (v) => String(v).split(/[,\s]+/).filter(Boolean);
 
@@ -126,6 +127,7 @@ export function inBounds(p) {
   let m;
   if ((m = /^(\d*)e(.*)$/.exec(t))) return (!m[1] || Number(m[1]) <= 99) && (!m[2] || Number(m[2]) <= 100000);
   if (t.endsWith("x")) return Number(t.slice(0, -1)) <= 1000;
+  if (t.endsWith("bb")) return Number(t.slice(0, -2)) <= 100000;
   if (t === "a") return true;
   return Number(t) <= 100000;
 }

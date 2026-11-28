@@ -39,7 +39,7 @@ documentation; contains no PioSOLVER code.
   110.7 -> 96.7 s, HUNL 3BP 8.0 -> 7.1 s. Since #591 the IP-first order and square-root opening take
   every Smart flop where OOP may check, of any suits, paired or not, also where OOP may bet: HUNL 3BP on
   AhKd3c 7.0 -> 6.7 s, Td7c5h 8.0 -> 6.7 s, HUNL SRP on AsQs5s 29.0 -> 24.6 s, KdKh5c 81.0 -> 69.2 s.
-- **Faster Metal iterations** (#PRNUM): the river's work dispatched by board, as OpenCL and CUDA have done
+- **Faster Metal iterations** (#627): the river's work dispatched by board, as OpenCL and CUDA have done
   since #599, so the threadgroups running at once share the board's tables in the cache. Bit-identical
   results. HUNL 3BP on an M4's GPU to 0.3% of pot 8.9 -> 8.0 s.
 - **Faster CPU iterations on ARM** (#617): regret matching specialised on the action count (8 hands a

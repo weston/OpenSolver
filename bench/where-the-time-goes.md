@@ -694,7 +694,7 @@ All three, to 0.3% of pot: HUNL 3BP 16.49 -> 15.43 s (126 iterations both), HUNL
 already streams the rows); the lanes kernel's output through a hand-ordered buffer and a 4 x 4 transpose
 (15.4 -> 16.1 s; measured slower before too, below).
 
-## Metal on the M4: the river by board, and where its time goes (#PRNUM)
+## Metal on the M4: the river by board, and where its time goes (#627)
 
 Apple M4 (10 GPU cores, 16 GB), `v4_gpu`, HUNL 3BP (`bench` 3BP spot, 2.5 GB float32 estimate; bfloat16
 regrets and fp16 sums), 28,224 two-bet rivers and 28,224 betting rounds on 1,176 river boards, 24 a board.

@@ -724,7 +724,7 @@ class PostflopSolve final : public MetalSolve {
     }
     // The river's work by board, as gpu_pack.hpp does for OpenCL and CUDA (#599): the threadgroups running at
     // once then share the board's tables in the cache. The same results, since each threadgroup is one node or
-    // record; HUNL 3BP's iterations ~10% faster on the M4.
+    // record; HUNL 3BP on the M4 8.9 -> 8.0 s (#627).
     std::stable_sort(terminal_ids.begin(), terminal_ids.end(),
                      [&](unsigned a, unsigned b) { return packed_nodes[a].aux < packed_nodes[b].aux; });
     std::stable_sort(paired_ids.begin(), paired_ids.end(), [&](unsigned a, unsigned b) {

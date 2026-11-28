@@ -219,6 +219,9 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
     the opponent's reach (#599) unless the last was the same player's, or a report, upload or new policy.
   - **It is Apple Silicon's default for flop trees:** `Upi::algorithm_default_` holds until any
     `set_algorithm`, and `solve_algorithm()` gives a whole flop tree `v4_hybrid` and any other `v4_metal`.
+    The default's share is `kHybridShare`, neither timed nor carried from the last solve (#631): the share
+    changes the rounding, so a timed one made a solve's results depend on timing (test_upi.py's
+    union_hands check compares two solves exactly).
     `algorithm_` stays `v4_metal`, so `show_settings` (which the viewer reads to see that the solver
     prefers the GPU) and the build-time choices (`gpu_tables`) are unchanged.
 - **Discrete GPU memory.** The tree must fit the card: `small_strats auto` keeps float32 under

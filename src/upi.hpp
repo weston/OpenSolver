@@ -171,7 +171,8 @@ class Upi {
   void start_solver(double seconds, long long steps, std::shared_ptr<SubtreeJob> sub = nullptr, bool stable_flop = false);
   void prepare_solve();
   void solver_thread_main(double seconds, long long steps, std::shared_ptr<SubtreeJob> sub,
-                          const std::string& endl_str, bool gpu, bool hybrid_solve, bool stable_flop);
+                          const std::string& endl_str, bool gpu, bool hybrid_solve, bool hybrid_timed,
+                          bool stable_flop);
   std::string solve_algorithm(bool subtree) const;
   void start_subtree_solve(const NodeRef& r, double seconds, long long steps);
   RootStats current_root_stats();
@@ -296,10 +297,11 @@ class Upi {
   // (#589) three quarters: its GPU slows its clocks when it waits on the CPU each pass, so it measures true only
   // where it is the slower side, and the share is measured from above.
 #if defined(__APPLE__) && defined(__aarch64__)
-  double hybrid_share_ = 0.75;
+  static constexpr double kHybridShare = 0.75;
 #else
-  double hybrid_share_ = 0.5;
+  static constexpr double kHybridShare = 0.5;
 #endif
+  double hybrid_share_ = kHybridShare;
   AutoReportSchedule auto_sched_;
   int threads_ = 0;
   double step_ = 1.0;

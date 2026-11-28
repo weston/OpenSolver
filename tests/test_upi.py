@@ -3125,6 +3125,14 @@ def check_hybrid(exe):
               metal["devices"][:1] == ["SOLVER: device gpu"],
               f"by default a flop tree solves on both and a turn tree on the GPU; v4_metal is the GPU alone "
               f"({default['devices'][:1]}, {default_turn['devices'][:1]}, {metal['devices'][:1]})")
+        # and with a fixed share (#631): one timed at iterations 19-22, and carried to the next solve, changed the
+        # rounding from run to run. A second solve in the process is a first one's twin.
+        again = solve(["go 30 steps", "build_tree smart_rivers", "go 30 steps"], algorithm=None, share=None)
+        once = solve(["go 30 steps"], algorithm=None, share=None)
+        check(again["devices"] == ["SOLVER: device hybrid (GPU 75%)"] * 2 and once["devices"] == again["devices"][:1] and
+              again["strategy"] == once["strategy"] and again["measured"] == once["measured"],
+              f"the default's share is neither timed nor carried over: the same tree solves the same "
+              f"({again['devices']}, {again['measured']} vs {once['measured']})")
 
 
 def main(exe, big=False):

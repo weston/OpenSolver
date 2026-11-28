@@ -777,6 +777,18 @@ def check_calc_ev_zero_reach(u):
     u.cmd("free_tree")
 
 
+def on_the_cpu(exe, check_fn):
+    """A check that compares two solves of a flop tree, run in a solver of its own on the CPU: Apple Silicon's
+    default for a flop tree is the CPU and GPU together (#589), whose share is set from timings, so two solves
+    of one tree can differ in the last digits when the machine is busy. The main session keeps its default."""
+    v = Upi(exe)
+    try:
+        v.cmd("set_algorithm v4_large")
+        check_fn(v)
+    finally:
+        v.close()
+
+
 def check_threads_auto(u):
     """#276: under the default thread count a whole-tree solve times iterations 18-23, alternating every
     hardware thread and half of them, keeps the faster, and says so; results are those of any explicit count."""
@@ -3156,13 +3168,13 @@ def main(exe, big=False):
         check_calc_eq_preflop_exact(u)
 
         check_calc_ev_zero_reach(u)
-        check_union_hands(u)
+        on_the_cpu(exe, check_union_hands)
         check_collapse_checkdowns(u)
         check_outcome_tables(u)
         check_schematic_after_build(u)
         check_flop_subset_equity(u, exe)
         check_iso_symmetry(u)
-        check_threads_auto(u)
+        on_the_cpu(exe, check_threads_auto)
         check_output_format(u)
 
         check_force_line(u)

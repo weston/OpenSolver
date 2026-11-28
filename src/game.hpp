@@ -12,6 +12,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <set>
 #include <vector>
 
 #include "action_tree.hpp"
@@ -76,6 +77,8 @@ struct SubsetFlop {
 
 struct GameConfig {
   RiverSizing river_sizing = RiverSizing::Full;
+  bool geometric_turns = false;    // with Smart rivers, one bet and one raise on the turn too (simplify_turns)
+  std::set<std::vector<int32_t>> rare_lines;  // with Smart rivers, lines pruned for the flop solve (prune_rare)
   bool preflop = false;            // preflop tree (board empty): lines are preflop lines
   std::vector<Schematic> schematics;
   std::vector<SubsetFlop> subset;  // used only when schematics are attached (full preflop tree)

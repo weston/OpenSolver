@@ -1435,3 +1435,25 @@ button.rl-card.end { cursor: default; }
   .analysis-layout { grid-template-columns: 1fr; }
   .analysis-tree { position: static; max-height: 32vh; }
 }
+
+/* Preflop spot picker (#643) */
+.pf-dialog { width: min(760px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 14px; }
+.pf-dialog:not([open]) { display: none; }
+.pf-head { display: flex; align-items: center; gap: 12px; }
+.pf-head h2 { margin: 0; flex: none; }
+.pf-head select { flex: 1; min-width: 0; }
+.pf-seats { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; }
+.pf-seat { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; min-height: 76px; }
+.pf-seat:disabled { cursor: default; }
+.pf-seat:not(:disabled):hover { border-color: var(--accent); }
+.pf-seat.to-act { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.pf-seat.folded { opacity: .45; }
+.pf-line { display: flex; flex-wrap: wrap; gap: 4px; min-height: 28px; }
+.pf-actions { display: flex; flex-direction: column; gap: 8px; min-height: 64px; }
+.pf-actor { font-weight: 600; }
+.pf-actions .btn-row { flex-wrap: wrap; gap: 8px; }
+.pf-share { margin-left: 8px; opacity: .7; font-variant-numeric: tabular-nums; }
+.pf-foot { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--border); padding-top: 14px; }
+.pf-result { flex: 1; min-width: 0; }
+@media (max-width: 560px) { .pf-foot { flex-direction: column; align-items: stretch; } }

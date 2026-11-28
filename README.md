@@ -877,6 +877,13 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
   `~/.wsolver/library` (override with `--library DIR`): ranges as range-syntax `.txt` files,
   configs as JSON with `"schema": 1`. Plain files you can also manage with Finder or git; every
   name is confined to the library root (`..`, absolute paths and symlink escapes are refused).
+- **Preflop spots (#643):** the Tree tab's **Preflop spot…** walks a solved preflop range set's
+  actions seat by seat (a seat further on folds everyone before it) to a heads-up flop, and fills both
+  ranges, the pot and the effective stack from it. Range sets are JSON in the library's `preflop`
+  folder (format in `viewer/preflop_ranges.py`); `python3 viewer/preflop_ranges.py import <folder>
+  --name "6max/My ranges"` converts a PioSOLVER range folder (one file per action, named by its line,
+  `CO_2.25bb_BB_9.25bb_CO_Call.txt`) for 6-max, heads-up or 9-max, with `--stack`, `--seats`,
+  `--blinds` and `--ante` for what the files do not say.
 
 `python3 viewer/test_server.py ./solver` runs the viewer's integration tests (a small tree,
 ~1 s; also part of `make test`). `python3 viewer/test_library.py` tests the library storage and

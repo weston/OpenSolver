@@ -10,6 +10,7 @@ import { drawChart } from "./chart.js";
 import { openLibrary } from "./library.js";
 import { STREETS, renderSizes, readSizes, validateSizes as validateSizeTable } from "./sizes.js";
 import { chipsToBb100 } from "./preflop.js";
+import { openSpotPicker } from "./spotpicker.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -367,6 +368,21 @@ function openSpot() {
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
+/** A heads-up flop from a preflop range set (#643): its ranges, pot and stack into the form; the board
+ *  and the sizes stay. */
+function applyPreflopSpot(o, set) {
+  editors.OOP.setText(o.range_oop, true, false);
+  editors.IP.setText(o.range_ip, true, false);
+  editors.OOP.source = `${set.name}/${o.label} ${o.oop}`;
+  editors.IP.source = `${set.name}/${o.label} ${o.ip}`;
+  $("f-pot").value = o.pot;
+  $("f-stack").value = o.stack;
+  checkNumber("f-pot");
+  checkNumber("f-stack");
+  saveForm();
+  toast(`${o.label}: ${o.oop} out of position, ${o.ip} in position`);
+}
+
 /** Save the form as a spot. The node locks set on the tree built from this very form go with it
  *  (#200); building the spot again sets them again. */
 async function saveSpot() {
@@ -662,6 +678,7 @@ export function initBuild({ built }) {
   if (acc) $("f-accuracy").value = acc;
 
   $("spot-open").onclick = openSpot;
+  $("spot-preflop").onclick = () => openSpotPicker(applyPreflopSpot);
   $("spot-save").onclick = saveSpot;
   $("pio-extra-clear").onclick = () => { pioExtra = []; renderPioExtra(); saveForm(); };
   $("btn-build").onclick = () => { if (!busy) build(); };

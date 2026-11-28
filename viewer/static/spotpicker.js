@@ -27,7 +27,7 @@ function color(hand, action) {
 }
 
 // Library names are <game>/<stack depth>/<name>: "Heads-up/100bb/500NL Rake", "6-max/100bb/...".
-const GAMES = ["Heads-up", "6-max", "9-max"];
+const GAMES = ["6-max", "Heads-up", "9-max"];  // in this order; the first is the default
 function parts(name) {
   const p = name.split("/");
   return p.length >= 3 ? { game: p[0], depth: p[1], label: p.slice(2).join("/") } : { game: "Other", depth: "", label: name };

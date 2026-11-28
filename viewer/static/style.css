@@ -1436,6 +1436,8 @@ button.rl-card.end { cursor: default; }
   .analysis-tree { position: static; max-height: 32vh; }
 }
 
+.range-title { display: flex; align-items: center; gap: 12px; }
+.range-title h2 { margin: 0; }
 /* Preflop spot picker (#643), on the Tree tab: decision cards, a strategy grid, the spot */
 .pf-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin-bottom: 14px; }
 .pf-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

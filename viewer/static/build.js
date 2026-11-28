@@ -10,7 +10,7 @@ import { drawChart } from "./chart.js";
 import { openLibrary } from "./library.js";
 import { STREETS, renderSizes, readSizes, validateSizes as validateSizeTable } from "./sizes.js";
 import { chipsToBb100 } from "./preflop.js";
-import { mountSpotPicker, detachLine } from "./spotpicker.js";
+import { mountSpotPicker, detachLine, attachLine } from "./spotpicker.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -375,12 +375,31 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 // The Ranges card's preflop line (spotpicker.js) fills both ranges, the pot and the stack at each
 // heads-up flop it reaches; while it is open the deciding seat's strategy grid stands where the editors
-// are. A range changed by hand, or a saved spot's, greys the line out until an action is picked.
-function showRanges(what) {
-  document.querySelector(".range-setup .editors").classList.toggle("hidden", what !== "ranges");
-  document.querySelector(".weight-tool").classList.toggle("hidden", what !== "ranges");  // painting is for the editors
-  $("pf-body").classList.toggle("hidden", what === "ranges");
+// are. Custom, a range changed by hand, or a saved spot's ranges grey the line out (the editors show,
+// nothing else moves) until Preflop is chosen or an action picked.
+function showSource(source) {
+  const seg = $("range-source");
+  seg.classList.toggle("hidden", !source);
+  for (const b of seg.querySelectorAll("button")) {
+    b.classList.toggle("active", b.dataset.source === source);
+    b.setAttribute("aria-pressed", String(b.dataset.source === source));
+  }
 }
+
+// The editors and the strategy grid take turns in one place, as tall as the taller of them, so that
+// nothing below moves when they swap.
+let rangeAreaHeight = 0;
+function showRanges(what) {
+  const editorsEl = document.querySelector(".range-setup .editors"), grid = $("pf-body");
+  for (const e of [editorsEl, grid]) e.style.minHeight = "";
+  rangeAreaHeight = Math.max(rangeAreaHeight, editorsEl.offsetHeight, grid.offsetHeight);  // the one showing
+  editorsEl.classList.toggle("hidden", what !== "ranges");
+  document.querySelector(".weight-tool").classList.toggle("hidden", what !== "ranges");  // painting is for the editors
+  grid.classList.toggle("hidden", what === "ranges");
+  rangeAreaHeight = Math.max(rangeAreaHeight, editorsEl.offsetHeight, grid.offsetHeight);  // and the other
+  for (const e of [editorsEl, grid]) e.style.minHeight = `${rangeAreaHeight}px`;
+}
+window.addEventListener("resize", () => { rangeAreaHeight = 0; });
 
 /** The editors' headings, with the seats a preflop line gives them. */
 function seatTitles(oop, ip) {
@@ -703,7 +722,9 @@ export function initBuild({ built }) {
   if (acc) $("f-accuracy").value = acc;
 
   $("spot-open").onclick = openSpot;
-  mountSpotPicker($("pf-panel"), $("pf-body"), applyPreflopSpot, showRanges);
+  for (const b of document.querySelectorAll("#range-source button"))
+    b.onclick = () => (b.dataset.source === "preflop" ? attachLine() : detachLine());
+  mountSpotPicker($("pf-panel"), $("pf-body"), applyPreflopSpot, showRanges, showSource);
   $("spot-save").onclick = saveSpot;
   $("pio-extra-clear").onclick = () => { pioExtra = []; renderPioExtra(); saveForm(); };
   $("btn-build").onclick = () => { if (!busy) build(); };

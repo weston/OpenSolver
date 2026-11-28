@@ -18,7 +18,7 @@ let sets = [];          // library entries
 let set = null;         // the open range set
 let h = null;           // the hand walked so far
 let active = false;     // the ranges are the line's (else, edited by hand or a saved spot's, it shows greyed)
-let hooks = { apply() {}, layout() {} };
+let hooks = { apply() {}, layout() {}, source() {} };
 
 function color(hand, action) {
   if (action === "F") return actionColor({ kind: "fold" });
@@ -102,6 +102,7 @@ function build(panel, body) {
 function show(next, pick = true) {
   h = next;
   if (pick) active = true;
+  hooks.source(active ? "preflop" : "custom");
   if (h) prefs.set("preflop-spot", { set: set.name, line: h.steps.map((s) => `${s.seat} ${s.action}`), active });
   render();
   if (!active) return;
@@ -291,8 +292,8 @@ async function openSet(name, line = [], pick = true) {
 /** Put the picker in panel (above the range editors) and body (beside them, for the strategy grid).
  *  apply(spot, set) gets each heads-up flop the line reaches while the source is Preflop; layout("grid" |
  *  "ranges") says which of the grid and the editors to show. Resolves to whether there are range sets. */
-export async function mountSpotPicker(panel, body, apply, layout) {
-  hooks = { apply, layout };
+export async function mountSpotPicker(panel, body, apply, layout, source = () => {}) {
+  hooks = { apply, layout, source };
   build(panel, body);
   try { sets = (await get("/api/library/list?kind=preflop")).entries; } catch (e) { sets = []; fail(e); }
   const last = prefs.get("preflop-spot", null);
@@ -304,16 +305,23 @@ export async function mountSpotPicker(panel, body, apply, layout) {
   if (!name) renderPickers();
   panel.classList.toggle("hidden", !sets.length);
   if (!active || !sets.length) hooks.layout("ranges");
+  if (!sets.length) hooks.source(null);
   return sets.length > 0;
 }
 
-/** The ranges are no longer the line's (changed by hand, or a saved spot's): the editors show and the
- *  line greys out, nothing else moving, until an action is picked. */
+/** The ranges are no longer the line's (Custom, changed by hand, or a saved spot's): the editors show and
+ *  the line greys out, nothing else moving, until an action is picked or Preflop chosen. */
 export function detachLine() {
   if (!active) return;
   active = false;
   hooks.layout("ranges");
   if (h) show(h, false);
+  else hooks.source("custom");
+}
+
+/** The line's ranges again (Preflop chosen). */
+export function attachLine() {
+  if (h) show(h, true);
 }
 
 export const _test = { classParts };

@@ -1,5 +1,5 @@
-// The Tree tab's preflop spot picker (#643): a library range set's preflop actions to a heads-up flop
-// whose ranges, pot and stack go into the Build form. A row of decision cards (each seat's actions with
+// The Tree tab's preflop spot picker (#643), always on the tab: a library range set (by game, stack
+// depth and name) walked to a heads-up flop whose ranges, pot and stack go into the Build form. A row of decision cards (each seat's actions with
 // their frequencies, the one taken marked; seats still to act further on), the deciding seat's hands as a
 // 13x13 strategy grid, and the spot the line ends in. The walking is preflop_spots.js.
 
@@ -26,23 +26,66 @@ function color(hand, action) {
   return actionColor({ kind: "bet", fraction: Math.min(sizeOf(hand, action), 6) });
 }
 
-function dialog() {
-  let d = $("pf-dialog");
-  if (d) return d;
-  d = el("dialog", "dialog wide pf-dialog");
-  d.id = "pf-dialog";
-  d.setAttribute("aria-labelledby", "pf-title");
+// Library names are <game>/<stack depth>/<name>: "Heads-up/100bb/500NL Rake", "6-max/100bb/...".
+const GAMES = ["Heads-up", "6-max", "9-max"];
+function parts(name) {
+  const p = name.split("/");
+  return p.length >= 3 ? { game: p[0], depth: p[1], label: p.slice(2).join("/") } : { game: "Other", depth: "", label: name };
+}
+const depthValue = (d) => parseFloat(d) || 0;
+const gameOrder = (g) => (GAMES.includes(g) ? GAMES.indexOf(g) : GAMES.length);
+
+function segment(id, values, current, choose) {
+  const seg = $(id);
+  seg.textContent = "";
+  for (const v of values) {
+    const b = el("button", v === current ? "active" : "", v);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(v === current));
+    b.onclick = () => choose(v);
+    seg.appendChild(b);
+  }
+  seg.classList.toggle("hidden", !values.length);
+}
+
+/** The game, depth and set selectors for the open set (or the given game / depth). */
+function renderPickers(game, depth) {
+  const all = sets.map((e) => ({ ...parts(e.name), name: e.name }));
+  const games = [...new Set(all.map((e) => e.game))].sort((a, b) => gameOrder(a) - gameOrder(b) || a.localeCompare(b));
+  const cur = set ? parts(set.name) : {};
+  game = game || cur.game || games[0];
+  const depths = [...new Set(all.filter((e) => e.game === game).map((e) => e.depth))].sort((a, b) => depthValue(a) - depthValue(b));
+  depth = depths.includes(depth) ? depth : depths.includes(cur.depth) && cur.game === game ? cur.depth : depths[0];
+  const here = all.filter((e) => e.game === game && e.depth === depth);
+  segment("pf-game", games, game, (g) => { const r = renderPickers(g); if (r) openSet(r); });
+  segment("pf-depth", depths, depth, (d) => { const r = renderPickers(game, d); if (r) openSet(r); });
+  const pick = $("pf-set");
+  pick.textContent = "";
+  for (const e of here) pick.appendChild(Object.assign(el("option", null, e.label), { value: e.name }));
+  pick.classList.toggle("hidden", here.length < 2);
+  $("pf-set-name").textContent = here.length === 1 ? here[0].label : "";
+  const keep = set && here.some((e) => e.name === set.name) ? set.name : (here[0] && here[0].name);
+  if (keep) pick.value = keep;
+  return keep && (!set || keep !== set.name) ? keep : null;
+}
+
+function build(root) {
+  root.textContent = "";
   const head = el("div", "pf-head");
-  const title = el("h2", null, "Preflop spot");
-  title.id = "pf-title";
+  const title = el("h2", null, "Preflop");
+  const game = el("div", "seg small");
+  game.id = "pf-game";
+  game.setAttribute("aria-label", "Game");
+  const depth = el("div", "seg small");
+  depth.id = "pf-depth";
+  depth.setAttribute("aria-label", "Stack depth");
   const pick = el("select");
   pick.id = "pf-set";
   pick.setAttribute("aria-label", "Range set");
   pick.onchange = () => openSet(pick.value);
-  const close = el("button", "btn ghost small", "✕");
-  close.setAttribute("aria-label", "Close");
-  close.onclick = () => d.close();
-  head.append(title, pick, close);
+  const name = el("span", "muted pf-set-name");
+  name.id = "pf-set-name";
+  head.append(title, game, depth, pick, name);
   const cards = el("div", "pf-cards");
   cards.id = "pf-cards";
   const body = el("div", "pf-body");
@@ -57,9 +100,7 @@ function dialog() {
   const use = el("button", "btn primary", "Use this spot");
   use.id = "pf-use";
   foot.append(result, use);
-  d.append(head, cards, body, foot);
-  document.body.appendChild(d);
-  return d;
+  root.append(head, cards, body, foot);
 }
 
 function show(next) {
@@ -243,7 +284,7 @@ function renderFoot() {
   else if (o.kind === "folded") result.append(el("span", "muted", `Everyone folds to ${o.winner}`));
   else result.append(el("span", "muted", `${h.toAct} to act`));
   $("pf-use").disabled = o.kind !== "flop";
-  $("pf-use").onclick = () => { if (o.kind === "flop") { onApply(o, set); $("pf-dialog").close(); } };
+  $("pf-use").onclick = () => { if (o.kind === "flop") onApply(o, set); };
 }
 
 function render() {
@@ -251,7 +292,7 @@ function render() {
     $("pf-cards").textContent = "";
     $("pf-grid").textContent = "";
     $("pf-side").textContent = "";
-    $("pf-side").appendChild(el("div", "muted", sets.length ? "" : "No preflop range sets in the library."));
+    $("pf-side").appendChild(el("div", "muted", sets.length ? "" : "No preflop range sets in the library yet."));
     $("pf-result").textContent = "";
     $("pf-use").disabled = true;
     return;
@@ -267,23 +308,22 @@ async function openSet(name, line = []) {
     if (name) set = (await get(`/api/library/get?kind=preflop&name=${encodeURIComponent(name)}`)).content;
   } catch (e) { fail(e); }
   if (set) set.name = name;
+  renderPickers();
   show(set ? replay(set, line) : null);  // the line last walked, as far as it still goes
 }
 
-/** Open the picker; apply(spot, set) gets a heads-up flop spot from preflop_spots.outcome. */
-export async function openSpotPicker(apply) {
+/** Put the picker in root (the Tree tab); apply(spot, set) gets a heads-up flop spot from
+ *  preflop_spots.outcome. It opens on the set and line last walked, else the first heads-up set. */
+export async function mountSpotPicker(root, apply) {
   onApply = apply;
-  const d = dialog();
-  d.showModal();
+  build(root);
   try { sets = (await get("/api/library/list?kind=preflop")).entries; } catch (e) { sets = []; fail(e); }
-  const pick = $("pf-set");
-  pick.textContent = "";
-  for (const s of sets) pick.appendChild(Object.assign(el("option", null, s.name), { value: s.name }));
-  pick.disabled = !sets.length;
   const last = prefs.get("preflop-spot", null);
-  const name = last && sets.some((s) => s.name === last.set) ? last.set : sets[0] && sets[0].name;
-  if (name) pick.value = name;
+  const known = (n) => sets.some((s) => s.name === n);
+  const first = [...sets].sort((a, b) => gameOrder(parts(a.name).game) - gameOrder(parts(b.name).game))[0];
+  const name = last && known(last.set) ? last.set : first && first.name;
   await openSet(name, name && last && last.set === name ? last.line || [] : []);
+  if (!name) renderPickers();
 }
 
 export const _test = { classParts };

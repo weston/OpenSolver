@@ -1436,12 +1436,12 @@ button.rl-card.end { cursor: default; }
   .analysis-tree { position: static; max-height: 32vh; }
 }
 
-/* Preflop spot picker (#643): decision cards, a strategy grid, the spot */
-.pf-dialog { width: min(1100px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 14px; }
-.pf-dialog:not([open]) { display: none; }
-.pf-head { display: flex; align-items: center; gap: 12px; }
-.pf-head h2 { margin: 0; flex: none; }
-.pf-head select { flex: 1; min-width: 0; max-width: 420px; margin-right: auto; }
+/* Preflop spot picker (#643), on the Tree tab: decision cards, a strategy grid, the spot */
+.pf-panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.pf-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pf-head h2 { margin: 0 6px 0 0; font-size: 15px; }
+.pf-head select { min-width: 0; max-width: 360px; }
+.pf-set-name { font-size: 13px; }
 .pf-cards { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; align-items: stretch; scroll-behavior: smooth; }
 .pf-card { flex: none; width: 132px; display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border);
   border-radius: 10px; background: var(--surface-2); }
@@ -1463,13 +1463,13 @@ button.rl-card.end { cursor: default; }
 .pf-card.folded .pf-act:not(.taken) { display: none; }
 .pf-share { opacity: .8; font-variant-numeric: tabular-nums; }
 .pf-reset { flex: none; align-self: center; }
-.pf-body { display: grid; grid-template-columns: min(560px, 58vh) minmax(200px, 300px); gap: 24px; align-items: start; }
+.pf-body { display: grid; grid-template-columns: minmax(0, 360px) minmax(200px, 1fr); gap: 20px; align-items: start; }
 .pf-grid { display: grid; grid-template-columns: repeat(13, 1fr); gap: 2px; aspect-ratio: 1; }
 .pf-cell { position: relative; border-radius: 3px; background: var(--surface-3); overflow: hidden; display: flex;
   align-items: flex-start; justify-content: flex-start; }
 .pf-cell.empty { opacity: .45; }
 .pf-fill { position: absolute; left: 0; right: 0; bottom: 0; }
-.pf-cell span { position: relative; font-size: 10px; font-weight: 600; padding: 2px 3px; color: var(--text-2); }
+.pf-cell span { position: relative; font-size: 9px; font-weight: 600; padding: 1px 2px; color: var(--text-2); }
 .pf-cell.in span { color: #fff; text-shadow: 0 0 2px rgba(0, 0, 0, .8); }
 .pf-side { display: flex; flex-direction: column; gap: 10px; }
 .pf-side-title { font-weight: 600; }
@@ -1477,9 +1477,9 @@ button.rl-card.end { cursor: default; }
 .pf-legend-row { display: grid; grid-template-columns: 12px 1fr auto auto; gap: 8px; align-items: center; font-size: 13px; }
 .pf-legend-row i { width: 12px; height: 12px; border-radius: 3px; background: var(--c); }
 .pf-legend-row .muted { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
-.pf-tabs { display: flex; flex-direction: column; gap: 6px; }
+.pf-tabs { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .pf-detail { min-height: 64px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
-.pf-foot { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--border); padding-top: 14px; }
+.pf-foot { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
 .pf-result { flex: 1; min-width: 0; }
 @media (max-width: 720px) {
   .pf-body { grid-template-columns: 1fr; }

@@ -124,6 +124,32 @@ class PreflopRangesTest(unittest.TestCase):
             with self.assertRaises(pr.RangeSetError):
                 pr.check_range_set(broken)
 
+    def test_pot_folders(self):
+        # heads-up ranges by pot type: SB opens (IP), BB calls or 3-bets, SB calls the 3-bet or 4-bets
+        pots = os.path.join(self.tmp, "hu-pots")
+        for pot, oop, ip in (("SRP", "KK,QQ,JJ", "AA,KK,QQ,JJ,TT,AKs"), ("3BP", "AA,AKs", "KK,QQ"),
+                             ("4BP", "AA", "AKs:0.5")):
+            os.makedirs(os.path.join(pots, pot))
+            for side, text in (("OOP", oop), ("IP", ip)):
+                with open(os.path.join(pots, pot, f"{side}.txt"), "w") as f:
+                    f.write(text)
+        with self.assertRaises(pr.RangeSetError):
+            pr.import_pot_folder(pots, [2.5, 10])
+        data = pr.check_range_set(pr.import_pot_folder(pots, [2.5, 10, 25], name="Heads-up/100bb/test"))
+        self.assertEqual((data["seats"], data["weights"]), (["SB", "BB"], "range"))
+        nodes = {(tuple(n["line"]), n["actor"]): n["actions"] for n in data["nodes"]}
+        self.assertEqual(nodes[((), "SB")]["R2.5"], "AA,KK,QQ,JJ,TT,AKs")
+        self.assertEqual(combos(nodes[((), "SB")]["F"]), 1326 - combos("AA,KK,QQ,JJ,TT,AKs"))  # the rest folds
+        self.assertEqual(nodes[(("SB R2.5",), "BB")]["C"], "KK,QQ,JJ")
+        self.assertEqual(nodes[(("SB R2.5",), "BB")]["R10"], "AA,AKs")
+        sb3 = nodes[(("SB R2.5", "BB R10"), "SB")]
+        self.assertEqual((sb3["C"], sb3["R25"]), ("KK,QQ", "AKs:0.5"))
+        self.assertEqual(sb3["F"], "AA,JJ,TT,AKs:0.5")  # the open range less the call and the 4-bet
+        bb4 = nodes[(("SB R2.5", "BB R10", "SB R25"), "BB")]
+        self.assertEqual((bb4["C"], bb4["F"]), ("AA", "AKs"))  # no 5-bet pot: call or fold
+        self.assertEqual(len(data["nodes"]), 4)
+        self.assertEqual(pr.mismatches(data), [])
+
     def test_cli_and_library(self):
         lib_root = os.path.join(self.tmp, "library")
         pr.main(["import", self.folder, "--name", "Tests/3max", "--library", lib_root])

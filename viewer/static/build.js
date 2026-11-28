@@ -10,7 +10,7 @@ import { drawChart } from "./chart.js";
 import { openLibrary } from "./library.js";
 import { STREETS, renderSizes, readSizes, validateSizes as validateSizeTable } from "./sizes.js";
 import { chipsToBb100 } from "./preflop.js";
-import { openSpotPicker } from "./spotpicker.js";
+import { mountSpotPicker } from "./spotpicker.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -678,7 +678,7 @@ export function initBuild({ built }) {
   if (acc) $("f-accuracy").value = acc;
 
   $("spot-open").onclick = openSpot;
-  $("spot-preflop").onclick = () => openSpotPicker(applyPreflopSpot);
+  mountSpotPicker($("pf-panel"), applyPreflopSpot);
   $("spot-save").onclick = saveSpot;
   $("pio-extra-clear").onclick = () => { pioExtra = []; renderPioExtra(); saveForm(); };
   $("btn-build").onclick = () => { if (!busy) build(); };

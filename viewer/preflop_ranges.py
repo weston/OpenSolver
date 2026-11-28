@@ -24,8 +24,15 @@ action except a player's first one when it is a fold, as PioSOLVER range folders
 `import_pio_folder` reads a PioSOLVER range folder: one file per action, named by its line
 (`CO_2.25bb_BB_9.25bb_CO_Call.txt`: the frequencies of CO's call), in any subfolders.
 
-    python3 viewer/preflop_ranges.py import <folder> --name "6max/100NL/4x OOP 3B" [--stack 100]
+`import_pot_folder` reads a heads-up folder per pot type instead (SRP/OOP.txt, SRP/IP.txt, 3BP/...: the
+ranges on the flop), given each raise's size.
+
+The library keeps sets as <game>/<stack depth>/<name> ("Heads-up/100bb/500NL Rake", "6-max/100bb/..."):
+the Tree tab picks them by those.
+
+    python3 viewer/preflop_ranges.py import <folder> --name "6-max/100bb/My ranges" [--stack 100]
         [--seats UTG,MP,CO,BTN,SB,BB] [--blinds 0.5,1] [--ante 0] [--library DIR] [--out FILE]
+    python3 viewer/preflop_ranges.py import-pots <folder> --sizes 2.5,10,25,50 --name "Heads-up/100bb/My ranges"
 """
 
 import argparse
@@ -272,6 +279,48 @@ def import_pio_folder(folder, name=None, stack=100.0, seats=None, blinds=(0.5, 1
     return data
 
 
+POT_TYPES = ["SRP", "3BP", "4BP", "5BP", "6BP"]
+
+
+def import_pot_folder(folder, sizes, name=None, stack=100.0, seats=("SB", "BB"), blinds=(0.5, 1.0), ante=0.0):
+    """A heads-up range set from a folder per pot type (SRP, 3BP, 4BP, ...) holding the two players' ranges
+    on the flop (OOP.txt, IP.txt). The preflop decisions behind them: the small blind opens, the big blind
+    3-bets, and so on, each raise to `sizes[k]` big blinds; a decision calls with the range of the pot its
+    call makes, raises with the next pot's, and folds what the player had before and keeps in neither."""
+    levels = []
+    for pot in POT_TYPES:
+        files = [os.path.join(folder, pot, f"{side}.txt") for side in ("OOP", "IP")]
+        if not all(os.path.isfile(f) for f in files):
+            break
+        with open(files[0], encoding="utf-8-sig") as f0, open(files[1], encoding="utf-8-sig") as f1:
+            try:
+                levels.append((pot, parse_range(f0.read()), parse_range(f1.read())))
+            except RangeSetError as e:
+                raise RangeSetError(f"{pot}: {e}") from None
+    if not levels:
+        raise RangeSetError(f"no SRP/OOP.txt and SRP/IP.txt in {folder}")
+    if len(sizes) < len(levels):
+        raise RangeSetError(f"{len(levels)} pot types ({', '.join(p for p, _, _ in levels)}) need {len(levels)} raise sizes")
+    sb, bb = seats
+    side = lambda seat, k: levels[k][2] if seat == sb else levels[k][1]  # IP is the small blind (the button)
+    ones = [1.0] * len(COMBOS)
+    nodes = []
+    for j in range(len(levels) + 1):  # decision j faces raise j (none at j = 0)
+        actor = sb if j % 2 == 0 else bb
+        line = [f"{sb if i % 2 == 0 else bb} R{sizes[i]:g}" for i in range(j)]
+        actions = {}
+        if j > 0:
+            actions["C"] = side(actor, j - 1)
+        if j < len(levels):
+            actions[f"R{sizes[j]:g}"] = side(actor, j)
+        before = ones if j < 2 else side(actor, j - 2)
+        actions["F"] = [max(0.0, b - sum(a[i] for a in actions.values())) for i, b in enumerate(before)]
+        nodes.append({"line": line, "actor": actor, "actions": {a: format_range(w) for a, w in actions.items()}})
+    return {"schema": SCHEMA, "kind": KIND, "name": name or os.path.basename(os.path.normpath(folder)),
+            "source": os.path.abspath(folder), "seats": [sb, bb], "blinds": {sb: blinds[0], bb: blinds[1]},
+            "ante": ante, "stack": stack, "weights": "range", "nodes": nodes}
+
+
 # ----------------------------------------------------------------------------- checks
 
 def _previous(nodes, line, actor):
@@ -375,9 +424,17 @@ def main(argv=None):
     imp.add_argument("--ante", type=float, default=0.0, help="each seat's ante in big blinds (default 0)")
     imp.add_argument("--library", default=os.path.expanduser("~/.wsolver/library"), help="library root")
     imp.add_argument("--out", help="write the JSON here instead of into the library")
+    pots = sub.add_parser("import-pots", help="import a heads-up folder per pot type (SRP/OOP.txt, SRP/IP.txt, 3BP/...)")
+    pots.add_argument("folder")
+    pots.add_argument("--sizes", required=True, help="each raise in big blinds in all: open, 3-bet, 4-bet, ... (2.5,10,25,50)")
+    for flag in ("--name", "--stack", "--blinds", "--ante", "--library", "--out"):
+        pots._add_action(next(x for x in imp._actions if flag in x.option_strings))
     a = p.parse_args(argv)
     blinds = tuple(float(x) for x in a.blinds.split(","))
-    data = import_pio_folder(a.folder, a.name, a.stack, a.seats.split(",") if a.seats else None, blinds, a.ante)
+    if a.cmd == "import-pots":
+        data = import_pot_folder(a.folder, [float(x) for x in a.sizes.split(",")], a.name, a.stack, blinds=blinds, ante=a.ante)
+    else:
+        data = import_pio_folder(a.folder, a.name, a.stack, a.seats.split(",") if a.seats else None, blinds, a.ante)
     check_range_set(data)
     print(describe(data))
     problems = mismatches(data)

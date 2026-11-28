@@ -266,6 +266,11 @@ def import_pio_folder(folder, name=None, stack=100.0, seats=None, blinds=(0.5, 1
     if not by_node:
         raise RangeSetError(f"no range files in {folder}")
     order = _seat_order(seen, seats)
+    if order == ["SB", "BB"]:  # heads-up the small blind is the button, and goes by BTN
+        order = ["BTN", "BB"]
+        rename = lambda s: "BTN" if s == "SB" else s
+        by_node = {(tuple(" ".join([rename(st.split(" ")[0]), st.split(" ")[1]]) for st in line), rename(actor)): acts
+                   for (line, actor), acts in by_node.items()}
     if len(order) < 2:
         raise RangeSetError("a range set needs two seats or more")
     sb, bb = blinds
@@ -282,9 +287,9 @@ def import_pio_folder(folder, name=None, stack=100.0, seats=None, blinds=(0.5, 1
 POT_TYPES = ["SRP", "3BP", "4BP", "5BP", "6BP"]
 
 
-def import_pot_folder(folder, sizes, name=None, stack=100.0, seats=("SB", "BB"), blinds=(0.5, 1.0), ante=0.0):
+def import_pot_folder(folder, sizes, name=None, stack=100.0, seats=("BTN", "BB"), blinds=(0.5, 1.0), ante=0.0):
     """A heads-up range set from a folder per pot type (SRP, 3BP, 4BP, ...) holding the two players' ranges
-    on the flop (OOP.txt, IP.txt). The preflop decisions behind them: the small blind opens, the big blind
+    on the flop (OOP.txt, IP.txt). The preflop decisions behind them: the button (the small blind) opens, the big blind
     3-bets, and so on, each raise to `sizes[k]` big blinds; a decision calls with the range of the pot its
     call makes, raises with the next pot's, and folds what the player had before and keeps in neither."""
     levels = []

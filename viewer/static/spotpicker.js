@@ -17,7 +17,7 @@ const sum = (w) => w.reduce((x, y) => x + y, 0);
 let sets = [];          // library entries
 let set = null;         // the open range set
 let h = null;           // the hand walked so far
-let active = false;     // the ranges come from the line (else the picker only shows)
+let active = false;     // the ranges are the line's (else, edited by hand or a saved spot's, it shows greyed)
 let hooks = { apply() {}, layout() {} };
 
 function color(hand, action) {
@@ -98,9 +98,11 @@ function build(panel, body) {
   body.append(grid, side);
 }
 
-function show(next) {
+/** The hand after a pick (or the open set's line): a pick puts the line back in charge of the ranges. */
+function show(next, pick = true) {
   h = next;
-  if (h) prefs.set("preflop-spot", { set: set.name, line: h.steps.map((s) => `${s.seat} ${s.action}`) });
+  if (pick) active = true;
+  if (h) prefs.set("preflop-spot", { set: set.name, line: h.steps.map((s) => `${s.seat} ${s.action}`), active });
   render();
   if (!active) return;
   const o = h ? outcome(h) : { kind: "none" };
@@ -253,6 +255,11 @@ function renderStatus() {
   const o = outcome(h);
   const result = $("pf-result");
   result.textContent = "";
+  $("pf-panel").classList.toggle("detached", !active);
+  if (!active) {
+    result.append(el("span", "muted", "Ranges set by hand: pick an action to use the line"));
+    return;
+  }
   if (o.kind === "flop")
     result.append(el("b", null, o.label), el("span", "muted", ` · pot ${bb(o.potBb)} bb · ${bb(o.stackBb)} bb behind`));
   else if (o.kind === "multiway") result.append(el("span", "muted", `${o.seats.join(", ")} see the flop: pick a line that ends heads-up`));
@@ -271,14 +278,14 @@ function render() {
   renderStatus();
 }
 
-async function openSet(name, line = []) {
+async function openSet(name, line = [], pick = true) {
   set = null;
   try {
     if (name) set = (await get(`/api/library/get?kind=preflop&name=${encodeURIComponent(name)}`)).content;
   } catch (e) { fail(e); }
   if (set) set.name = name;
   renderPickers();
-  show(set ? replay(set, line) : null);  // the line last walked, as far as it still goes
+  show(set ? replay(set, line) : null, pick);  // the line last walked, as far as it still goes
 }
 
 /** Put the picker in panel (above the range editors) and body (beside them, for the strategy grid).
@@ -292,15 +299,21 @@ export async function mountSpotPicker(panel, body, apply, layout) {
   const known = (n) => sets.some((s) => s.name === n);
   const first = [...sets].sort((a, b) => gameOrder(parts(a.name).game) - gameOrder(parts(b.name).game))[0];
   const name = last && known(last.set) ? last.set : first && first.name;
-  await openSet(name, name && last && last.set === name ? last.line || [] : []);
+  active = !last || last.active !== false;
+  await openSet(name, name && last && last.set === name ? last.line || [] : [], active);
   if (!name) renderPickers();
+  panel.classList.toggle("hidden", !sets.length);
+  if (!active || !sets.length) hooks.layout("ranges");
   return sets.length > 0;
 }
 
-/** Whether the ranges come from the line: on, it applies the line's flop (or shows its grid). */
-export function setPreflopActive(on) {
-  active = on;
-  if (on) show(h);
+/** The ranges are no longer the line's (changed by hand, or a saved spot's): the editors show and the
+ *  line greys out, nothing else moving, until an action is picked. */
+export function detachLine() {
+  if (!active) return;
+  active = false;
+  hooks.layout("ranges");
+  if (h) show(h, false);
 }
 
 export const _test = { classParts };

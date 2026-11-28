@@ -1437,11 +1437,11 @@ button.rl-card.end { cursor: default; }
 }
 
 /* Preflop spot picker (#643), on the Tree tab: decision cards, a strategy grid, the spot */
-.range-title { display: flex; align-items: center; gap: 12px; }
-.range-title h2 { margin: 0; }
 .pf-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin-bottom: 14px; }
 .pf-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pf-head .pf-result { margin-left: auto; font-size: 13px; }
+.pf-panel.detached .pf-cards, .pf-panel.detached .pf-head .seg, .pf-panel.detached .pf-head select { opacity: .45; }
+.pf-panel.detached .pf-cards:hover, .pf-panel.detached .pf-cards:focus-within { opacity: .8; }
 .pf-head select { min-width: 0; max-width: 360px; }
 .pf-set-name { font-size: 13px; }
 .pf-cards { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; align-items: stretch; scroll-behavior: smooth; }

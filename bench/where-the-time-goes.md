@@ -763,6 +763,38 @@ the first compiles the Metal kernels (4BP on the GPU alone: 0.83 s first, 0.63 s
 - Not done: a 16-bit tree solves on the CPU. On ARM `small_strats auto` keeps float32 wherever it fits, and a
   float32 copy of the GPU's share beside a 16-bit tree costs more memory than the float32 tree in place.
 
+## The Apple hybrid's GPU share in 16-bit words (#646)
+
+Apple M4 (10 GPU cores, 16 GB), the default hybrid (fixed 75% share, #631) to 0.3% of pot, the viewer's Smart
+HUNL 3BP trees (2.5 GB float32). Peak memory is `/usr/bin/time -l`'s peak footprint.
+
+| flop | main | 16-bit share | GPU alone (`v4_gpu`) |
+|---|---|---|---|
+| AhKd3c | 9.00 s, 125 it, 2.24 GB | **7.38 s**, 125 it, 4.12 GB | 8.02 s, 123 it, 5.85 GB |
+| Qs8h4d | 9.62 s, 131 it | **7.84 s**, 131 it | |
+| 9c7d2h | 9.00 s, 121 it | **7.31 s**, 121 it | |
+| AhKd3c, timed share (`v4_hybrid`) | 8.89 s | **7.48 s** | |
+
+- **Why it pays here:** the M4's CPU and GPU share ~120 GB/s, and both sides are at it. The hybrid bound the tree's
+  float32 rows, so its GPU share moved twice the bytes of a GPU-alone solve: at a 100% share it took 9.7 s against
+  `v4_gpu`'s 8.0 s. (The PC's discrete GPU gained ~1% from the same, #599: its share was not the limit.)
+- **How:** packed arrays of the GPU's rows (its turn subtrees' storage ranges and the shared one-action rows), the
+  plan's storage offsets remapped into them while they are in use, and converted back into the tree's rows when it
+  publishes. Regrets and sums switch together, when the solve's schedule has both (iteration 9 to 1024). The CPU's
+  share stays float32 (the whole-tree emulation of the GPU's rounding is skipped there), and a hybrid that ends up
+  on the CPU alone drops the 16-bit schedule, so it solves as before.
+- **The reports** read the sums where the regrets go; a pass over fp16 sums needs kernels whose regret word is
+  fp16 (`WSOLVER_SUMS_AS_REGRETS`). Without them the reports read fp16 sums as bfloat16 regrets and the solve never
+  saw its target.
+- **Memory:** the words take a quarter of the tree at a 75% share, and converting makes every page of the tree's
+  rows resident. They are used only where the workspace, the words and all the tree's rows fit the free memory
+  when the device is made: the 7.2 GB float32 SRP spot on this 16 GB Mac needs 11.7 GB of 11.5 free and stays
+  float32 (with the words it took 35.4 s against 42.0 s, at an 11.8 GB peak).
+- **Strategies:** the flop strategy is at most 1.1 points (mean 0.02) from main's hybrid, which is itself 1.7 / 3.6
+  points from the CPU / the GPU alone.
+- **Found on the way (#644):** the CPU's own turn roots were listed against the device's address; a rebuilt device
+  at the same address kept the old share's list, and HUNL 3BP's timed share ran 9.5 s instead of 6.8 s.
+
 ## Metal on the M4: the river by board, and where its time goes (#627)
 
 Apple M4 (10 GPU cores, 16 GB), `v4_gpu`, HUNL 3BP (`bench` 3BP spot, 2.5 GB float32 estimate; bfloat16

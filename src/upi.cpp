@@ -703,6 +703,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
           tree_->train_missing_rivers = false;
         }
         ++tree_->iterations;
+        solver_->late_pairs_iterated();
         if (tree_->iterations >= 1024 && solver_->fp16_sums()) solver_->set_fp16_sums(false);
         solver_->update_flop_opening();
         ++iterations_;
@@ -781,6 +782,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
           reason = "required accuracy reached";
           break;
         }
+        if (!sub) solver_->late_pairs_reported(st.exploitability, static_cast<int>(tick - discount_restart_));
         // 16-bit storage had an exploitability floor (threebet_mono: ~0.09% of pot, #182), which came from
         // rounding the strategy sums to nearest; they are rounded stochastically now (#272, game.hpp),
         // and this stays as a safety net. Under small_strats auto, a whole-tree solve whose last three reports set no new best while above

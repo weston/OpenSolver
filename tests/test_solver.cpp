@@ -235,6 +235,38 @@ static bool sampled_averaging_election() {
   return !solver.uses_sampled_averaging();
 }
 
+// A sampled solve to a target tighter than 0.2% of pot pairs its late iterations until a report is at 0.2%, then
+// sums every iteration; a report in the middle of a pair ends them once the pair is in.
+static bool late_pairs_end() {
+  auto solver_at = [](GameTree& game) {
+    game.cfg.river_sizing = RiverSizing::Smart;
+    game.cfg.pot[2] = 500;
+    game.storage_floats = (uint64_t{1} << 30) / sizeof(float);
+    auto solver = std::make_unique<Solver>(game);
+    solver->flop_ip_first = true;
+    solver->avg_delay = 32;
+    solver->set_flop_opening(FlopOpening::SquareRoot);
+    solver->prepare_sampled_averaging();
+    solver->select_sampled_averaging(0.5);  // 0.1% of pot
+    return solver;
+  };
+  GameTree game, other;
+  auto solver = solver_at(game), now = solver_at(other);
+  if (!solver->uses_sampled_averaging() || !solver->late_pairs_) return false;
+  int skipped = 0, paired = 0;
+  for (int t = 200; t < 210; ++t) (solver->strategy_average_step(t).weight == 0.f ? skipped : paired) = t;
+  if (!skipped || !paired) return false;
+  solver->late_pairs_reported(1.01, paired);  // above 0.2% of pot
+  solver->late_pairs_iterated();
+  if (!solver->late_pairs_) return false;
+  solver->late_pairs_reported(1.0, skipped);  // there, mid pair: after the next iteration
+  if (!solver->late_pairs_) return false;
+  solver->late_pairs_iterated();
+  if (solver->late_pairs_ || solver->strategy_average_step(skipped + 2).weight != 1.f) return false;
+  now->late_pairs_reported(0.8, paired);  // at a pair's end: at once
+  return !now->late_pairs_ && now->strategy_average_step(paired + 1).weight == 1.f;
+}
+
 static bool low_reach_average_strategy() {
   GameConfig cfg;
   parse_cards("Kh9d4h2c3s", cfg.board);
@@ -1753,6 +1785,7 @@ int main(int argc, char** argv) {
     ++fails;
   }
   fails += !sampled_averaging_election();
+  fails += !late_pairs_end();
   fails += !low_reach_average_strategy();
   fails += !parallel_equivalence();
   fails += !auto_report_schedule();

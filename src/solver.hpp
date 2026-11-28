@@ -128,6 +128,12 @@ class Solver;
 class SubtreeDevice {
  public:
   virtual ~SubtreeDevice() = default;
+  // One number per device made: what the CPU's list of its own turn roots is kept against. Not the address: a
+  // device rebuilt at a new share is often allocated where the last one was (Solver::cpu_roots_for_).
+  const uint64_t serial = [] {
+    static std::atomic<uint64_t> made{0};
+    return ++made;
+  }();
   virtual int root(uint32_t node) const = 0;  // the node's index among the device's roots, or -1
   virtual float* reach(int player, int root) = 0;  // where the host writes that reach for the next pass
   virtual void launch(Solver& s, int t, int phase, int p) = 0;  // p's pass, from the reaches written
@@ -452,7 +458,7 @@ class Solver {
   std::unordered_map<uint32_t, int> cpu_root_index_;
   std::vector<float> cpu_root_reach_[2], cpu_root_values_;
   size_t cpu_root_stride_ = 0;
-  const SubtreeDevice* cpu_roots_for_ = nullptr;  // the device cpu_roots_ were listed against
+  uint64_t cpu_roots_for_ = 0;  // the device cpu_roots_ were listed against (its serial)
   void flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, const float* rp, const float* ro, float* out);
   // Evaluate and BestResponse in one traversal (root_stats): ev = on-policy values, br = best
   // response values, both for player p against the opponent's average strategy.

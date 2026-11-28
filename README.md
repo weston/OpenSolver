@@ -1050,10 +1050,12 @@ the algorithm's first name, is still accepted.
   **On Apple Silicon** (#589) memory is shared, so the GPU solves its share in the tree's own float32 rows,
   in place: nothing is copied, and the solve takes about the CPU solve's memory, where the GPU alone keeps
   a second copy of the whole state. A 16-bit tree (`small_strats on`, or float32 does not fit) solves on
-  the CPU. The share starts at three quarters and is set once from iterations 19-22, with both devices at
-  work. **It is the default there for flop trees:** a solver given no `set_algorithm` solves a whole flop
-  tree on the CPU and GPU together and any other tree on the GPU alone; `set_algorithm v4_metal` (or
-  `v4_gpu`) keeps every tree on the GPU, and `show_settings` reports `v4_metal` either way. On an M1 Ultra (20 threads, 64-core GPU), the viewer's Smart trees to 0.3% of pot (2026-11-27;
+  the CPU. Under `set_algorithm v4_hybrid` the share starts at three quarters and is set once from
+  iterations 19-22, with both devices at work. **It is the default there for flop trees:** a solver given no
+  `set_algorithm` solves a whole flop tree on the CPU and GPU together and any other tree on the GPU alone;
+  `set_algorithm v4_metal` (or `v4_gpu`) keeps every tree on the GPU, and `show_settings` reports `v4_metal`
+  either way. The default keeps the share at three quarters, not timed, so the same tree solves to the same
+  result every time: the share changes the rounding (#631). On an M1 Ultra (20 threads, 64-core GPU), the viewer's Smart trees to 0.3% of pot (2026-11-27;
   memory is the peak footprint):
 
   | tree | CPU | GPU | CPU and GPU |

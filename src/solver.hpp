@@ -226,7 +226,7 @@ class Solver {
   // #612 found below 0.2% of pot (HUNL 3BP to 0.1%: 270 iterations against 210, on 16-bit rows), so they end at the
   // first report there, after the pair t is in (late_pairs_iterated). Above it they pay at every target measured
   // (#615), and below it every iteration counts again: M4, the Smart HUNL 3BP spots to 0.1% 5-7% faster than with
-  // no pairs, their 16-bit rows and a 0.05% target no slower (#PRNUM).
+  // no pairs, their 16-bit rows and a 0.05% target no slower (#649).
   void late_pairs_reported(double exploitability_chips, int t) {
     if (!late_pairs_ || exploitability_chips > 0.002 * g_.cfg.start_pot()) return;
     if (strategy_average_step(t).weight != 0.f) late_pairs_ = false;

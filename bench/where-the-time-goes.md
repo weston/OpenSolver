@@ -763,7 +763,7 @@ the first compiles the Metal kernels (4BP on the GPU alone: 0.83 s first, 0.63 s
 - Not done: a 16-bit tree solves on the CPU. On ARM `small_strats auto` keeps float32 wherever it fits, and a
   float32 copy of the GPU's share beside a 16-bit tree costs more memory than the float32 tree in place.
 
-## Late pairs to 0.2% of pot, for tighter targets too (#PRNUM)
+## Late pairs to 0.2% of pot, for tighter targets too (#649)
 
 #615 left late pairs off below 0.2% of pot: on HUNL 3BP to 0.1% their noise floor stalled the solve (270
 iterations against 210, on the PC's 16-bit rows). Measured on the M4 (16 GB), the Smart spots, to 0.1% of pot

@@ -173,6 +173,23 @@ class PreflopRangesTest(unittest.TestCase):
         self.assertEqual(len(data["nodes"]), 4)
         self.assertEqual(pr.mismatches(data), [])
 
+    def test_pot_files_side_by_side(self):
+        # "SRP OOP.txt" ... in one folder whose name gives the sizes; the last raise is all-in
+        pots = os.path.join(self.tmp, "2.5_11_100")
+        os.makedirs(pots)
+        for pot, oop, ip in (("SRP", "KK,QQ", "AA,KK,QQ,JJ"), ("3BP", "AA", "KK"), ("4BP", "AA", "KK")):
+            for side, text in (("OOP", oop), ("IP", ip)):
+                with open(os.path.join(pots, f"{pot} {side}.txt"), "w") as f:
+                    f.write(text)
+        self.assertEqual(pr.sizes_from_name(pots), [2.5, 11, 100])
+        self.assertEqual(pr.sizes_from_name(os.path.join(self.tmp, "GTOW_2.25_10.1_22.7_100")), [2.25, 10.1, 22.7, 100])
+        data = pr.check_range_set(pr.import_pot_folder(pots))
+        nodes = {(tuple(n["line"]), n["actor"]): n["actions"] for n in data["nodes"]}
+        self.assertEqual(sorted(nodes[(("BTN R2.5", "BB R11"), "BTN")]), ["A", "C", "F"])  # the 4-bet is all-in
+        self.assertEqual(sorted(nodes[(("BTN R2.5", "BB R11", "BTN A"), "BB")]), ["C", "F"])  # no raise over it
+        with self.assertRaises(pr.RangeSetError):
+            pr.import_pot_folder(self.folder)  # no sizes in the name
+
     def test_cli_and_library(self):
         lib_root = os.path.join(self.tmp, "library")
         pr.main(["import", self.folder, "--name", "Tests/3max", "--library", lib_root])

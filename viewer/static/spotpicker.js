@@ -85,9 +85,11 @@ function build(panel, body) {
   pick.onchange = () => openSet(pick.value);
   const name = el("span", "muted pf-set-name");
   name.id = "pf-set-name";
+  const ante = el("span", "muted pf-set-name");
+  ante.id = "pf-ante";
   const status = el("div", "pf-result");
   status.id = "pf-result";
-  head.append(game, depth, pick, name, status);
+  head.append(game, depth, pick, name, ante, status);
   const cards = el("div", "pf-cards");
   cards.id = "pf-cards";
   panel.append(head, cards);
@@ -285,6 +287,7 @@ async function openSet(name, line = [], pick = true) {
     if (name) set = (await get(`/api/library/get?kind=preflop&name=${encodeURIComponent(name)}`)).content;
   } catch (e) { fail(e); }
   if (set) set.name = name;
+  $("pf-ante").textContent = !set ? "" : set.ante ? `Ante ${bb(set.ante)} bb` : "No ante";
   renderPickers();
   show(set ? replay(set, line) : null, pick);  // the line last walked, as far as it still goes
 }

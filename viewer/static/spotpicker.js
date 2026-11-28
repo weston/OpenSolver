@@ -59,7 +59,12 @@ function renderPickers(game, depth) {
   depth = depths.includes(depth) ? depth : depths.includes(cur.depth) && cur.game === game ? cur.depth : depths[0];
   const here = all.filter((e) => e.game === game && e.depth === depth);
   segment("pf-game", games, game, (g) => { const r = renderPickers(g); if (r) openSet(r); });
-  segment("pf-depth", depths, depth, (d) => { const r = renderPickers(game, d); if (r) openSet(r); });
+  const depthPick = $("pf-depth");
+  depthPick.textContent = "";
+  for (const d of depths) depthPick.appendChild(Object.assign(el("option", null, d), { value: d }));
+  depthPick.value = depth;
+  depthPick.classList.toggle("hidden", !depths.length);
+  depthPick.onchange = () => { const r = renderPickers(game, depthPick.value); if (r) openSet(r); };
   const pick = $("pf-set");
   pick.textContent = "";
   for (const e of here) pick.appendChild(Object.assign(el("option", null, e.label), { value: e.name }));
@@ -76,7 +81,7 @@ function build(panel, body) {
   const game = el("div", "seg small");
   game.id = "pf-game";
   game.setAttribute("aria-label", "Game");
-  const depth = el("div", "seg small");
+  const depth = el("select");
   depth.id = "pf-depth";
   depth.setAttribute("aria-label", "Stack depth");
   const pick = el("select");

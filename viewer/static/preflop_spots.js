@@ -187,3 +187,24 @@ export function outcome(h) {
     label: `${ip} vs ${oop} ${kind}`,
   };
 }
+
+/** The seat to act's hands at its decision: [{action, share, w}] in choices' order, w the 1326 weights of
+ *  the hands that take the action (their reach so far times its frequency). */
+export function mix(h) {
+  const node = decision(h);
+  if (!node) return [];
+  const reach = h.set.weights === "range" ? null : rangeOf(h, h.toAct);
+  return choices(h).map((c) => {
+    const w = Float32Array.from(weights(node, c.action));
+    if (reach) for (let i = 0; i < 1326; i++) w[i] *= reach[i];
+    return { ...c, w };
+  });
+}
+
+/** How large an action is: a raise's (or shove's) added chips over the pot before it; 0 for the others. */
+export function sizeOf(h, action) {
+  if (action !== "A" && action[0] !== "R") return 0;
+  const pot = Object.values(h.contrib).reduce((x, y) => x + y, 0) + (h.set.ante || 0) * h.set.seats.length;
+  const to = action === "A" ? h.set.stack : Number(action.slice(1));
+  return Math.max(0, to - h.bet) / Math.max(pot, 1e-9);
+}

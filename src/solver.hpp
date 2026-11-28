@@ -213,17 +213,34 @@ class Solver {
     prior_target_ = is_bfloat_target(target_chips);
     if (average_sampling_ != AverageSampling::AwaitingFirstGo) return;
     const bool compact = bfloat_regrets_ && metal && is_bfloat_target(target_chips);
-    // targets measured in #612 (0.1-1% of pot): sampled averaging up to 1%, its late pairs from 0.2%
+    // targets measured in #612 (0.1-1% of pot): sampled averaging up to 1%, and its late pairs; a solve to a
+    // tighter target than 0.2% ends them there (late_pairs_reported)
     const double pot = g_.cfg.start_pot(), eps = 1e-9 * pot;
     const bool sampled_target = target_chips > 0 && target_chips <= 0.01 * pot + eps;
     set_average_sampling(g_.iterations == 0 && (sampled_target || compact) ? AverageSampling::Bounded : AverageSampling::Dense);
     set_bfloat_regrets(compact);
-    late_pairs_ = uses_sampled_averaging() && target_chips >= 0.002 * pot - eps && target_chips <= 0.01 * pot + eps;
+    late_pairs_ = uses_sampled_averaging() && sampled_target;
+    late_pairs_end_ = false;
+  }
+  // A whole-tree report after iteration t (the averaging clock): late pairs leave the average a noise floor, which
+  // #612 found below 0.2% of pot (HUNL 3BP to 0.1%: 270 iterations against 210, on 16-bit rows), so they end at the
+  // first report there, after the pair t is in (late_pairs_iterated). Above it they pay at every target measured
+  // (#615), and below it every iteration counts again: M4, the Smart HUNL 3BP spots to 0.1% 5-7% faster than with
+  // no pairs, their 16-bit rows and a 0.05% target no slower (#649).
+  void late_pairs_reported(double exploitability_chips, int t) {
+    if (!late_pairs_ || exploitability_chips > 0.002 * g_.cfg.start_pot()) return;
+    if (strategy_average_step(t).weight != 0.f) late_pairs_ = false;
+    else late_pairs_end_ = true;  // t began a pair: the next iteration completes it
+  }
+  void late_pairs_iterated() {
+    if (!late_pairs_end_) return;
+    late_pairs_ = late_pairs_end_ = false;
   }
   AverageStep strategy_average_step(int t) const {
     return average_step(t, params.gamma, avg_delay, avg_reset, uses_sampled_averaging(), uses_fp16_sums(t), late_pairs_);
   }
-  bool late_pairs_ = false;  // a sampled solve to 0.2-1% of pot pairs its later iterations (#598, #612)
+  bool late_pairs_ = false;  // a sampled solve pairs its later iterations (#598, #612), to 0.2% of pot
+  bool late_pairs_end_ = false;  // they end after the next iteration
   bool prior_target_ = false;  // this solve's target is 0.3% of pot, where the equity prior was measured (#606)
   bool fp16_sums() const { return fp16_sums_; }
   bool uses_fp16_sums(int t) const { return fp16_sums_ && t <= 1024 && bfloat_regrets_ && uses_sampled_averaging(); }

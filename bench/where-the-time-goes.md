@@ -763,6 +763,32 @@ the first compiles the Metal kernels (4BP on the GPU alone: 0.83 s first, 0.63 s
 - Not done: a 16-bit tree solves on the CPU. On ARM `small_strats auto` keeps float32 wherever it fits, and a
   float32 copy of the GPU's share beside a 16-bit tree costs more memory than the float32 tree in place.
 
+## Late pairs to 0.2% of pot, for tighter targets too (#649)
+
+#615 left late pairs off below 0.2% of pot: on HUNL 3BP to 0.1% their noise floor stalled the solve (270
+iterations against 210, on the PC's 16-bit rows). Measured on the M4 (16 GB), the Smart spots, to 0.1% of pot
+unless said:
+
+| spot | no pairs (main) | pairs throughout | pairs until a report at 0.2% |
+|---|---|---|---|
+| 3BP AhKd3c, CPU + GPU | 16.79 s, 210 it | 15.83 s, 217 it | **15.85 s**, 211 it |
+| 3BP Qs8h4d, CPU + GPU | 17.96 s, 221 it | 16.67 s, 227 it | **16.93 s**, 222 it |
+| 3BP 9c7d2h, CPU + GPU | 16.96 s, 206 it | 15.48 s, 207 it | **15.91 s**, 206 it |
+| 3BP AhKd3c, GPU alone | 18.17 s, 210 it | 16.86 s, 213 it | **17.13 s**, 210 it |
+| 3BP AhKd3c, CPU | 24.95 s, 211 it | 24.34 s, 215 it | |
+| 3BP AhKd3c, CPU, 16-bit rows | 25.42 s, 211 it | 35.46 s, 310 it | **25.38 s**, 212 it |
+| 3BP AhKd3c to 0.05%, CPU + GPU | 26.34 s, 320 it | 28.30 s, 393 it | **26.47 s**, 333 it |
+| SRP (7.2 GB float32), CPU + GPU | 85.68 s, 339 it | | **79.95 s**, 342 it |
+
+- **The floor is where #612 put it, below 0.2% of pot:** on 16-bit rows 3BP stalled at 2.6-3.2 chips (0.2% is 4);
+  to 0.05% float32 rows stalled too, every report a little better than the last. Above 0.2% the pairs pay on
+  every spot measured (#615), so the solve ends them there, after the pair in progress, at its first report at
+  0.2% or below. Targets of 0.2-1% stop at or above it, so nothing changes for them (checked: 0.2%, 0.3%, 0.5%,
+  and 0.2% on 16-bit rows, the same iterations and strategies as main).
+- **Ruled out: ending them at the first report that sets no new best.** It fired on 16-bit rows only after the
+  floor had cost the iterations (29.4 s against 25.4 s without pairs), and never on the 0.05% solve, whose reports
+  kept improving a little.
+
 ## The Apple hybrid's GPU share in 16-bit words (#646)
 
 Apple M4 (10 GPU cores, 16 GB), the default hybrid (fixed 75% share, #631) to 0.3% of pot, the viewer's Smart

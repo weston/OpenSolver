@@ -43,6 +43,11 @@ documentation; contains no PioSOLVER code.
   110.7 -> 96.7 s, HUNL 3BP 8.0 -> 7.1 s. Since #591 the IP-first order and square-root opening take
   every Smart flop where OOP may check, of any suits, paired or not, also where OOP may bet: HUNL 3BP on
   AhKd3c 7.0 -> 6.7 s, Td7c5h 8.0 -> 6.7 s, HUNL SRP on AsQs5s 29.0 -> 24.6 s, KdKh5c 81.0 -> 69.2 s.
+- **Faster solves to targets tighter than 0.2% of pot** (#649): sampled averaging's late pairs (#598) now run
+  at every target up to 1%, and a solve to a tighter one ends them at its first report at 0.2% of pot, where
+  they would leave the average a noise floor. Targets of 0.2-1% are unchanged. M4, to 0.1% of pot: the Smart
+  HUNL 3BP spots on CPU and GPU 5-7% faster (AhKd3c 16.8 -> 15.9 s), on the GPU alone 18.2 -> 17.1 s, a 7.2 GB
+  SRP spot 85.7 -> 80.0 s; 16-bit rows and a 0.05% target take as long as before.
 - **CPU and GPU together on Apple Silicon, in 16-bit words on the GPU** (#646): a 0.3% solve of a Smart
   tree keeps its GPU share's regrets in bfloat16 and strategy sums in fp16 from iteration 9, as a GPU-alone solve
   does, where the whole footprint fits the free memory. M4 (16 GB), the default hybrid to 0.3% of pot: HUNL 3BP

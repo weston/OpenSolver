@@ -744,7 +744,7 @@ the first compiles the Metal kernels (4BP on the GPU alone: 0.83 s first, 0.63 s
 - Not done: a 16-bit tree solves on the CPU. On ARM `small_strats auto` keeps float32 wherever it fits, and a
   float32 copy of the GPU's share beside a 16-bit tree costs more memory than the float32 tree in place.
 
-## The Apple hybrid's GPU share in 16-bit words (#PRNUM)
+## The Apple hybrid's GPU share in 16-bit words (#646)
 
 Apple M4 (10 GPU cores, 16 GB), the default hybrid (fixed 75% share, #631) to 0.3% of pot, the viewer's Smart
 HUNL 3BP trees (2.5 GB float32). Peak memory is `/usr/bin/time -l`'s peak footprint.

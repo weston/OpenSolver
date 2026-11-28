@@ -636,6 +636,44 @@ HUNL SRP's GPU share over 15 iterations (`WSOLVER_GPU_PROFILE=1`, idle machine):
 (on CPU and GPU unchanged at 3.56 s: its CPU half sets the pace). The same pattern is in postflop.metal; not
 measured there.
 
+## Smart trees: simplifying the turn, and pruning rare lines (#650, #652, #657)
+
+The flop solve of a Smart tree needs the later streets only for their value to the flop: opening a turn
+or river solves it with every configured size. Each variant below was solved to 0.1% of pot on CPU and
+GPU (RX 9060 XT + Ryzen 9 9950X) and compared with the full tree's flop strategy: the share of action
+probability moved, each hand weighted by its reach times the opponent's whole reach at the node (how
+often it is played). Medium solved twice differs by 0.00 points, so every difference is the tree's.
+
+| HUNL SRP | total s | nodes | flop shift |
+|---|---|---|---|
+| full tree | 509 | 5.96M | - |
+| Medium (rivers by SPR) | 97.5 | 3.31M | 3.07 |
+| turn: one geometric bet, one raise (Strong, #650) | 31 | 1.21M | 5.66 |
+| after one raise: one bet, the all-in | 39 | 1.49M | 6.19 |
+| after two raises: the same | 77 | 2.76M | 2.98 |
+| turn lines under 0.5% of play pruned (prune_rare, #652) | 60.5 | 2.05M | 3.13 |
+| ... under 0.2% / 1% / 2% | 74 / 59 / 57 | | 3.10 / 3.17 / 6.6 |
+| ... plus river lines under 0.5% / 0.2% | 44.5 / 45.9 | 1.57M / 1.69M | 4.15 / 4.64 |
+| ... the rarest turn and river lines up to 1% / 2% / 4% of play | 90 / 89 / 86 | 3.3M / 3.27M / 3.10M | 3.06 / 3.09 / 2.97 |
+
+HUNL 3BP (684K nodes on Medium, 7.0 s, 0.84 points): Strong 427K, 4.0 s, 2.50 points; turn pruning 641K,
+6.8 s, 0.83; plus rivers under 0.5% 585K, 6.4 s, 0.99; the budgets 670-684K, 7.5-8.0 s, 0.84-0.88.
+
+- **What decides the error is how much a pruned line's sizing moves the values the flop sees, not how
+  much play it carries.** The turn lines under 0.5% add up to far more than 4% of the play and cost
+  0.06 points; the river lines under 0.5% cost 1.1. A budget on the pruned play keeps the accuracy but,
+  spent on many tiny river lines, prunes almost nothing.
+- **A frequency is measured given the cards** (both players' reach at the decision over theirs at the
+  root, the turn and river cards' own chance not counted), averaged over the cards: a line common on a
+  few cards only stays above the threshold. Taking the largest share over the cards instead ("rare on
+  every card") gave nothing better: 0.5% 71.5 s, 3.21; 1% 64.1 s, 3.15.
+- **Near the threshold the rough solve matters**: 2% on the average, and 1% on every card with 15
+  rough iterations (30 were fine), prune a common line's turn (6.6 points). 0.5% keeps a margin of 2-4x.
+- **The rough solve** (15 CPU iterations of the Smart tree, inside build_tree) is ~7.5 s of SRP's 60.5;
+  a tree under a million nodes skips it (3BP: 7.0 against 7.1 s with it). Running it on the GPU: #654.
+- Simplifying turns everywhere (Strong) costs most at the root's decisions on the common lines: it is
+  3x faster at about twice Medium's error, a trade for a Strong setting, not for Medium.
+
 ## River showdowns two to a work-group on the GPU (#628)
 
 HUNL SRP's GPU share (hybrid, 50%, RX 9060 XT) over 15 iterations, `WSOLVER_GPU_PROFILE=1`: 4.6 s of

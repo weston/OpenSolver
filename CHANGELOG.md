@@ -44,7 +44,7 @@ documentation; contains no PioSOLVER code.
   110.7 -> 96.7 s, HUNL 3BP 8.0 -> 7.1 s. Since #591 the IP-first order and square-root opening take
   every Smart flop where OOP may check, of any suits, paired or not, also where OOP may bet: HUNL 3BP on
   AhKd3c 7.0 -> 6.7 s, Td7c5h 8.0 -> 6.7 s, HUNL SRP on AsQs5s 29.0 -> 24.6 s, KdKh5c 81.0 -> 69.2 s.
-- **Faster Smart-tree builds on large trees** (#PRNUM): the rough solve that finds a Medium tree's rare turn
+- **Faster Smart-tree builds on large trees** (#683): the rough solve that finds a Medium tree's rare turn
   lines (#652) no longer keeps the river's strategy sums, which it never reads. The same lines to the last bit,
   so the same tree and solve. M4, the viewer's HUNL SRP build 12.4 -> 10.6 s.
 - **Faster solves to targets tighter than 0.2% of pot** (#649): sampled averaging's late pairs (#598) now run

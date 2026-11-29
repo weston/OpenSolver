@@ -524,7 +524,9 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 
 .tree-board { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; min-width: 0; }
 #board-slots { grid-column: 1 / -1; width: 100%; gap: 4px; border: 0; border-radius: 6px; padding: 0; background: transparent; }
-#board-slots .pc { flex: 1 1 0; min-width: 0; width: auto; height: auto; aspect-ratio: 1 / 1.36; max-height: 96px; border-radius: 6px; container-type: inline-size; }
+/* a playing card's shape at any width: up to 56 px, or a third of the row (less the gaps); a fifth with a turn and river */
+#board-slots .pc { flex: 0 1 auto; min-width: 0; width: min(56px, calc((100% - 8px) / 3)); height: auto; aspect-ratio: 1 / 1.36; border-radius: 6px; container-type: inline-size; }
+#board-slots:has(.sep) .pc { width: min(52px, calc((100% - 22px) / 5)); }
 #board-slots .r { font-size: clamp(10px, 48cqi, 30px); }
 #board-slots .s { font-size: clamp(9px, 34cqi, 22px); }
 #board-slots .sep { width: 3px; }
@@ -543,8 +545,13 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 /* the flop is the next thing to pick: the cards there belong to the ranges before */
 .tree-board.due .board-slots .pc:not(.placeholder) { opacity: .4; }
 .tree-board.due .board-slots .placeholder { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--accent); }
-.tree-board.due #board-slots { animation: pulse 1.1s ease-out 2; }
-@media (prefers-reduced-motion: reduce) { .tree-board.due #board-slots { animation: none; } }
+/* the empty slots pulse, not the row: the cards no longer fill it */
+@keyframes pulse-slot {
+  0%, 100% { box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 0 var(--accent-soft); }
+  50% { box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 5px var(--accent-soft); }
+}
+.tree-board.due #board-slots .placeholder { animation: pulse-slot 1.1s ease-out 2; }
+@media (prefers-reduced-motion: reduce) { .tree-board.due #board-slots .placeholder { animation: none; } }
 .deck { display: grid; grid-template-columns: repeat(13, 32px); grid-auto-rows: 40px; gap: 4px; }
 .deck button {
   border: 0; border-radius: 6px; color: #fff; font-weight: 700; font-size: 14px; padding: 0;

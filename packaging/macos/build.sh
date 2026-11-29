@@ -165,8 +165,7 @@ cp "$HERE/conclusion.html" "$OUT/resources/"
 rm -f "$PKG"
 productbuild --distribution "$OUT/distribution.xml" --package-path "$OUT/pkg" --resources "$OUT/resources" "$PKG" >/dev/null
 (cd dist && shasum -a 256 "$(basename "$PKG")" > "$(basename "$PKG").sha256")
-# The update manifest the installed apps read (launcher.m, "updates"): `make publish-macos-pkg`
-# puts it in installers/macos/latest.txt with the package.
+# CI publishes this manifest and package to macos-latest. The checked-in copy serves older apps.
 {
   echo "version $VERSION"
   echo "built $BUILT"

@@ -1,0 +1,80 @@
+name: Publish an installer
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ inputs.platform }}-installer
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PLATFORM: ${{ inputs.platform }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.platform }}-installer
+          path: dist
+
+      - name: Publish the tested installer
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            windows) title=Windows; ext=exe ;;
+            macos) title=macOS; ext=pkg ;;
+            *) exit 1 ;;
+          esac
+          tag="$PLATFORM-latest"
+          manifest="$tag.txt"
+          field() { sed -n "s/^$1 //p" "$2" | tr -d '\r'; }
+          built=$(field built "$manifest")
+          rev=$(field revision "$manifest")
+          name=$(field file "$manifest")
+          sha=$(field sha256 "$manifest")
+          [[ "$built" =~ ^[1-9][0-9]{0,11}$ && "$rev" == "$GITHUB_SHA" ]]
+          [[ "$name" == OpenSolver-*."$ext" && "$name" != */* ]]
+          echo "$sha  $name" | sha256sum -c -
+
+          previous=""
+          if assets=$(gh release view "$tag" --json assets -q '.assets[].name'); then
+            if grep -Fxq latest.txt <<< "$assets"; then
+              gh release download "$tag" -p latest.txt -O current.txt
+              published=$(field built current.txt)
+              [[ "$published" =~ ^[1-9][0-9]{0,11}$ ]]
+              if (( published >= built )); then
+                echo "$tag already serves build $published, skipping $built"
+                exit 0
+              fi
+              previous=$(field file current.txt)
+            fi
+          else
+            gh release create "$tag" --prerelease --target "$GITHUB_SHA" --title "$title: latest build of main" \
+              --notes "The $title installer built from the latest push to main that passed CI. The app installed from it updates from here."
+          fi
+
+          versioned="${name%.*}-${rev:0:12}.$ext"
+          cp "$name" "$versioned"
+          sed "s/^file .*/file $versioned/" "$manifest" > latest.txt
+          gh release upload "$tag" "$versioned" "$name" --clobber
+          gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+          gh release edit "$tag" --notes "The $title installer built from $rev, the latest push to main that passed CI. The app installed from it updates from here."
+          gh release upload "$tag" latest.txt --clobber
+
+          while IFS= read -r old; do
+            if [[ "$old" =~ -[0-9a-f]{12}\.$ext$ && "$old" != "$previous" && "$old" != "$versioned" ]]; then
+              gh release delete-asset "$tag" "$old" -y
+            fi
+          done <<< "${assets:-}"
+          cat latest.txt

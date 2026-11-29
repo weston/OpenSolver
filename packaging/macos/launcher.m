@@ -47,7 +47,7 @@ static NSDictionary *getJSON(NSString *url) {
 }
 
 // ----- updates ----------------------------------------------------------------------------------
-// At launch the app reads installers/macos/latest.txt from the project's main branch on GitHub, a
+// At launch the app reads latest.txt from the project's macos-latest release on GitHub, a
 // few "key value" lines that packaging/macos/build.sh writes next to the installer:
 //   version 0.1.0
 //   built 1764280000        the commit time of the source it was built from (Unix seconds)
@@ -59,7 +59,7 @@ static NSDictionary *getJSON(NSString *url) {
 // app quits so that it can be replaced. Without a network, or with no newer build, nothing is said.
 // OPENSOLVER_UPDATE_URL replaces the folder the two are read from (tests); OPENSOLVER_NO_UPDATE_CHECK
 // turns the check off.
-static NSString *const kUpdateFolder = @"https://raw.githubusercontent.com/weston/OpenSolver/main/installers/macos/";
+static NSString *const kUpdateFolder = @"https://github.com/weston/OpenSolver/releases/download/macos-latest/";
 
 /** The "key value" lines of an update manifest. */
 static NSDictionary<NSString *, NSString *> *parseManifest(NSString *text) {
@@ -509,7 +509,7 @@ static NSString *builtDate(long long seconds) {
   [sheet addButtonWithTitle:@"Cancel"];
   __block BOOL cancelled = NO;
   // ?sha256=: a URL of its own for each build, so that a cached copy of an earlier one with the same
-  // name is never what arrives (raw.githubusercontent.com caches for minutes)
+  // name is never what arrives.
   NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@%@?sha256=%@", updateFolder(), name, expected]];
   NSURLSessionDownloadTask *task = [[NSURLSession sharedSession] downloadTaskWithURL:url
       completionHandler:^(NSURL *location, NSURLResponse *resp, NSError *err) {

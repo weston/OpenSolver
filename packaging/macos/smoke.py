@@ -56,6 +56,17 @@ def alive(pid):
         return False
 
 
+class ReleaseFiles(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        prefix = "/releases/download/macos-latest/"
+        if self.path.startswith(prefix):
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_port}/" + self.path[len(prefix):])
+            self.end_headers()
+        else:
+            super().do_GET()
+
+
 def main():
     app, version = os.path.abspath(sys.argv[1]), sys.argv[2]
     res = os.path.join(app, "Contents", "Resources")
@@ -116,17 +127,17 @@ def main():
             published = os.path.join(tmp, "published")
             os.makedirs(published)
             blob = os.urandom(300_000)
-            with open(os.path.join(published, "OpenSolver-9.9.9-macos-arm64.pkg"), "wb") as f:
+            name = "OpenSolver-9.9.9-macos-arm64-0123456789ab.pkg"
+            with open(os.path.join(published, name), "wb") as f:
                 f.write(blob)
             digest = hashlib.sha256(blob).hexdigest()
             with open(os.path.join(published, "latest.txt"), "w") as f:
                 f.write(f"version 9.9.9\nbuilt {int(time.time())}\nrevision test\n"
-                        f"file OpenSolver-9.9.9-macos-arm64.pkg\nsha256 {digest}\n")
-            handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=published)
-            handler.log_message = lambda *a: None
+                        f"file {name}\nsha256 {digest}\n")
+            handler = functools.partial(ReleaseFiles, directory=published)
             updates = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
             threading.Thread(target=updates.serve_forever, daemon=True).start()
-            env = dict(os.environ, OPENSOLVER_UPDATE_URL=f"http://127.0.0.1:{updates.server_port}/",
+            env = dict(os.environ, OPENSOLVER_UPDATE_URL=f"http://127.0.0.1:{updates.server_port}/releases/download/macos-latest/",
                        OPENSOLVER_UPDATE_SHA256=digest)
             try:
                 native = subprocess.run([test, base, script, test + ".png"], timeout=100, env=env)

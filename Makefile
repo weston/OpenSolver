@@ -340,8 +340,8 @@ macos-pkg: build/macos/solver
 	@test -n "$(VERSION)" || { echo "could not read SOLVER_VERSION from src/version.hpp"; exit 1; }
 	VERSION=$(VERSION) MACOS_MIN=$(MACOS_MIN) SOLVER=build/macos/solver packaging/macos/build.sh
 
-# The package just built, with its update manifest, as the ready-to-install copy that installed apps
-# update to (installers/macos, read by the launcher at startup): commit the three files.
+# Older Mac apps check installers/macos on main. Stage the installer that moves them to the
+# macos-latest release, where CI publishes subsequent builds.
 publish-macos-pkg:
 	@test -f dist/macos-latest.txt || { echo "make macos-pkg first"; exit 1; }
 	f=$$(sed -n 's/^file //p' dist/macos-latest.txt) && cp "dist/$$f" "dist/$$f.sha256" installers/macos/

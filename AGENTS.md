@@ -128,6 +128,11 @@ tree. `bench/run.py` appends `set_threads`, the build, the accuracy target and t
 the periodic `SOLVER:` blocks to find when each target was first crossed - one solve yields all
 three targets (1%, 0.5%, 0.2% of the starting pot) instead of re-solving per target.
 
+The solve is a plain `go` with the tightest target: the accuracy solve the viewer runs, with its sampled
+averaging, bfloat16 regrets on the GPU, late pairs and equity prior (#635). `--max-seconds` (default 300) is
+kept by a `stop`. `--timed` sends `go <max-seconds> seconds` instead, as the bench did before #635: that is
+not an accuracy solve, so numbers from before #635 (and `--timed` ones) are not comparable to the default's.
+
 Reading the numbers:
 - Times are to the first report at or below the target, so `set_info_freq` (default 5) bounds how far
   past it a run can go. Exploitability is only computed when the solver reports, and that costs a

@@ -1,5 +1,8 @@
 # Benchmark results
 
+> Measured on 2026-11-07 with the timed `go` the bench sent before #635, which is not the accuracy solve the
+> viewer runs: not comparable to a run of `bench/run.py` since #635. Rerun on the same machine to compare.
+
 - machine: x86_64 Linux 5.15.167.4-microsoft-standard-WSL2, 32 cores
 - compiler: c++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
 - solver: 0.1.0 (Nov  7 2026)

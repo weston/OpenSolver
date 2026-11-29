@@ -1,6 +1,10 @@
 #include "upi.hpp"
 #include "gpu.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <sstream>
@@ -116,6 +120,72 @@ Upi& Upi::river_view() {
   return view;
 }
 
+// The rough solve on the GPU the solve would take (#654): the whole tree under v4_gpu / v4_metal, or the turn
+// subtrees of kHybridShare of the turn cards (WSOLVER_HYBRID's where it is set) where it would solve on both, as
+// Apple Silicon's default does a flop tree. Its iterations there cost a third of the CPU's (HUNL SRP Medium on an
+// M1 Ultra), and the device is set up again for the solve. Returns how many it ran, all of them or the ones before
+// the GPU ran out of memory; none where the solve is the CPU's or the device cannot take the tree: the CPU does
+// the rest, from the rows the device published.
+int Upi::rough_solve_on_gpu(int steps) {
+  const std::string algorithm = solve_algorithm(false);
+  const char* fixed = std::getenv("WSOLVER_HYBRID");
+  const bool whole = gpu_algorithm(algorithm), hybrid = !whole && (hybrid_algorithm(algorithm) || fixed);
+  GameTree& g = *tree_;
+  if ((!whole && !hybrid) || (whole && g.compressed) || solver_->predictive || !g.preds.empty() ||
+      g.payoff().icm.enabled ||
+      std::any_of(g.allins.begin(), g.allins.end(), [](const AllinRunouts& ar) { return ar.e2.empty() && ar.e2b.empty(); }))
+    return 0;
+  const auto t0 = std::chrono::steady_clock::now();
+  const uint64_t available = available_memory_bytes() * 9 / 10;
+  int done = 0;
+  std::string where;
+  if (whole) {
+    std::unique_ptr<MetalSolve> gpu;
+    try {
+      gpu = make_gpu_solve(g, available);
+    } catch (const std::exception&) {
+      return 0;
+    }
+    try {
+      for (; done < steps; ++done) gpu->iterate(g, *solver_, done + 1, done == 0);
+      gpu->finish_for_cpu(g);
+    } catch (const std::exception&) {  // out of memory, as the solve: the CPU from the last iteration done
+      try {
+        gpu->finish_for_cpu(g);
+      } catch (const std::exception&) {
+        done = 0;  // nothing to go on from: the CPU's rough solve runs over the rows as they are
+      }
+    }
+    where = "GPU";
+  } else {
+    std::unique_ptr<SubtreeDevice> device;
+    const double share = fixed ? std::clamp(std::atof(fixed), 0.0, 1.0) : kHybridShare;
+    try {
+      device = make_gpu_subtrees(g, available, share);
+    } catch (const std::exception&) {
+      return 0;
+    }
+    solver_->subtrees = device.get();
+    try {
+      for (; done < steps; ++done) solver_->iterate(done + 1);
+    } catch (const std::exception&) {
+    }
+    try {
+      device->publish(g);
+    } catch (const std::exception&) {
+      done = 0;
+    }
+    solver_->subtrees = nullptr;
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "CPU and GPU (GPU %.0f%%)", 100 * device->share_taken(share));
+    where = buf;
+  }
+  if (std::getenv("WSOLVER_HYBRID_DEBUG"))
+    std::fprintf(stderr, "GPU profile: rough solve, %d of %d iterations on the %s, %.2f s\n", done, steps, where.c_str(),
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+  return done;
+}
+
 // The turn decisions the built tree plays rarely after `steps` rough iterations: at each, both players'
 // reach (summed over their hands, multiplied) over theirs at the root, given the turn card (the card's own
 // chance is not part of it), averaged over the turn cards; the lines under `threshold`. A line common on
@@ -125,7 +195,7 @@ std::set<std::vector<int32_t>> Upi::rare_turn_lines(double threshold, int steps)
   // river's sums alone: the same shares, for less memory traffic (HUNL SRP Medium on an M4, 15 iterations:
   // 12.1 -> 10.4 s on the 2.9M-node 16-bit trees, 7.6 -> 6.3 s on the 1.8M-node 32-bit ones).
   solver_->sums_above_river = true;
-  for (int t = 1; t <= steps; ++t) solver_->iterate(t);
+  for (int t = rough_solve_on_gpu(steps) + 1; t <= steps; ++t) solver_->iterate(t);
   solver_->sums_above_river = false;
   const GameTree& g = *tree_;
   auto total = [](const std::vector<float>& r) { double s = 0; for (float x : r) s += x; return s; };

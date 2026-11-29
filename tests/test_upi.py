@@ -2530,15 +2530,18 @@ def check_prune_rare(exe):
         assert not reply.startswith("ERROR"), (command, reply)
         return reply
 
+    setup = ("set_threads 4", "set_accuracy 0", "set_board Ah3cQd", "set_pot 0 0 100", "set_eff_stack 1000",
+             "set_range OOP KK,JJ,87s,AQs,98s,TT,44,22,AKo", "set_range IP 99,77,TT,AQs,KJs,55,66,ATo")
+    # turn after flop check-check: OOP bets 20 / 50 / 100 (and IP raises a 100 to 300 or 600); a flop
+    # check-raise re-raised (rare) with three turn bets below it
+    lines = ("0 50", "0 0 20", "0 0 50", "0 0 100", "0 0 100 300", "0 0 100 600", "0 0 0 0 50", "0 0 0 0 1000",
+             "0 50 150 400 400 500", "0 50 150 400 400 700", "0 50 150 400 400 1000")
+
     def built(build):
         u = Upi(exe)
-        for cmd in ("set_threads 4", "set_accuracy 0", "set_board Ah3cQd", "set_pot 0 0 100", "set_eff_stack 1000",
-                    "set_range OOP KK,JJ,87s,AQs,98s,TT,44,22,AKo", "set_range IP 99,77,TT,AQs,KJs,55,66,ATo"):
+        for cmd in setup:
             run(u, cmd)
-        # turn after flop check-check: OOP bets 20 / 50 / 100 (and IP raises a 100 to 300 or 600); a flop
-        # check-raise re-raised (rare) with three turn bets below it
-        for line in ("0 50", "0 0 20", "0 0 50", "0 0 100", "0 0 100 300", "0 0 100 600", "0 0 0 0 50", "0 0 0 0 1000",
-                     "0 50 150 400 400 500", "0 50 150 400 400 700", "0 50 150 400 400 1000"):
+        for line in lines:
             run(u, "add_line " + line)
         run(u, build)
         return u
@@ -2576,6 +2579,38 @@ def check_prune_rare(exe):
     finally:
         pruned.close()
         again.close()
+
+    # The rough solve on the GPU the solve would take (#654): the whole tree's under v4_gpu, both devices' under
+    # v4_hybrid, the CPU's under a CPU algorithm; the same rare lines, so the same tree. WSOLVER_HYBRID_DEBUG
+    # says where it ran (stderr).
+    probe = Upi(exe)
+    try:
+        listing = probe.cmd("list_algorithms")
+    finally:
+        probe.close()
+    if "v4_gpu," not in listing:
+        print("  (rough solve on the GPU: skipped, no GPU)")
+        return
+
+    def rough(algorithm):
+        env = dict(os.environ, WSOLVER_HYBRID_DEBUG="1")
+        env.pop("WSOLVER_HYBRID", None)
+        script = ["set_algorithm " + algorithm, *setup, *("add_line " + line for line in lines),
+                  "build_tree smart_rivers prune_rare_any_size", "node_count", "exit"]
+        p = subprocess.run([exe], input="\n".join(script) + "\n", capture_output=True, text=True, env=env, timeout=600)
+        nodes = re.search(r"TOTAL: (\d+)", p.stdout)
+        return (nodes.group(1) if nodes else None), [line for line in p.stderr.splitlines() if "rough solve" in line]
+
+    on_cpu, on_gpu = rough("auto"), rough("v4_gpu")
+    check(on_cpu[1] == [] and len(on_gpu[1]) == 1 and "15 of 15 iterations on the GPU," in on_gpu[1][0] and
+          on_gpu[0] == on_cpu[0] and on_cpu[0] is not None,
+          f"the rough solve runs on the GPU the solve takes, and prunes what the CPU's does ({on_gpu[1]}, "
+          f"{on_gpu[0]} nodes against {on_cpu[0]})")
+    if "v4_hybrid," in listing:
+        on_both = rough("v4_hybrid")
+        check(len(on_both[1]) == 1 and "15 of 15 iterations on the CPU and GPU (GPU " in on_both[1][0] and
+              on_both[0] == on_cpu[0],
+              f"under v4_hybrid on both devices, the same tree ({on_both[1]}, {on_both[0]} nodes)")
 
 
 def check_flop_update_order(exe, test_metal=True):

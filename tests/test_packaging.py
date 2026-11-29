@@ -285,7 +285,8 @@ def test_windows_app():
     check(all(removed.count(t) == 2 for t in tops),
           f"the installer clears and the uninstaller removes each of the app's folders {tops} ({removed})")
     deleted = re.findall(r'Delete "\$INSTDIR\\([^"\\]+)"', nsi)
-    check({"OpenSolver.exe", "solver.exe", "${UNINSTALLER}"} <= set(deleted), f"and its programs ({deleted})")
+    check({"OpenSolver.exe", "solver.exe", "WebView2Loader.dll", "WebView2-LICENSE.txt", "${UNINSTALLER}"} <= set(deleted),
+          f"and its top-level files ({deleted})")
     check("RequestExecutionLevel user" in nsi and "$LOCALAPPDATA\\Programs\\" in nsi,
           "a per-user install, into %LOCALAPPDATA%\\Programs")
 
@@ -314,10 +315,14 @@ def test_windows_app():
     if sys.platform != "win32" or not gxx:
         print("  (not Windows with g++: the launcher is not compiled)")
         return
-    r = subprocess.run([gxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-municode",
-                        "-D_WIN32_WINNT=0x0A00", '-DOPENSOLVER_ISA="x86-64-v3"', os.path.join(pk, "launcher.cpp")],
-                       capture_output=True, text=True)
-    check(r.returncode == 0, f"the launcher compiles without a warning {r.stderr.strip()[:300]}")
+    sdk = os.path.join(ROOT, "build", "windows", "webview2-sdk", "build", "native", "include")
+    if os.path.isfile(os.path.join(sdk, "WebView2.h")):
+        r = subprocess.run([gxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-municode",
+                            "-isystem", sdk, "-D_WIN32_WINNT=0x0A00", '-DOPENSOLVER_ISA="x86-64-v3"',
+                            os.path.join(pk, "launcher.cpp")], capture_output=True, text=True)
+        check(r.returncode == 0, f"the launcher compiles without a warning {r.stderr.strip()[:300]}")
+    else:
+        print("  (make windows-app downloads the WebView2 SDK and compiles the launcher)")
     if shutil.which("make"):
         r = make("-n", "windows-installer")
         check(r.returncode == 0 and "packaging/windows/build.sh" in r.stdout, "make windows-installer is a target that runs build.sh")

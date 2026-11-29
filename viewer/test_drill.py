@@ -777,6 +777,33 @@ class DrillTest(unittest.TestCase):
                 self.assertEqual([a["amount"] for a in state["hand"]["actions"] if a["kind"] == "bet"], sizes)
                 self.assertEqual(len(self.service.hand.solver.cmd("show_strategy r:0").splitlines()), len(sizes) + 1)
 
+    def test_live_solves_use_medium_and_the_device_in_settings(self):
+        """A drill's solves: Smart tree building on Medium whatever the tree says, and the compute device
+        set in Settings (its algorithm when each solve starts), with the target's 0.3% default."""
+        seen = []
+        run_job = drill.jobs.run_job
+
+        def record(q, job, *args, **kwargs):
+            seen.append((q.batch(job["batch"]), kwargs.get("algorithm")))
+            return run_job(q, job, *args, **kwargs)
+
+        main = self.service.main
+        saved = main.device
+        try:
+            main.device = "cpu"
+            with patch.object(drill.jobs, "run_job", record):
+                self.service.close()
+                self.request("start", {"tree": {**TREE, "smart_tree": "single"}, "boards": "fixed", "ahead": 1, "seconds": 1})
+                self.ready()
+        finally:
+            main.device = saved
+        self.assertTrue(seen)
+        batch, algorithm = seen[0]
+        self.assertIs(batch["smart_tree"], True)   # Medium, not the tree's Strong
+        self.assertEqual(algorithm, main.device_algorithm("cpu"))
+        self.assertEqual(batch["accuracy_pct"], drill.DEFAULT_ACCURACY)
+        self.assertEqual(drill.DEFAULT_ACCURACY, 0.3)
+
     def test_saved_and_current_drills_keep_the_solved_river_sizes(self):
         tree = {**TREE, "pot": 8000, "stack": 6000, "river_bet": "25 29.0625 a", "river_raise": "",
                 "allin_threshold": 100, "add_allin_limit": 0}
@@ -863,7 +890,7 @@ class DrillTest(unittest.TestCase):
                     curve = first["convergence"]
                     self.assertEqual(curve["board"], TREE["board"])
                     self.assertEqual(curve["pot"], TREE["pot"])
-                    self.assertEqual(curve["target"], 0.5)
+                    self.assertEqual(curve["target"], drill.DEFAULT_ACCURACY)
                     if stage == "building":
                         self.assertEqual(curve["points"], [])
                     if stage == "saving":

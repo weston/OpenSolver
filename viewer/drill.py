@@ -17,6 +17,9 @@ from drill_locks import open_locked_simulation
 from drill_grading import DEFAULT_FREQUENCY_TOLERANCE, grade_frequencies
 
 
+DEFAULT_ACCURACY = 0.3   # a drill's solve target in % of the pot, when the Settings page sends none
+# Smart tree building for every drill solve: Medium, whatever the interactive solver's level (Settings)
+DRILL_SMART_TREE = vsrv.smart_tree_mode(True)
 PLAYERS = ("OOP", "IP")
 DECK = [r + s for r in vsrv.RANKS for s in vsrv.SUITS]
 
@@ -494,9 +497,9 @@ class DrillService:
             tree = live_tree(body)
             config["spot"] = str(body.get("spot", ""))
             config.update(board_plan(body, tree))
-            config["smart_tree"] = vsrv.smart_tree_mode(tree.get("smart_tree"))
+            config["smart_tree"] = DRILL_SMART_TREE
             config["setup"], _ = vsrv.setup_from_body({**tree, "board": config["board"]})
-        for key, default, limit in (("accuracy", 0.5, 100), ("seconds", 60, 3600)):
+        for key, default, limit in (("accuracy", DEFAULT_ACCURACY, 100), ("seconds", 60, 3600)):
             value = body.get(key, default)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 < value <= limit:
                 raise vsrv.SolverError(f"invalid {key}")
@@ -574,8 +577,9 @@ class DrillService:
         board = self.rng.choice(config["board_pool"]) if config["board_pool"] else "".join(self.rng.sample(DECK, 3))
         job = self.q.add_batch("next-" + uuid.uuid4().hex, config["setup"], [(board, 1)], config["accuracy"], None,
                                config["seconds"], "full", None, smart_tree=config.get("smart_tree", False))[0]
+        # on the compute device set in Settings, as the Jobs tab's runs are (Auto: its pick for the open tree)
         status = jobs.run_job(self.q, job, self.solver_exe, 0, log=lambda _: None,
-                              progress=self._progress, phase=self._phase)
+                              progress=self._progress, phase=self._phase, algorithm=self.main.device_algorithm())
         job = self.q.job(job["id"])
         if status != "done":
             raise vsrv.SolverError(job.get("error") or "simulation stopped")
@@ -702,7 +706,7 @@ class DrillService:
         if disabled:
             self.resolver = DrillResolve(base.solver, vsrv.Solver, self.solver_exe)
             try:
-                self.resolver.start(base.node["id"], disabled, self.config.get("accuracy", 0.5),
+                self.resolver.start(base.node["id"], disabled, self.config.get("accuracy", DEFAULT_ACCURACY),
                                     self.config.get("seconds", 60), base.simplification_baseline)
             except Exception:
                 self.clear_resolve()

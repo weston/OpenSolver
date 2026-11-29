@@ -1324,13 +1324,13 @@ def no_newlines(value, name):
 # The Build form's size grammar (viewer/static/sizes.js SIZE_RE / RAISE_RE): the server accepts exactly
 # what the form does (#354), so a request can't build a size the form would have refused, nor the reverse.
 _NUM = r"(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)"
-SIZE_RE = re.compile(rf"(?:{_NUM}|(?:[1-9]\d*)?e{_NUM}?|a)", re.I)
-RAISE_RE = re.compile(rf"(?:{_NUM}|(?:[1-9]\d*)?e{_NUM}?|[1-9]\d*(?:\.\d+)?x|a)", re.I)
+SIZE_RE = re.compile(rf"(?:{_NUM}|(?:[1-9]\d*)?e{_NUM}?|{_NUM}bb|a)", re.I)
+RAISE_RE = re.compile(rf"(?:{_NUM}|(?:[1-9]\d*)?e{_NUM}?|[1-9]\d*(?:\.\d+)?x|{_NUM}bb|a)", re.I)
 
 
 def _check_sizes(tb, b, key, allow_mult=True):
     """A size list in tools/tree_builder.py's grammar (#114, #315): percentages, geometric Ne / NeP,
-    raise multiples Nx (raise fields only), a; entries separated by commas, spaces or both, as
+    raise multiples Nx (raise fields only), big blinds Nbb (#661), a; entries separated by commas, spaces or both, as
     PioViewer writes them. Returns the normalized comma-separated list."""
     val = no_newlines(str(b.get(key, "") if b.get(key) is not None else ""), key).strip()
     if not val:
@@ -1339,12 +1339,12 @@ def _check_sizes(tb, b, key, allow_mult=True):
     form_re = RAISE_RE if allow_mult else SIZE_RE
     if any(not form_re.fullmatch(p) for p in parts):
         raise SolverError(f"bad sizes in {key} "
-                          "(want percentages, geometric Ne, raise multiples Nx, or a)")
+                          "(want percentages, geometric Ne, raise multiples Nx, big blinds Nbb, or a)")
     try:
         specs = tb.parse_size_list(val)
     except ValueError:
         raise SolverError(f"bad sizes in {key} "
-                          "(want percentages, geometric Ne, raise multiples Nx, or a)")
+                          "(want percentages, geometric Ne, raise multiples Nx, big blinds Nbb, or a)")
     if len(specs) != len(parts):
         raise SolverError(f"bad sizes in {key}")
     for part, spec in zip(parts, specs):
@@ -1358,7 +1358,7 @@ def _check_sizes(tb, b, key, allow_mult=True):
                 raise SolverError(f"bad sizes in {key} (NeP takes 0 < P <= 100000)")
         elif spec.kind == "allin" and part.lower() not in ("a", "allin"):
             raise SolverError(f"bad sizes in {key}")  # tree_builder reads `2e.a` as a; the form doesn't
-        elif spec.kind == "pct" and spec.value > 100000:
+        elif spec.kind in ("pct", "bb") and spec.value > 100000:
             raise SolverError(f"bad sizes in {key}")
     return ",".join(parts)
 
@@ -1381,8 +1381,10 @@ def sizing_header(b, tb):
 
     Per street: {street}_bet / _raise / _donk / _allin are OOP's sizes (donk is OOP-only), and
     IP's too unless the body has IP's own {street}_bet_ip / _raise_ip / _allin_ip (#141; an
-    empty IP value means IP has no sizes there). {street}_raisecap caps both players.
+    empty IP value means IP has no sizes there). {street}_raisecap caps both players; with cap_allin
+    (on unless false) the last of those bets and raises is the all-in, as PioViewer's CapPerStreet.
     """
+    cap_allin = b.get("cap_allin", True) is not False
     try:
         allin_threshold = float(b.get("allin_threshold", 67))
         add_allin_limit = float(b.get("add_allin_limit", 300))
@@ -1390,9 +1392,23 @@ def sizing_header(b, tb):
         raise SolverError("bad all-in numbers")
     if not (0 < allin_threshold <= 1e9) or not (0 <= add_allin_limit <= 1e9):
         raise SolverError("bad all-in numbers (threshold above 0, limit 0 or more)")
+    big_blind = b.get("big_blind", 100)  # chips in a big blind, for Nbb sizes (#661)
+    if big_blind is None or big_blind == "":
+        big_blind = 100
+    if isinstance(big_blind, bool) or not isinstance(big_blind, (int, float, str)):
+        raise SolverError("bad big_blind (want a whole number of chips, at least 1)")
+    try:
+        if float(big_blind) != int(float(big_blind)):
+            raise ValueError
+        big_blind = int(float(big_blind))
+    except (TypeError, ValueError, OverflowError):
+        raise SolverError("bad big_blind (want a whole number of chips, at least 1)")
+    if not 1 <= big_blind <= 10**9:
+        raise SolverError("bad big_blind (want a whole number of chips, at least 1)")
     # repr keeps every digit (:g rounded to 6 figures, #354)
     header = [f"#AllinThreshold#{allin_threshold!r}",
-              f"#AddAllinOnlyIfLessThanThisTimesThePot#{add_allin_limit!r}"]
+              f"#AddAllinOnlyIfLessThanThisTimesThePot#{add_allin_limit!r}",
+              f"#BigBlind#{big_blind}"]
     for street, name in (("flop", "Flop"), ("turn", "Turn"), ("river", "River")):
         cap = _raise_cap(b, f"{street}_raisecap")
         for player, sfx in (("", ""), ("IP", "_ip")):
@@ -1411,7 +1427,10 @@ def sizing_header(b, tb):
                     header.append(f"#{name}Config.DonkBetSize#{donk}")
             if bool(b.get(key("allin"))):
                 header.append(f"#{name}Config{player}.AddAllin#True")
-            if cap is not None:
+            if cap is not None and cap_allin and cap >= 1:
+                header.append(f"#{name}Config{player}.RaiseCap#{cap - 1}")
+                header.append(f"#{name}Config{player}.CapAllin#True")
+            elif cap is not None:
                 header.append(f"#{name}Config{player}.RaiseCap#{cap}")
     return header
 
@@ -1798,7 +1817,7 @@ def op_pio_import(b):
     cards = [bd[i:i + 2] for i in range(0, len(bd), 2)]
     if len(bd) % 2 or len(cards) > 5 or len(set(cards)) != len(cards) or not all(card_token(c) for c in cards):
         bd = ""  # not a board: dropped, never echoed into the form (#384)
-    form = {"pot": cfg.pot, "stack": cfg.stack, "board": bd,
+    form = {"pot": cfg.pot, "stack": cfg.stack, "board": bd, "big_blind": cfg.big_blind,
             "allin_threshold": float(cfg.allin_threshold),
             "add_allin_limit": float(cfg.add_allin_max_pot_mult) if cfg.add_allin_max_pot_mult.is_finite() else 100000}
     ranges = {"range_oop": cfg.ranges.get("Range0") or cfg.raw_set_range.get("OOP", ""),

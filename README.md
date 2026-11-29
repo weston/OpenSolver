@@ -341,9 +341,15 @@ both), `AddAllin` and `RaiseCap`. Entries of a size list are not just percentage
 | `e` | geometric over the streets remaining (3 on the flop, 2 on the turn, 1 on the river) |
 | `2e75`, `e50` | geometric, but at most that percentage of the pot |
 | `3x`, `2.5x` | raise by N times the increment faced: `mine + N x (facing - mine)` - only in `RaiseSize` |
+| `1bb`, `2.5bb` | N big blinds: a bet of N big blinds, or a raise of N big blinds over the bet faced (`#BigBlind#` chips each, 100 when absent; #661) |
 | `a` | the all-in |
 
-and they mix freely: `33, 75, 2e, 2e50, 3x, a`.
+and they mix freely: `33, 75, 2e, 2e50, 3x, 2bb, a`.
+
+**Limit hold'em.** `Nbb` sizes with a raise cap build fixed-limit trees: `1bb` bets and raises
+on the flop, `2bb` on the turn and river, `RaiseCap#4` on each street, no `a` and no `AddAllin`
+(in the viewer: Big blind set to the blind in chips, Cap 4, the All-in switches and "Last raise
+is all-in" off).
 
 **Geometric sizes.** `Ne` is the pot fraction f that, bet and called on each of the next
 N streets counting this one, puts the remaining effective stack S in exactly. With P the
@@ -360,6 +366,10 @@ all-in is offered there even if no size asks for it; `0` leaves the street uncap
 `#<Street>Config[IP].RaiseCap#N` limits the street to N bets and raises in total, counting
 both players (if the two players' values differ, the smaller applies); after that only a
 configured all-in (an `a` entry, or `AddAllin` whose pot gate below passes) is still offered.
+With `#<Street>Config[IP].CapAllin#True` (ours), a bet or raise the sizes would make at the cap
+is the all-in instead; unlike `CapPerStreet`, nothing is added where no size asks for one. The
+viewer's Cap column with "Last raise is all-in" (on by default) sends Cap N as `RaiseCap#N-1`
+with `CapAllin`, so the N-th bet or raise is the all-in.
 
 **Other PioViewer settings.** `MergeSimilarBets` / `MergeSimilarBetsThreshold`,
 `UseUnifiedRaiseAfterRaise` / `UnifiedRaiseAfterRaise`, `ForceOOPBet` / `ForceIPBet` (no

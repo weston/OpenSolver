@@ -224,14 +224,14 @@
       <div class="settings-fields">
         <div class="setting-help">
           <label class="field"><span>Smart tree building</span>
-            <select id="smart-tree" aria-describedby="smart-tree-tip"><option value="off">Off</option><option value="medium">Medium</option><option value="strong">Strong</option></select>
+            <select id="smart-tree" aria-describedby="smart-tree-tip"><option value="off">Off</option><option value="medium">Medium (Recommended)</option><option value="strong">Strong</option></select>
           </label>
           <button id="smart-tree-help" type="button" aria-label="About Smart tree building" aria-controls="smart-tree-tip" aria-expanded="false" aria-describedby="smart-tree-tip">?</button>
           <span id="smart-tree-tip" class="tip" role="tooltip" hidden>
             Smart tree building only shrinks the tree the flop is solved with. When you open a turn or river, that turn is re-solved with all your configured sizes, starting from the flop solve's ranges, so every turn and river you browse has the sizes you set.<br>
             <b>Off</b> solves the flop with all configured sizes.<br>
-            <b>Medium</b> solves the flop with fewer river sizes, picked from the stack-to-pot ratio and the betting action.<br>
-            <b>Strong</b> does the same and also keeps one turn bet size and one raise: the configured sizes closest to a geometric bet (the same share of the pot on the turn and river gets all-in) and to a raise that leaves a pot-sized river bet.<br>
+            <b>Medium</b> solves the flop with fewer river sizes, picked from the stack-to-pot ratio and the betting action. On trees of a million nodes or more, a short first pass finds the turn lines played less than 0.5% of the time; those keep one bet size and the all-in.<br>
+            <b>Strong</b> does all of that and also keeps one bet size and one raise on every turn: the configured sizes closest to a geometric bet (the same share of the pot on the turn and river gets all-in) and to a raise that leaves a pot-sized river bet.<br>
             Both keep all flop actions. The smaller tree speeds up the flop solve and can change how often individual hands bet on the flop.
           </span>
         </div>
@@ -313,6 +313,7 @@
             <div class="money">
               <label class="field"><span>Pot</span><input id="f-pot" type="number" min="1" value="40"></label>
               <label class="field"><span>Effective stack</span><input id="f-stack" type="number" min="1" value="230"></label>
+              <label class="field"><span>Big blind</span><div class="suffix"><input id="f-bb" type="number" min="1" value="100"><i>chips</i></div></label>
               <div class="field readonly"><span>SPR</span><output id="f-spr">5.75</output></div>
               <label class="field"><span>All-in threshold</span><div class="suffix"><input id="f-allin-threshold" type="number" value="67"><i>% stack</i></div></label>
               <label class="field"><span>Add all-in below</span><div class="suffix"><input id="f-allin-limit" type="number" value="300"><i>% pot</i></div></label>
@@ -324,7 +325,7 @@
       <section class="card">
         <div class="card-head">
           <h2>Tree</h2>
-          <div class="hint"><code>33</code> % pot · <code>2e</code> geometric over 2 streets · <code>3x</code> raise to 3× · <code>a</code> all-in</div>
+          <div class="hint"><code>33</code> % pot · <code>2e</code> geometric over 2 streets · <code>3x</code> raise to 3× · <code>2bb</code> big blinds · <code>a</code> all-in</div>
         </div>
         <div class="tree-form">
           <table class="sizes">
@@ -332,6 +333,7 @@
             <tbody id="sizes-body"></tbody>
           </table>
           <div class="btn-row">
+            <label class="check" title="The last bet or raise the Cap allows is the all-in"><input id="f-cap-allin" type="checkbox" checked>Last raise is all-in</label>
             <label class="check"><input id="f-merge-similar" type="checkbox" checked>Merge similar bet sizes</label>
             <label class="field"><span>Merge threshold</span><div class="suffix"><input id="f-merge-threshold" type="number" min="0" step="any" value="5"><i>% pot</i></div></label>
           </div>
@@ -352,6 +354,7 @@
             <button id="btn-solve" class="btn primary" title="Rebuild the tree from the form, then solve it">Build &amp; solve</button>
             <button id="btn-stop" class="btn danger hidden">Stop</button>
           </div>
+          <button class="btn wide hidden" data-goto="study" id="btn-to-study">Browse this tree →</button>
           <div id="preview-info" class="build-info muted"></div>
           <div id="build-info" class="build-info"></div>
         </div>
@@ -362,7 +365,6 @@
           </div>
           <div id="solve-stats" class="stats"></div>
         </div>
-        <button class="btn wide" data-goto="study" id="btn-to-study">Browse this tree →</button>
       </section>
     </aside>
   </div>

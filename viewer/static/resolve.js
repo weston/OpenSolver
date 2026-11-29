@@ -257,6 +257,8 @@ function body() {
     id: R.id,
     accuracy: (Number($("rs-accuracy").value) / 100) * potOf(R.ctx),
     allin_threshold: base.allin_threshold ?? 67,
+    big_blind: base.big_blind ?? 100,
+    cap_allin: base.cap_allin !== false,
     add_allin_limit: base.add_allin_limit ?? 300,
     apply: true,
   });

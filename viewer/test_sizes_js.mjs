@@ -34,6 +34,9 @@ for (const p of ["0", ".5", "5.", "+5", "1_0", "-0", "allin", "0e50", "2e0"])
   check(!SIZE_RE.test(p) && !RAISE_RE.test(p), `the form refuses ${p}`);
 check(!SIZE_RE.test("0.5x") && !RAISE_RE.test("0.5x") && RAISE_RE.test("1.5x") && !SIZE_RE.test("3x"),
   "Nx: raise fields only, N >= 1");
+for (const p of ["1bb", "2bb", "0.5bb", "2.5BB"]) check(SIZE_RE.test(p) && RAISE_RE.test(p) && inBounds(p), `the form takes ${p} (#661)`);
+for (const p of ["0bb", "bb", ".5bb", "2b", "2bbb"]) check(!SIZE_RE.test(p) && !RAISE_RE.test(p), `the form refuses ${p}`);
+check(!inBounds("100001bb"), "Nbb: N <= 100000");
 
 console.log(fails ? `${fails} FAILED` : "ALL PASSED");
 if (fails) process.exit(1);

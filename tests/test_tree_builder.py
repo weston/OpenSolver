@@ -331,6 +331,47 @@ def test_raise_multiples():
           "a multiple past the stack is clamped to the all-in")
 
 
+def test_big_blind_sizes():
+    """Nbb (#661): N big blinds on top of what is in (a bet) or of the bet faced (a raise)."""
+    check(tb.parse_size_list("1bb, 2.5bb") == [tb.SizeSpec("bb", Decimal(1)), tb.SizeSpec("bb", Decimal("2.5"))],
+          "parse: 1bb, 2.5bb")
+    for bad in ("0bb", "bb", "-1bb", "xbb"):
+        try:
+            tb.parse_size(bad)
+            check(False, f"parse refuses {bad}")
+        except ValueError:
+            pass
+    cfg = tb.parse_config("#Pot#300\n#EffectiveStacks#10000\n#BigBlind#100\n#AllinThreshold#100\n"
+                          "#FlopConfig.BetSize#1bb\n#FlopConfigIP.RaiseSize#1bb,2.5bb\n")
+    check(cfg.big_blind == 100, "BigBlind is read")
+    check(tb._aggressive_totals(cfg, tb.Node(0, (0, 0), tb.OOP, False, None)) == [100], "1bb bets 100")
+    check(tb._aggressive_totals(cfg, tb.Node(0, (100, 0), tb.IP, True, None)) == [200, 350],
+          "facing 100, 1bb / 2.5bb raise to 200 / 350")
+    check(tb.parse_config("#Pot#3\n#EffectiveStacks#100\n#FlopConfig.BetSize#1bb\n").big_blind == 100,
+          "100 chips when BigBlind is absent")
+    try:
+        tb.parse_config("#Pot#3\n#EffectiveStacks#100\n#BigBlind#0\n")
+        check(False, "BigBlind 0 is refused")
+    except ValueError:
+        pass
+
+    # Fixed-limit: 1bb on the flop, 2bb on the turn and river, four bets a street, no all-in. Blinds 1/2
+    # in chips of 1, a 6-chip pot (a raised and called pot of 3 big blinds), 100 big blinds deep.
+    rows = []
+    for street, unit in (("Flop", "1bb"), ("Turn", "2bb"), ("River", "2bb")):
+        for who in ("Config", "ConfigIP"):
+            rows += [f"#{street}{who}.BetSize#{unit}", f"#{street}{who}.RaiseSize#{unit}", f"#{street}{who}.RaiseCap#4"]
+    limit = tb.parse_config("#Pot#6\n#EffectiveStacks#200\n#BigBlind#2\n#AllinThreshold#100\n"
+                            "#FlopConfig.DonkBetSize#1bb\n#TurnConfig.DonkBetSize#2bb\n#RiverConfig.DonkBetSize#2bb\n"
+                            + "\n".join(rows) + "\n")
+    lines = tb.build_lines(limit)
+    check((2, 4, 6, 8) in {tuple(l[:4]) for l in lines}, "flop: bet 2, raise 4, 3-bet 6, cap 8")
+    check(not any(len(l) > 4 and l[:4] == [2, 4, 6, 8] and l[4] > 8 for l in lines), "no fifth flop bet")
+    check(any(l[:5] == [0, 0, 4, 8, 8] for l in lines), "turn after a checked flop: bet 4, raise 8, call")
+    most = max(x for l in lines for x in l)
+    check(most == 8 + 16 + 16, f"capped every street, no all-in: at most 8 + 16 + 16 in ({most})")
+
+
 def test_raise_cap():
     """RaiseCap limits bets+raises per street; configured all-ins still offered."""
     header = """\
@@ -371,6 +412,18 @@ def test_raise_cap():
                               "#FlopConfigIP.RaiseSize#40,a\n#FlopConfigIP.AddAllin#True\n")
     check(tb._aggressive_totals(allined, after_bet) == [10000],
           "at the cap the configured all-in is still offered")
+
+    # CapAllin (#661): at the cap a bet or raise the sizes would make is the all-in instead; with no
+    # size there (IP has no raise sizes below), nothing is added - unlike CapPerStreet.
+    capped = tb.parse_config(header.replace("#FlopConfig.RaiseCap#2", "#FlopConfig.RaiseCap#1\n#FlopConfig.CapAllin#True")
+                             .replace("#FlopConfigIP.RaiseCap#2", "#FlopConfigIP.RaiseCap#1\n#FlopConfigIP.CapAllin#True"))
+    check(tb._aggressive_totals(capped, after_bet) == [10000], "CapAllin: at the cap the raise is the all-in")
+    check({tuple(l) for l in tb.build_lines(capped)} == {(50, 10000), (0, 50)},
+          "CapAllin with cap 1: the raise over a bet is the all-in (OOP has no raise to convert)")
+    no_raise = tb.parse_config(header.replace("#FlopConfigIP.RaiseSize#40\n", "")
+                               .replace("#FlopConfig.RaiseCap#2", "#FlopConfig.RaiseCap#1\n#FlopConfig.CapAllin#True")
+                               .replace("#FlopConfigIP.RaiseCap#2", "#FlopConfigIP.RaiseCap#1\n#FlopConfigIP.CapAllin#True"))
+    check(tb._aggressive_totals(no_raise, after_bet) == [], "CapAllin adds no all-in where no size asks for a raise")
 
     # ...but an all-in produced only by AllinThreshold is a computed size: capped out.
     thr = tb.parse_config("#Pot#100\n#EffectiveStacks#300\n#AllinThreshold#50\n"
@@ -616,7 +669,7 @@ def main():
     for fn in (test_parse, test_matches_pioviewer, test_no_redundant_lines, test_pioviewer_corpus_rules,
                test_sizing_arithmetic, test_add_allin_gate, test_parse_size_forms,
                test_geometric_bets_spr3, test_geometric_raises, test_raise_multiples,
-               test_raise_cap, test_rounding_is_nearest,
+               test_big_blind_sizes, test_raise_cap, test_rounding_is_nearest,
                test_branch_ending_on_a_plain_bet,
                test_donk_leads_need_donk_sizes, test_donk_pio_compat_cli,
                test_full_script, test_tree_size_bound):

@@ -10,6 +10,7 @@ import { drawChart } from "./chart.js";
 import { openLibrary } from "./library.js";
 import { STREETS, renderSizes, readSizes, validateSizes as validateSizeTable } from "./sizes.js";
 import { chipsToBb100 } from "./preflop.js";
+import { CHIPS } from "./preflop_spots.js";
 import { mountSpotPicker, detachLine, attachLine } from "./spotpicker.js";
 
 const $ = (id) => document.getElementById(id);
@@ -206,10 +207,11 @@ const sizesBody = () => $("sizes-body");
 function readForm() {
   const f = {
     range_oop: editors.OOP.value(), range_ip: editors.IP.value(), board: board.join(""),
-    pot: Number($("f-pot").value), stack: Number($("f-stack").value),
+    pot: Number($("f-pot").value), stack: Number($("f-stack").value), big_blind: Number($("f-bb").value),
     allin_threshold: Number($("f-allin-threshold").value), add_allin_limit: Number($("f-allin-limit").value),
   };
   Object.assign(f, readSizes(sizesBody()));
+  f.cap_allin = $("f-cap-allin").checked;
   const extra = [...pioExtra];
   const merge = $("f-merge-similar").checked;
   const threshold = $("f-merge-threshold").value;
@@ -287,10 +289,11 @@ function applyForm(f) {
   }
   if (f) {
     const set = (id, v) => { if (v != null && Number.isFinite(v)) $(id).value = v; };
-    set("f-pot", f.pot); set("f-stack", f.stack);
+    set("f-pot", f.pot); set("f-stack", f.stack); set("f-bb", f.big_blind ?? 100);
     set("f-allin-threshold", f.allin_threshold); set("f-allin-limit", f.add_allin_limit);
   }
   renderSizes(sizesBody(), STREETS, f || {});
+  $("f-cap-allin").checked = f?.cap_allin !== false;
   let mergeFlag, threshold;
   pioExtra = [];
   const extra = Array.isArray(f?.pio_extra) ? f.pio_extra.map(String) : [];
@@ -322,6 +325,7 @@ function validateSizes() { return validateSizeTable(sizesBody()); }
 const NUMBER_FIELDS = {
   "f-pot": ["Pot (a whole number of chips, at least 1)", (v) => Number.isInteger(v) && v >= 1],
   "f-stack": ["Effective stack (a whole number of chips, at least 1)", (v) => Number.isInteger(v) && v >= 1],
+  "f-bb": ["Big blind (a whole number of chips, at least 1)", (v) => Number.isInteger(v) && v >= 1],
   "f-allin-threshold": ["All-in threshold (above 0)", (v) => v > 0],
   "f-allin-limit": ["Add all-in below (0 or more)", (v) => v >= 0],
   "f-merge-threshold": ["Merge threshold (0 or more)", (v) => v >= 0],
@@ -427,8 +431,10 @@ function applyPreflopSpot(o, set) {
   seatTitles(o.oop, o.ip);
   $("f-pot").value = o.pot;
   $("f-stack").value = o.stack;
+  $("f-bb").value = CHIPS;  // the preflop line's chips (preflop_spots.js)
   checkNumber("f-pot");
   checkNumber("f-stack");
+  checkNumber("f-bb");
   saveForm();
 }
 
@@ -522,7 +528,7 @@ function buildForm() { return { ...readForm(), smart_tree: smartTree() }; }
 async function build(willSolve = false) {
   if (!validateSizes()) { info("Fix the highlighted sizes: 33 (% pot), 2e (geometric), 3x (raises only), a (all-in).", true); return false; }
   if (board.length < 3) { info("Pick at least a flop (3 cards).", true); return false; }
-  const bad = badNumbers(["f-pot", "f-stack", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
+  const bad = badNumbers(["f-pot", "f-stack", "f-bb", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
   if (bad.length) { info(`Fix ${bad.join(", ")}.`, true); return false; }
   const f = buildForm();
   setBusy(true, "Generating the tree…");
@@ -662,10 +668,17 @@ export function updateProgress(st, series, rootPot, bb = 0) {
     drawChart($("chart"), series, pot, useTarget ? Number($("f-accuracy").value) : null);
   }
   const last = series && series.length ? series[series.length - 1] : null;
+  const stage = st?.stability_stage ?? 0;
+  const hasResult = st?.tree && st.iters > 0 && last;
+  const reachedAccuracy = hasResult && !st.partial && st.solver_status === "stopped (required accuracy reached)";
+  // the Browse button: there once a tree is built, the main button once its solve is done
+  const solved = !solving && !busy && !solveStarting && hasResult && (stage === 3 || reachedAccuracy);
+  const browse = $("btn-to-study");
+  browse.classList.toggle("hidden", !treeReady);
+  browse.classList.toggle("primary", !!solved);
+  browse.classList.toggle("ready", !!solved);
+  $("btn-solve").classList.toggle("primary", !solved);
   if (!busy && !solveStarting) {
-    const stage = st?.stability_stage ?? 0;
-    const hasResult = st?.tree && st.iters > 0 && last;
-    const reachedAccuracy = hasResult && !st.partial && st.solver_status === "stopped (required accuracy reached)";
     if (stage === 3 || reachedAccuracy) paintSolveBar("done", 3);
     else if (solving && !st.suspended) paintSolveBar("running", stage);
     else if (hasResult || st?.suspended) paintSolveBar("paused", stage);
@@ -755,7 +768,7 @@ export function treeLoadedElsewhere() { builtSig = null; markDirty(); }
 // The Build form as a tree config for the job queue (#196): everything but the board, which each job sets.
 export function currentTree(withBoard = false) {
   if (!validateSizes()) throw new Error("Fix the highlighted sizes on the Tree tab first.");
-  const bad = badNumbers(["f-pot", "f-stack", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
+  const bad = badNumbers(["f-pot", "f-stack", "f-bb", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
   if (bad.length) throw new Error(`Fix ${bad.join(", ")} on the Tree tab first.`);
   const f = readForm();
   if (!f.range_oop || !f.range_ip) throw new Error("Set both ranges on the Tree tab first.");

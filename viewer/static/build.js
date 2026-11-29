@@ -10,6 +10,7 @@ import { drawChart } from "./chart.js";
 import { openLibrary } from "./library.js";
 import { STREETS, renderSizes, readSizes, validateSizes as validateSizeTable } from "./sizes.js";
 import { chipsToBb100 } from "./preflop.js";
+import { CHIPS } from "./preflop_spots.js";
 import { mountSpotPicker, detachLine, attachLine } from "./spotpicker.js";
 
 const $ = (id) => document.getElementById(id);

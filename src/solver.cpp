@@ -1603,7 +1603,8 @@ void Solver::traverser_update(const GNode& n, uint32_t ni, int p, const float* r
   // t > avg_delay and S stays untouched (zero) until then. A 16-bit row is decoded only when this
   // iteration adds to it (sampled averaging skips most early iterations): otherwise S is scratch no
   // loop reads.
-  float* S = (accumulate_ || !g_.compressed) && !from_q
+  const bool accum = accumulates(n);
+  float* S = (accum || !g_.compressed) && !from_q
                   ? g_.strat_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * Hp) : nullptr)
                   : sc.a.alloc(static_cast<size_t>(A) * Hp);
   const int16_t* QR = from_q ? g_.regrets_q.data() + g_.qo(n) : nullptr;
@@ -1625,7 +1626,6 @@ void Solver::traverser_update(const GNode& n, uint32_t ni, int p, const float* r
   }
   uint32_t mr = 0, ms = 0;  // max |regret| and max strategy sum as float bits (abs_bits, game.hpp)
   const bool fast = !lockmask && !inc;
-  const bool accum = accumulate_;
   for (int a = 0; a < A; ++a) {
     float* r = R + static_cast<size_t>(a) * Hp;
     float* s = S + static_cast<size_t>(a) * Hp;
@@ -1754,7 +1754,7 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
     // way back up, after the whole subtree and its showdown batch, and by then they have arrived
     // instead of stalling the update (threebet_mono, M4: -6% at 1 and 10 threads; Zen 5: -9% at 1
     // and 8 threads, -7% at 32). The regrets need no hint: current_strategy has just read them.
-    if (accumulate_ && !forced_action(n)) {
+    if (accumulates(n) && !forced_action(n)) {
       if (g_.compressed) {
         const size_t len = g_.stored_size(n);
         const char* b = reinterpret_cast<const char*>(g_.strat_q.data() + g_.qo(n));
@@ -2396,7 +2396,8 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp) {
   // (one action, flagged or lazily loaded: nothing to update, and its shared rows, preds too, stay zero: #567)
   if (!(n.flags & GF_LOCKED) && !GameTree::shares_row(n)) {
     float* R = g_.regrets_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * Hp) : nullptr);
-    float* S = accumulate_ || !g_.compressed  // as in traverser_update: decoded only when added to
+    const bool accum = accumulates(n);
+    float* S = accum || !g_.compressed  // as in traverser_update: decoded only when added to
                    ? g_.strat_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * Hp) : nullptr)
                    : sc.a.alloc(static_cast<size_t>(A) * Hp);
     // An unreached node had zero counterfactual values this round, so its instantaneous
@@ -2408,7 +2409,6 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp) {
       if (it != g_.combo_lock.end()) lockmask = it->second.data();
     }
     const float pm = pos_mult_, nm = neg_mult_, sm = strat_mult_;
-    const bool accum = accumulate_;
     for (int a = 0; a < A; ++a) {
       float* r = R + static_cast<size_t>(a) * Hp;
       float* s = S + static_cast<size_t>(a) * Hp;

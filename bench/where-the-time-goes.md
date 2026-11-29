@@ -672,6 +672,11 @@ HUNL 3BP (684K nodes on Medium, 7.0 s, 0.84 points): Strong 427K, 4.0 s, 2.50 po
   rough iterations (30 were fine), prune a common line's turn (6.6 points). 0.5% keeps a margin of 2-4x.
 - **The rough solve** (15 CPU iterations of the Smart tree, inside build_tree) is ~7.5 s of SRP's 60.5;
   a tree under a million nodes skips it (3BP: 7.0 against 7.1 s with it). Running it on the GPU: #654.
+  It reads the average strategy at flop and turn decisions only, and strategy sums never feed the regrets,
+  so since #683 it leaves the river's sums alone (`Solver::sums_above_river`): every turn line's share is
+  the same to the last bit. M4 (10 threads), HUNL SRP Medium: 12.1 -> 10.4 s on Ks7d2c and AhKd3c (2.9M
+  nodes, 16-bit rows: the 16 GB float32 tree does not fit), 7.6 -> 6.3 s on JdTd5s, 6h6c2d and 8s7s6d
+  (1.8M nodes, float32). The viewer's default SRP build: 12.4 -> 10.6 s, of about 116 s with its solve.
 - Simplifying turns everywhere (Strong) costs most at the root's decisions on the common lines: it is
   3x faster at about twice Medium's error, a trade for a Strong setting, not for Medium.
 

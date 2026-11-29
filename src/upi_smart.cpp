@@ -121,7 +121,12 @@ Upi& Upi::river_view() {
 // chance is not part of it), averaged over the turn cards; the lines under `threshold`. A line common on
 // a few cards only averages above it (10% on 3 of 45 cards: 0.67%). The rivers are not walked.
 std::set<std::vector<int32_t>> Upi::rare_turn_lines(double threshold, int steps) {
+  // The walk below reads the average strategy at flop and turn decisions only, so the rough solve leaves the
+  // river's sums alone: the same shares, for less memory traffic (HUNL SRP Medium on an M4, 15 iterations:
+  // 12.1 -> 10.4 s on the 2.9M-node 16-bit trees, 7.6 -> 6.3 s on the 1.8M-node 32-bit ones).
+  solver_->sums_above_river = true;
   for (int t = 1; t <= steps; ++t) solver_->iterate(t);
+  solver_->sums_above_river = false;
   const GameTree& g = *tree_;
   auto total = [](const std::vector<float>& r) { double s = 0; for (float x : r) s += x; return s; };
   const double root = std::max(1e-30, total(g.init_reach[0]) * total(g.init_reach[1]));

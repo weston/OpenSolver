@@ -624,6 +624,56 @@ static bool showdown_kernels_match() {
   return bad == 0 && bad_compat == 0 && boards > 0;
 }
 
+// Solver::sums_above_river (the rough solve of prune_rare): the regrets everywhere and the strategy sums at the
+// flop and turn are the bytes a solve keeping every sum has; the river's sums are left alone. 32- and 16-bit rows.
+static bool sums_above_river() {
+  GameConfig cfg;
+  parse_cards("KhQs7d", cfg.board);
+  std::string err;
+  RangeWeights w;
+  if (!parse_range("AA,KK,QQ,JJ,TT,AK,AQ,KQ,QJs,JTs", w, err)) return false;
+  for (int i = 0; i < NUM_COMBOS; ++i) cfg.range[0][i] = cfg.range[1][i] = w[i];
+  cfg.pot[2] = 100;
+  cfg.eff_stack = 150;
+  cfg.lines.add = {{0, 50}, {50, 150}, {0, 0, 0, 40}, {0, 0, 0, 0, 30}, {0, 0, 0, 0, 0, 30}};
+  for (bool compressed : {false, true}) {
+    GameTree all, above;
+    if (!all.build(cfg, err) || !above.build(cfg, err)) return false;
+    if (compressed) {
+      all.compressed = above.compressed = true;
+      all.allocate_storage();
+      above.allocate_storage();
+    }
+    Solver s_all(all), s_above(above);
+    s_above.sums_above_river = true;
+    for (int t = 1; t <= 12; ++t) {
+      s_all.iterate(t);
+      s_above.iterate(t);
+    }
+    bool turn = false, river_summed = false;
+    for (uint32_t ni = 0; ni < all.nodes.size(); ++ni) {
+      const GNode& n = all.nodes[ni];
+      if (n.kind != ANodeKind::Decision || GameTree::shares_row(n)) continue;
+      const size_t size = all.node_size(n);
+      std::vector<float> a(size), b(size);
+      const float* ra = all.regrets_ro(n, a.data());
+      const float* rb = above.regrets_ro(above.nodes[ni], b.data());
+      if (std::memcmp(ra, rb, size * sizeof(float))) return false;
+      const float* sa = all.strat_ro(n, a.data());
+      const float* sb = above.strat_ro(above.nodes[ni], b.data());
+      turn |= n.board_len == 4;
+      if (n.board_len < 5) {
+        if (std::memcmp(sa, sb, size * sizeof(float))) return false;
+      } else {
+        if (std::any_of(sb, sb + size, [](float x) { return x != 0.f; })) return false;
+        river_summed |= std::any_of(sa, sa + size, [](float x) { return x != 0.f; });
+      }
+    }
+    if (!turn || !river_summed) return false;
+  }
+  return true;
+}
+
 // #182: decompressing a 16-bit tree mid-solve keeps every value (same decode as regrets_ro /
 // strat_ro), and the solve continues on float32 storage.
 static bool decompress_midsolve() {
@@ -1786,6 +1836,10 @@ int main(int argc, char** argv) {
   }
   fails += !sampled_averaging_election();
   fails += !late_pairs_end();
+  if (!sums_above_river()) {
+    std::puts("[sums above the river] FAILED");
+    ++fails;
+  }
   fails += !low_reach_average_strategy();
   fails += !parallel_equivalence();
   fails += !auto_report_schedule();

@@ -389,6 +389,10 @@ class Solver {
     return false;
 #endif
   }
+  // Strategy sums at flop and turn decisions only. For a solve whose average strategy is read only above
+  // the river (Upi::rare_turn_lines' rough solve): the sums never feed the regrets, so the regrets and the
+  // flop and turn sums are what they would be with every sum kept, for less memory traffic.
+  bool sums_above_river = false;
   bool pruning = true;  // on by default (#51): inactive before t > 2*prune_period, then never
                         // slower and up to ~8% faster on long solves (bench data in the comment)
   // 8, not 32. The period trades activation delay (pruning is inactive until t > 2*period)
@@ -502,6 +506,8 @@ class Solver {
   bool bfloat_regrets_ = false, fp16_sums_ = false;
   float pos_mult_ = 1, neg_mult_ = 1, strat_mult_ = 1;
   bool accumulate_ = true;  // t > avg_delay: whether this iteration feeds the strategy sum
+  // whether this iteration feeds n's strategy sum (accumulate_, and not a river row under sums_above_river)
+  bool accumulates(const GNode& n) const { return accumulate_ && !(sums_above_river && n.board_len == 5); }
   FlopOpening opening_ = FlopOpening::Ordinary;
   AverageSampling average_sampling_ = AverageSampling::Dense;
   bool equity_prior_pending_ = false;

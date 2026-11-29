@@ -3166,11 +3166,14 @@ def check_hybrid(exe):
     print("[hybrid]")
 
     def solve(gos, algorithm="v4_hybrid", share="0.5", storage="off", board="Ah3cQd",
-              lines=("0 30 90", "0 0 0 0 10", "0 0 0 0 30", "0 0 0 0 65")):
+              lines=("0 30 90", "0 0 0 0 10", "0 0 0 0 30", "0 0 0 0 65"), limit=None):
         env = dict(os.environ)
         env.pop("WSOLVER_HYBRID", None)
+        env.pop("WSOLVER_METAL_INDEX_LIMIT", None)
         if share:
             env["WSOLVER_HYBRID"] = share   # a fixed share: the same split in every solve
+        if limit:
+            env["WSOLVER_METAL_INDEX_LIMIT"] = limit  # Metal's 32-bit offsets, made small (#636)
         u = Upi(exe, env)
         try:
             def run(command):
@@ -3217,6 +3220,32 @@ def check_hybrid(exe):
         check(any(d.startswith("SOLVER: device hybrid") for d in sixteen["devices"]) and
               abs(sixteen["reports"][-1] - sixteen["measured"]) <= 1e-3 * max(1.0, sixteen["measured"]),
               f"on 16-bit rows too ({sixteen['reports'][-1]} vs {sixteen['measured']})")
+    if platform.system() == "Darwin" and platform.machine() == "arm64":
+        # Metal's 32-bit offsets (#636), put lower with WSOLVER_METAL_INDEX_LIMIT so that this tree meets them: 35,730
+        # nodes x a stride of 64 is 2,286,720, its rows 875,423 floats; the hybrid's values and reaches at 50% are under
+        # 400,000, the whole tree's under 800,000. The limit is on what the device indexes, not on nodes x stride.
+        wide = solve(["go 20 steps"], limit="2000000")
+        whole_wide = solve(["go 2 steps"], algorithm="v4_metal", share=None, limit="2000000")
+        check(wide["devices"] == ["SOLVER: device hybrid (GPU 50%)"] and wide["strategy"] == one["strategy"] and
+              whole_wide["devices"] == ["SOLVER: device gpu"],
+              f"nodes x stride past the index limit, the rows, values and reaches within it: both solve on the GPU, the "
+              f"hybrid as without the limit ({wide['devices']}, {whole_wide['devices']})")
+        # Under 600,000 floats: rows past it are the CPU's, and the GPU takes more of the subtrees before it.
+        low = solve(["go 20 steps"], limit="600000")
+        low_two = solve(["go 10 steps", "go 10 steps"], limit="600000")
+        whole_low = solve(["go 2 steps"], algorithm="v4_metal", share=None, limit="600000")
+        low_share = [float(d.split("GPU ")[1].split("%")[0]) for d in low["devices"] if d.startswith("SOLVER: device hybrid")]
+        check(len(low_share) == 1 and 45 <= low_share[0] < 50 and low["strategy"] != one["strategy"] and
+              low_two["strategy"] == low["strategy"] and
+              abs(low["reports"][-1] - low["measured"]) <= 1e-4 * max(1.0, low["measured"]) and
+              abs(low["measured"] - cpu["measured"]) <= 0.1 * cpu["measured"] and
+              whole_low["devices"] == ["SOLVER: device cpu (tree exceeds Metal index limits)"],
+              f"rows past the index limit: the subtrees before it on the GPU, about the share asked for of the rows "
+              f"({low['devices']}); 10 + 10 steps are 20, the report is the tree's, it converges like the CPU "
+              f"({low['measured']:.4f} vs {cpu['measured']:.4f}); the whole tree on the CPU ({whole_low['devices']})")
+        none_fit = solve(["go 2 steps"], limit="1000")
+        check(none_fit["devices"] == ["SOLVER: device cpu (tree exceeds Metal index limits)"],
+              f"no rows within the index limit: the CPU alone, and it says why ({none_fit['devices']})")
     # A flop-only tree has too few rows for page-aligned arrays: Metal can't bind them in place and copies them
     # (#589), so this is its copy's way to the tree and back.
     flop_only = ("300 300", "0 300 300", "0 0 0 0 0 0")

@@ -29,7 +29,10 @@ documentation; contains no PioSOLVER code.
   M1 Ultra, against the GPU alone, HUNL 3BP 4.4 -> 3.4 s and 5.8 -> 2.2 GB, HUNL SRP 51 -> 37 s and 42 -> 15 GB.
   It is the default there for flop trees: a solver given no `set_algorithm` solves a flop tree on both and
   any other tree on the GPU; `set_algorithm v4_metal` keeps every tree on the GPU. The default's share is
-  fixed, so a solve is reproducible (#631).
+  fixed, so a solve is reproducible (#631). Metal's 32-bit index checks are on what the GPU holds, not on the
+  tree's nodes x hands (#636), so `bench/run.py`'s plain-`build_tree` HUNL SRP (5.3M nodes), which went
+  to the CPU alone, solves on both: 359 -> 120 s to 0.3% of pot and 32 -> 22 GB (M1 Ultra, shared with
+  another solve). In a tree past 2^32 floats a row array, the turn subtrees past it stay on the CPU.
 - Vector-form **Discounted CFR** with exact card removal and no abstraction. Defaults α=1.3, γ=4,
   β=0 then 0.5 after iteration 50; `set_dcfr` overrides the exponents.
 - **Regret-based pruning** on by default (`set_pruning`). Skips traverser actions whose current

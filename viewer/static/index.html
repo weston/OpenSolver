@@ -300,14 +300,13 @@
           <div class="tree-basics">
             <section class="tree-board">
               <h2>Board</h2>
-              <div id="board-slots" class="board-slots"></div>
-              <div class="card-tools">
-                <button class="btn small" id="board-select" aria-haspopup="dialog" aria-expanded="false" aria-controls="tree-board-picker">Select board</button>
-                <button class="btn small" id="board-random">Random flop</button>
-                <button class="btn small ghost" id="board-clear">Clear</button>
-              </div>
+              <button type="button" class="btn small ghost" id="board-clear">Clear</button>
+              <button type="button" id="board-slots" class="board-slots" aria-label="Select board" aria-haspopup="dialog" aria-expanded="false" aria-controls="tree-board-picker"></button>
               <div id="tree-board-picker" popover="auto" role="dialog" aria-label="Select board">
                 <div id="deck" class="deck"></div>
+                <div class="card-tools">
+                  <button class="btn small ghost" id="board-picker-clear">Clear</button>
+                </div>
               </div>
             </section>
             <div class="money">
@@ -354,7 +353,7 @@
             <button id="btn-solve" class="btn primary" title="Rebuild the tree from the form, then solve it">Build &amp; solve</button>
             <button id="btn-stop" class="btn danger hidden">Stop</button>
           </div>
-          <button class="btn wide hidden" data-goto="study" id="btn-to-study">Browse this tree →</button>
+          <button class="btn ghost wide hidden" data-goto="study" id="btn-to-study">Browse this tree →</button>
           <div id="preview-info" class="build-info muted"></div>
           <div id="build-info" class="build-info"></div>
         </div>

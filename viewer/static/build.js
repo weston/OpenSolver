@@ -154,20 +154,17 @@ class RangeEditor {
 
 /* ------------------------------------------------------------------ board picker */
 
-/** The flop's three slots. A spot saved with a turn or river shows those cards too, to remove; the picker
- *  only ever adds flop cards. */
+/** The flop's three slots. Saved turn and river cards can be removed in the picker. */
 function drawBoard() {
   const slots = $("board-slots");
   slots.textContent = "";
+  slots.setAttribute("aria-label", board.length ? `Select board, current cards: ${board.join(" ")}` : "Select board");
   for (let i = 0; i < Math.max(3, board.length); i++) {
     if (i >= 3) slots.appendChild(el("span", "sep"));
     if (board[i]) {
-      const c = cardEl(board[i], "lg");
-      c.title = "Remove " + board[i];
-      c.onclick = () => { board.splice(i, 1); boardChanged(); };
-      slots.appendChild(c);
+      slots.appendChild(cardEl(board[i]));
     } else {
-      const ph = el("span", "pc lg placeholder");
+      const ph = el("span", "pc placeholder");
       ph.appendChild(el("span", "r", "F"));
       ph.title = "flop";
       slots.appendChild(ph);
@@ -212,7 +209,6 @@ let boardDue = false, solvedNow = false;
 function syncNext() {
   const due = boardDue || board.length < 3;
   document.querySelector(".tree-board").classList.toggle("due", due);
-  $("board-select").classList.toggle("primary", due);
   $("btn-solve").classList.toggle("primary", !due && !solvedNow);
 }
 
@@ -696,6 +692,7 @@ export function updateProgress(st, series, rootPot, bb = 0) {
   const solved = !solving && !busy && !solveStarting && hasResult && (stage === 3 || reachedAccuracy);
   const browse = $("btn-to-study");
   browse.classList.toggle("hidden", !treeReady);
+  browse.classList.toggle("ghost", !solved);
   browse.classList.toggle("primary", !!solved);
   browse.classList.toggle("ready", !!solved);
   solvedNow = !!solved;
@@ -726,7 +723,7 @@ export function initBuild({ built }) {
   editors.OOP = new RangeEditor(document.querySelector('.editor[data-player="OOP"]'), "OOP", rangeEdited);
   editors.IP = new RangeEditor(document.querySelector('.editor[data-player="IP"]'), "IP", rangeEdited);
   buildDeck();
-  const picker = $("tree-board-picker"), selectBoard = $("board-select");
+  const picker = $("tree-board-picker"), selectBoard = $("board-slots");
   selectBoard.onclick = () => {
     if (picker.matches(":popover-open")) { picker.hidePopover(); return; }
     picker.showPopover();
@@ -748,15 +745,9 @@ export function initBuild({ built }) {
   document.querySelectorAll(".presets button").forEach((b) => (b.onclick = () => setW(Number(b.dataset.w))));
   setW(100);
 
-  $("board-clear").onclick = () => { board = []; boardChanged(); };
-  $("board-random").onclick = () => {
-    const deck = [];
-    for (const r of RANKS) for (const s of SUITS) deck.push(r + s);
-    board = [];
-    while (board.length < 3) { const c = deck[Math.floor(Math.random() * deck.length)]; if (!board.includes(c)) board.push(c); }
-    boardDue = false;
-    boardChanged();
-  };
+  const clearBoard = () => { board = []; boardChanged(); };
+  $("board-clear").onclick = clearBoard;
+  $("board-picker-clear").onclick = clearBoard;
   $("f-merge-similar").oninput = () => {
     $("f-merge-threshold").disabled = !$("f-merge-similar").checked;
     checkNumber("f-merge-threshold");

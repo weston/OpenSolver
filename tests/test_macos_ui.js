@@ -14,6 +14,26 @@ await wait(() => $('spot-name').textContent === 'HUNL 3BP');
 check($('f-pot').value === '2000' && $('f-stack').value === '9000', 'the Tree tab should open on the HUNL 3BP spot');
 check([...document.querySelectorAll('.view-tab')].map(b => b.textContent).join(',') === 'Tree,Browse,Drill,Jobs,Settings', 'missing app tabs');
 
+const preset = '6-max/100bb/5% rake, 2.5bb cap';
+await wait(() => [...$('pf-set').options].some(option => option.value === preset));
+$('pf-set').value = preset;
+$('pf-set').dispatchEvent(new Event('change'));
+const preflopCard = (kind, seat) => [...$('pf-cards').querySelectorAll('.pf-card.' + kind)]
+  .find(card => card.querySelector('b').textContent === seat);
+const preflopAction = (card, label) => [...card.querySelectorAll('.pf-act')].find(b => b.firstChild.textContent === label);
+await wait(() => preflopCard('active', 'UTG') && preflopAction(preflopCard('active', 'UTG'), 'Open 2.25'));
+preflopAction(preflopCard('active', 'UTG'), 'Open 2.25').click();
+preflopCard('upcoming', 'BB').click();
+check(preflopCard('active', 'BB'), 'the big blind should act after folding to it');
+preflopCard('folded', 'BTN').querySelector('b').click();
+check(preflopCard('active', 'BTN') && $('pf-side').textContent.startsWith('BTN'), 'clicking a folded seat should reopen its decision and strategy');
+preflopAction(preflopCard('active', 'BTN'), 'Raise 6.75').click();
+check(preflopCard('past', 'BTN').querySelector('.taken').firstChild.textContent === 'Raise 6.75', 'the new raise should replace the fold');
+$('pf-back').click();
+check(preflopCard('active', 'BTN') && preflopCard('past', 'UTG'), 'Back should reopen the last decision and keep the open');
+preflopCard('past', 'UTG').querySelector('.taken').click();
+check(preflopCard('active', 'UTG') && $('pf-back').disabled, 'clicking the first action should return to the root');
+
 tab('settings');
 const { smartTree } = await import('/settings.js');
 const smart = $('smart-tree');

@@ -1478,10 +1478,14 @@ button.rl-card.end { cursor: default; }
 .pf-panel.detached .pf-cards:hover, .pf-panel.detached .pf-cards:focus-within { opacity: .8; }
 .pf-head select { min-width: 0; max-width: 360px; }
 .pf-set-name { font-size: 13px; }
-.pf-cards { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; align-items: stretch; scroll-behavior: smooth; }
+.pf-history { display: flex; align-items: center; gap: 4px; }
+.pf-cards { position: relative; flex: 1; min-width: 0; display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; align-items: stretch; scroll-behavior: smooth; }
 .pf-card { flex: none; width: 132px; display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border);
   border-radius: 10px; background: var(--surface-2); }
 .pf-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 13px; }
+button.pf-card-head { padding: 0; border: 0; background: transparent; }
+.pf-card.past:not(.auto) { cursor: pointer; }
+.pf-card.past:not(.auto):hover, .pf-card.past:focus-within { border-color: var(--accent); }
 .pf-card.active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .pf-card.upcoming { width: 100px; opacity: .55; cursor: pointer; justify-content: center; }
 .pf-card.upcoming:hover, .pf-card.upcoming:focus-visible { opacity: 1; border-color: var(--accent); outline: none; }

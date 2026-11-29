@@ -1,6 +1,6 @@
 // Unit test for walking a preflop range set to a postflop spot (viewer/static/preflop_spots.js, #643).
 // usage: node viewer/test_preflop_spots_js.mjs
-import { startHand, act, foldTo, autoFold, choices, decision, outcome, rangeOf, actionLabel } from "./static/preflop_spots.js";
+import { startHand, act, foldTo, autoFold, choices, decision, outcome, rangeOf, actionLabel, replay } from "./static/preflop_spots.js";
 import { parseRange } from "./static/ranges.js";
 import { initHands } from "./static/cards.js";
 
@@ -68,6 +68,12 @@ h = autoFold(act(act(startHand(set2), "R2"), "R9"));
 check(h.toAct === "BTN" && h.folded.has("BB"), "BB, with no decision in the set, folds by itself");
 const back = act(h, "F");
 check(back.line.join() === "BTN R2,SB R9,BTN F", "a fold after the open is in the line");
+for (const line of [["BTN R2", "SB R9", "BB F", "BTN C"], ["BTN R2", "SB R9", "BTN C"]]) {
+  const flop = replay(set2, line);
+  const beforeCall = flop.steps.at(-1).before;
+  check(outcome(flop).kind === "flop" && beforeCall.toAct === "BTN" && beforeCall.folded.has("BB")
+    && outcome(act(beforeCall, "F")).winner === "SB", "restoring " + line.join(", ") + " keeps BTN's exact decision against the 3-bet");
+}
 
 // strategy weights: a range is the product of the player's frequencies
 const strat = {

@@ -92,7 +92,7 @@ export function act(h, action) {
     acted: new Set(h.acted), line: [...h.line], steps: [...h.steps],
   };
   const node = decision(h);
-  n.steps.push({ seat: s, action, line: h.line, node, bet: h.bet });
+  n.steps.push({ seat: s, action, before: h, node, bet: h.bet });
   if (action === "F") {
     n.folded.add(s);
     if (h.entered.has(s)) n.line.push(`${s} F`);  // a first-action fold stays out of the line
@@ -132,15 +132,16 @@ export function foldTo(h, seat) {
 /** The hand after `steps` ([{seat, action}] or "SEAT ACTION" strings) from the start, each seat with no
  *  decision folding by itself; it stops where a step no longer fits (a changed set). */
 export function replay(set, steps) {
-  let h = autoFold(startHand(set));
+  let h = startHand(set);
   for (const st of steps) {
     const [seat, action] = typeof st === "string" ? st.split(" ") : [st.seat, st.action];
+    if (h.toAct !== seat) h = autoFold(h);
     if (h.toAct !== seat) break;
     const node = decision(h);
     if (node ? !(action in node.actions) : action !== "F") break;
-    h = autoFold(act(h, action));
+    h = act(h, action);
   }
-  return h;
+  return autoFold(h);
 }
 
 /** Seats with no decision in the set fold by themselves (PioSOLVER folders leave such folds out). */

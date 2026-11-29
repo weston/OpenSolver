@@ -7,7 +7,7 @@
 import { el, H } from "./cards.js";
 import { get, prefs, fail } from "./api.js";
 import { actionColor } from "./drill_controls.js";
-import { act, foldTo, choices, outcome, actionLabel, replay, mix, sizeOf } from "./preflop_spots.js";
+import { act, autoFold, decision, foldTo, choices, outcome, actionLabel, replay, mix, sizeOf } from "./preflop_spots.js";
 
 const $ = (id) => document.getElementById(id);
 const bb = (x) => `${Math.round(x * 100) / 100}`;
@@ -97,7 +97,14 @@ function build(panel, body) {
   head.append(game, depth, pick, name, ante, status);
   const cards = el("div", "pf-cards");
   cards.id = "pf-cards";
-  panel.append(head, cards);
+  const back = el("button", "path-back", "‹");
+  back.type = "button";
+  back.id = "pf-back";
+  back.disabled = true;
+  back.setAttribute("aria-label", "Back");
+  const history = el("div", "pf-history");
+  history.append(back, cards);
+  panel.append(head, history);
   const grid = el("div", "pf-grid");
   grid.id = "pf-grid";
   const side = el("div", "pf-side");
@@ -120,9 +127,13 @@ function show(next, pick = true) {
 
 /* ------------------------------------------------------------------ decision cards */
 
-function card(seat, behind, cls) {
+function card(seat, behind, cls, reopen) {
   const c = el("div", `pf-card ${cls}`);
-  const head = el("div", "pf-card-head");
+  const head = el(reopen ? "button" : "div", "pf-card-head");
+  if (reopen) {
+    head.type = "button";
+    c.onclick = (e) => { if (!e.target.closest(".pf-act")) reopen(); };
+  }
   head.append(el("b", null, seat), el("span", "muted", `${bb(behind)} bb`));
   c.appendChild(head);
   return c;
@@ -145,21 +156,29 @@ function actionRows(before, list, taken, pick) {
 function renderCards() {
   const cards = $("pf-cards");
   cards.textContent = "";
-  h.steps.forEach((st, i) => {
+  h.steps.forEach((st) => {
+    const before = st.before;
+    const behind = h.set.stack - before.contrib[st.seat];
     if (!st.node) {  // a seat with no decision in the set: folds by itself
-      const c = card(st.seat, h.set.stack - (h.set.blinds[st.seat] || 0), "past auto");
+      const c = card(st.seat, behind, "past auto");
       c.appendChild(el("div", "pf-card-note muted", "Folds"));
       cards.appendChild(c);
       return;
     }
-    const before = replay(set, h.steps.slice(0, i));
-    const c = card(st.seat, h.set.stack - before.contrib[st.seat], `past${st.action === "F" ? " folded" : ""}`);
-    c.appendChild(actionRows(before, choices(before), st.action, (a) => show(replay(set, [...h.steps.slice(0, i), { seat: st.seat, action: a }]))));
+    const reopen = () => {
+      show(before);
+      cards.querySelector(".active .pf-act").focus({ preventScroll: true });
+    };
+    const c = card(st.seat, behind, `past${st.action === "F" ? " folded" : ""}`, reopen);
+    c.appendChild(actionRows(before, choices(before), st.action, (a) => {
+      if (a === st.action) reopen();
+      else show(autoFold(act(before, a)));
+    }));
     cards.appendChild(c);
   });
   if (h.toAct) {
     const c = card(h.toAct, h.set.stack - h.contrib[h.toAct], "active");
-    c.appendChild(actionRows(h, choices(h), null, (a) => show(act(h, a))));
+    c.appendChild(actionRows(h, choices(h), null, (a) => show(autoFold(act(h, a)))));
     cards.appendChild(c);
     // the seats still to act this round, in order: a click folds everyone before it
     const seats = h.set.seats, n = seats.length, from = seats.indexOf(h.toAct);
@@ -168,6 +187,7 @@ function renderCards() {
       if (h.folded.has(s) || h.contrib[s] >= h.set.stack) continue;
       const ahead = foldTo(h, s);
       if (!ahead) break;
+      if (!decision(ahead)) continue;
       const u = card(s, h.set.stack - h.contrib[s], "upcoming");
       u.title = `Fold to ${s}`;
       u.tabIndex = 0;
@@ -184,10 +204,19 @@ function renderCards() {
     cards.appendChild(c);
   }
   const start = el("button", "btn ghost small pf-reset", "Start over");
-  start.disabled = !h.steps.some((st) => st.node);
+  const last = h.steps.findLast((st) => st.node);
+  const back = $("pf-back");
+  back.disabled = start.disabled = !last;
+  back.onclick = () => show(last.before);
   start.onclick = () => show(replay(set, []));
   cards.appendChild(start);
-  requestAnimationFrame(() => { cards.scrollLeft = cards.scrollWidth; });
+  requestAnimationFrame(() => {
+    const current = cards.querySelector(".active, .end");
+    if (!current) return;
+    const left = current.offsetLeft - 2, right = current.offsetLeft + current.offsetWidth + 2;
+    if (left < cards.scrollLeft) cards.scrollLeft = left;
+    else if (right > cards.scrollLeft + cards.clientWidth) cards.scrollLeft = right - cards.clientWidth;
+  });
 }
 
 /* ------------------------------------------------------------------ the strategy grid */
@@ -278,6 +307,7 @@ function renderStatus() {
 
 function render() {
   if (!h) {
+    $("pf-back").disabled = true;
     $("pf-cards").textContent = $("pf-grid").textContent = $("pf-side").textContent = $("pf-result").textContent = "";
     return;
   }

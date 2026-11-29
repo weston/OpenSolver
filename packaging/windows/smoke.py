@@ -8,8 +8,9 @@ Run with the app's own Python, so that what it proves is what a PC with nothing 
 the trimmed Python still holds every module the viewer imports, the viewer finds its page and its
 tools in the app folder, and the solver there starts, says the version the installer is named
 after, and solves a small tree (and, on a PC with a GPU driver, a turn tree on the GPU). The viewer is started by the app's own launcher, OpenSolver.exe, with
-a port of its own and a library, a job queue and a log in a temporary folder, so nothing of the
-user's is touched. Closing its window while a solve runs must ask first (and Cancel keep it all
+a port of its own and a library, a job queue, a log and a WebView2 profile in a temporary folder.
+The viewer must load in the desktop window with the packaged version in the title.
+Closing its window while a solve runs must ask first (and Cancel keep it all
 running); closing it when nothing runs must quit and leave nothing running; and a launcher killed
 outright, as a crash would end it, must still leave nothing.
 """
@@ -40,6 +41,8 @@ fails = 0
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 u32 = ctypes.WinDLL("user32", use_last_error=True)
+u32.GetPropW.argtypes = (wt.HWND, wt.LPCWSTR)
+u32.GetPropW.restype = wt.HANDLE
 k32.OpenProcess.restype = wt.HANDLE
 k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
 SYNCHRONIZE, QUERY = 0x00100000, 0x1000
@@ -125,7 +128,7 @@ def start(app, tmp, run):
     """The launcher, as the Start menu starts it but for the options that keep it to `tmp`; and
     the address its viewer is on, read from its log (one of its own: not the last run's)."""
     logs = os.path.join(tmp, f"logs{run}")
-    launcher = subprocess.Popen([os.path.join(app, "OpenSolver.exe"), "--no-browser", "--new-instance",
+    launcher = subprocess.Popen([os.path.join(app, "OpenSolver.exe"), "--new-instance",
                                  "--log-dir", logs, "--port", "0",
                                  "--library", os.path.join(tmp, "library"), "--jobs", os.path.join(tmp, "jobs")],
                                 env=dict(os.environ, OPENSOLVER_NO_UPDATE_CHECK="1"))   # no update question to answer
@@ -173,6 +176,18 @@ def main():
         check(base is not None, f"the launcher starts the viewer ({(line or '').strip()[:120]})")
         if base is None:
             return
+
+        def desktop_ready():
+            windows = windows_of(launcher.pid)
+            return len(windows) == 1 and u32.GetPropW(windows[0], "OpenSolverViewerReady")
+
+        ready = until(desktop_ready, 30)
+        check(ready, "WebView2 loads the viewer in the OpenSolver desktop window")
+        if not ready:
+            return
+        title = ctypes.create_unicode_buffer(256)
+        u32.GetWindowTextW(windows_of(launcher.pid)[0], title, len(title))
+        check(title.value == f"OpenSolver {version}", f"the title bar shows OpenSolver {version} ({title.value})")
 
         def req(path, body=None):
             data = json.dumps(body).encode() if body is not None else None

@@ -1,6 +1,6 @@
 ; OpenSolver's Windows installer (#565). packaging/windows/build.sh compiles it with makensis:
 ;
-;   makensis -DVERSION=0.1.0 -DVERSION4=0.1.0.0 -DSTAGE=<staged app> -DOUTFILE=<setup.exe> -DICON=<icon.ico> installer.nsi
+;   makensis -DVERSION=0.1.0 -DVERSION4=0.1.0.0 -DSTAGE=<staged app> -DOUTFILE=<setup.exe> -DICON=<icon.ico> -DWEBVIEW_BOOTSTRAP=<bootstrapper> installer.nsi
 ;
 ; A per-user install, so no administrator rights: the app goes in %LOCALAPPDATA%\Programs\OpenSolver
 ; (as other per-user apps' do), with a Start menu shortcut, an optional desktop shortcut and an
@@ -29,6 +29,8 @@ RequestExecutionLevel user
 !define UNINSTALLER "Uninstall OpenSolver.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenSolver"
 !define APP_KEY "Software\OpenSolver"
+; WebView2 Evergreen registration in the 32-bit registry view, per Microsoft.
+!define WEBVIEW_KEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 Name "${APP}"
 OutFile "${OUTFILE}"
@@ -47,7 +49,7 @@ VIAddVersionKey "LegalCopyright" "${APP}"
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TEXT "This installs ${APP} ${VERSION}: the solver and its viewer, which runs in your browser, with everything they need.$\r$\n$\r$\nIt installs for you only, so it needs no administrator rights.$\r$\n$\r$\nClick Next to continue."
+!define MUI_WELCOMEPAGE_TEXT "This installs the ${APP} ${VERSION} desktop app.$\r$\n$\r$\nIt installs for you only, so it needs no administrator rights. An internet connection is required if setup needs to download the Microsoft Edge WebView2 Runtime.$\r$\n$\r$\nClick Next to continue."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\OpenSolver.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APP}"
 
@@ -122,6 +124,37 @@ Function un.onInit
   Call un.CheckNotRunning
 FunctionEnd
 
+Function FindWebView
+  ReadRegStr $0 HKLM "${WEBVIEW_KEY}" "pv"
+  ${If} $0 == ""
+  ${OrIf} $0 == "0.0.0.0"
+    ReadRegStr $0 HKCU "${WEBVIEW_KEY}" "pv"
+  ${EndIf}
+FunctionEnd
+
+Function EnsureWebView
+  Call FindWebView
+  ${If} $0 == ""
+  ${OrIf} $0 == "0.0.0.0"
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR"
+    File /oname=MicrosoftEdgeWebview2Setup.exe "${WEBVIEW_BOOTSTRAP}"
+    DetailPrint "Installing Microsoft Edge WebView2 Runtime..."
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install' $1
+    ${If} ${Errors}
+      StrCpy $1 "bootstrapper could not start"
+    ${EndIf}
+    Call FindWebView
+    ${If} $0 == ""
+    ${OrIf} $0 == "0.0.0.0"
+      SetErrorLevel 3
+      MessageBox MB_OK|MB_ICONSTOP "Setup could not install the Microsoft Edge WebView2 Runtime ($1). Check your internet connection and run setup again." /SD IDOK
+      Quit
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 ; ----- install -----------------------------------------------------------------------------------
 
 Section "${APP}" SecApp
@@ -132,6 +165,8 @@ Section "${APP}" SecApp
     MessageBox MB_OK|MB_ICONSTOP "$INSTDIR is not empty: choose an empty folder, a new one, or the one OpenSolver is installed in." /SD IDOK
     Quit
   ${EndIf}
+
+  Call EnsureWebView
 
   ; An upgrade: what the old version had and this one does not must not stay behind.
   RMDir /r "$INSTDIR\python"
@@ -186,6 +221,8 @@ Section "Uninstall"
 
   Delete "$INSTDIR\OpenSolver.exe"
   Delete "$INSTDIR\solver.exe"
+  Delete "$INSTDIR\WebView2Loader.dll"
+  Delete "$INSTDIR\WebView2-LICENSE.txt"
   RMDir /r "$INSTDIR\python"
   RMDir /r "$INSTDIR\viewer"
   RMDir /r "$INSTDIR\tools"

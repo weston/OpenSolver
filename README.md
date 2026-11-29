@@ -25,7 +25,8 @@ Install and run OpenSolver on **64-bit Windows 10 or 11** with a processor from 
 
 1. [Download the OpenSolver installer](https://github.com/weston/OpenSolver/releases/download/windows-latest/OpenSolver-0.1.0-windows-x64-setup.exe).
 2. Open **Downloads** in File Explorer, double-click the installer, and follow the onscreen steps.
-3. Open **Start**, type **OpenSolver**, and press Enter. It opens in your web browser.
+3. Open **Start**, type **OpenSolver**, and press Enter. The app opens in its own window with the
+   version in the title bar.
 
 If Windows says **Windows protected your PC**, and you trust where the installer came from, click
 **More info**, then **Run anyway**. If your browser calls the download uncommon, choose to keep it
@@ -179,13 +180,14 @@ cd dist && sha256sum -c OpenSolver-0.1.0-windows-x64-setup.exe.sha256
 (In PowerShell, `(Get-FileHash .\OpenSolver-0.1.0-windows-x64-setup.exe).Hash` must match the hex
 string in the `.sha256`, case aside.)
 
-OpenSolver starts the viewer and opens it in the default browser. A small window shows the
-address, with **Open in Browser**, **Show Log** and **Quit**. Closing that window quits OpenSolver,
-which stops the viewer and its solvers, with a confirmation if a solve or the job queue is running.
-Opening OpenSolver again while it runs brings the page back. The viewer takes port 8765 when that
+OpenSolver hosts the viewer in a resizable desktop window using the Microsoft Edge WebView2 Runtime.
+Setup downloads the runtime if it is missing. The app version appears in the title bar. Closing the
+window stops the viewer and its solvers, with a confirmation if a solve or the job queue is running.
+Opening OpenSolver again while it runs brings the window forward. The viewer takes port 8765 when that
 is free and any free port otherwise (when a viewer from a checkout is already running, say), and
 remembers the port it got; it listens on 127.0.0.1 only, so Windows Firewall does not ask. What the
-viewer prints goes to `%LOCALAPPDATA%\OpenSolver\Logs\viewer.log` (**Show Log**).
+viewer prints goes to `%LOCALAPPDATA%\OpenSolver\Logs\viewer.log`. Use **Show Log** in the
+window's system menu to open it.
 
 - **What is in the app.** A launcher (`packaging/windows/launcher.cpp`, a small Win32 program,
   `OpenSolver.exe`), the static `build/win/solver.exe` of `make windows` (`-march=x86-64-v3`, no
@@ -194,8 +196,8 @@ viewer prints goes to `%LOCALAPPDATA%\OpenSolver\Logs\viewer.log` (**Show Log**)
   [python-build-standalone](https://github.com/astral-sh/python-build-standalone) build of CPython
   3.13, pinned by checksum in `packaging/windows/build.sh`, downloaded on the first build into
   `build/windows/cache/` and trimmed like the macOS one. To build offline, set `PYTHON_TARBALL` to
-  a copy of that file. The installer is `packaging/windows/installer.nsi`. About 9 MB to download,
-  37 MB installed.
+  a copy of that file and reuse the cached WebView2 SDK and setup bootstrapper in
+  `build/windows/cache/`. The installer is `packaging/windows/installer.nsi`.
 - **Where it goes.** For the user only, with no administrator rights: `%LOCALAPPDATA%\Programs\OpenSolver`
   (the setup lets you choose another folder, which must be empty or an OpenSolver install), with
   **OpenSolver** in the Start menu, on the desktop if you tick it, and in Settings > Apps.
@@ -212,10 +214,11 @@ viewer prints goes to `%LOCALAPPDATA%\OpenSolver\Logs\viewer.log` (**Show Log**)
   NVIDIA driver's own OpenCL otherwise. Keep the graphics driver up to date. Without a GPU driver,
   OpenSolver solves on the CPU.
 - **Before it is packed, the app is run.** `build.sh` starts the staged app's own launcher, which
-  starts the viewer with the app's Python, and builds and solves a small tree through it. It checks
-  that closing the launcher's window while a solve runs asks first, that quitting leaves no viewer
-  or solver running, and that a launcher killed outright leaves none either: everything it starts
-  is in a Windows job object that ends with it (`packaging/windows/smoke.py`). An installer is
+  starts the viewer with the app's Python, loads it in the versioned desktop window, and builds
+  and solves a small tree through it. It checks that closing the window while a solve runs asks
+  first, that quitting leaves no viewer or solver running, and that a launcher killed outright
+  leaves none either. A Windows job object ties the viewer and its solvers to the launcher
+  (`packaging/windows/smoke.py`). An installer is
   written only when that passes. `make test` checks, without building anything, that the app gets
   the same files as the macOS one and that the uninstaller removes each of its folders.
   `make windows-app` stages and runs the app without writing the installer.

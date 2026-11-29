@@ -29,6 +29,8 @@ PY_RELEASE=20261110
 PY_SHA256=2e0fed09d48989f64c9305da9ff2d37a41c0d13ab2aa6283405b2b620dfbf805
 PY_NAME="cpython-$PY_VERSION+$PY_RELEASE-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
 PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$PY_RELEASE/cpython-$PY_VERSION%2B$PY_RELEASE-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+WEBVIEW_VERSION=1.0.2903.40
+WEBVIEW_SHA256=ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74
 
 # What the viewer needs at run time: the same files as the macOS app's (packaging/macos/build.sh),
 # from git where there is one, so that a stray local file never ships.
@@ -88,6 +90,19 @@ fi
 got=$(sha256sum "$TARBALL" | cut -d' ' -f1)
 [ "$got" = "$PY_SHA256" ] || { echo "$TARBALL: sha256 is $got, expected $PY_SHA256"; exit 1; }
 
+sdk="$OUT/cache/webview2.$WEBVIEW_VERSION.nupkg"
+if [ ! -f "$sdk" ]; then
+  mkdir -p "$OUT/cache"
+  curl -fL --retry 3 -o "$sdk.part" \
+    "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW_VERSION/microsoft.web.webview2.$WEBVIEW_VERSION.nupkg"
+  mv "$sdk.part" "$sdk"
+fi
+printf '%s  %s\n' "$WEBVIEW_SHA256" "$sdk" | sha256sum -c -
+sdk_dir="$OUT/webview2-sdk"
+mkdir -p "$sdk_dir"
+# Windows' system tar can extract the NuGet ZIP directly.
+"$(cygpath -u "$WINDIR")/System32/tar.exe" -xf "$sdk" -C "$sdk_dir" build/native/include/WebView2.h build/native/x64/WebView2Loader.dll LICENSE.txt
+
 # ----- the app -----------------------------------------------------------------------------------
 rm -rf "$OUT/stage"
 mkdir -p "$APP" "$OUT/res"
@@ -108,10 +123,14 @@ REVISION=$(git rev-parse HEAD 2>/dev/null || true)
 BUILT=$(git log -1 --format=%ct HEAD 2>/dev/null || echo 0)
 [ "$BUILT" != 0 ] || echo "WARNING: no git here, so this build has no build time: it will never offer an update, nor be offered as one"
 # shellcheck disable=SC2086
-"$CXX" -std=c++20 -O2 -Wall -Wextra -municode -mwindows -static -D_WIN32_WINNT=0x0A00 $ISA -DOPENSOLVER_BUILT="$BUILT" \
+"$CXX" -std=c++20 -O2 -Wall -Wextra -Werror -municode -mwindows -static -D_WIN32_WINNT=0x0A00 $ISA -DOPENSOLVER_BUILT="$BUILT" \
+  "-DOPENSOLVER_VERSION=L\"$VERSION\"" \
+  -isystem "$sdk_dir/build/native/include" \
   "$HERE/launcher.cpp" "$OUT/res/launcher.res" -o "$APP/OpenSolver.exe" \
   -lws2_32 -lshell32 -lole32 -luuid -lcomctl32 -ladvapi32 -luser32 -lwinhttp -lbcrypt
 strip "$APP/OpenSolver.exe"
+cp "$sdk_dir/build/native/x64/WebView2Loader.dll" "$APP/"
+cp "$sdk_dir/LICENSE.txt" "$APP/WebView2-LICENSE.txt"
 
 install -m 755 "$SOLVER" "$APP/solver.exe"
 files | while IFS= read -r f; do
@@ -141,10 +160,19 @@ if [ "${1:-}" = "--app" ]; then
 fi
 
 # ----- the installer -----------------------------------------------------------------------------
+bootstrap="$OUT/cache/MicrosoftEdgeWebview2Setup.exe"
+if [ ! -f "$bootstrap" ]; then
+  curl -fL --retry 3 -o "$bootstrap.part" 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+  mv "$bootstrap.part" "$bootstrap"
+fi
+OPENSOLVER_BOOTSTRAP="$(cygpath -aw "$bootstrap")" powershell.exe -NoProfile -Command \
+  '$signature = Get-AuthenticodeSignature -LiteralPath $env:OPENSOLVER_BOOTSTRAP
+   if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch "(^|, )CN=Microsoft Corporation(,|$)") { exit 1 }'
 mkdir -p dist
 rm -f "$SETUP"
 makensis -V2 -DVERSION="$VERSION" -DVERSION4="$VERSION4" -DSTAGE="$(cygpath -w "$ROOT/$APP")" \
   -DOUTFILE="$(cygpath -w "$ROOT/$SETUP")" -DICON="$(cygpath -w "$ROOT/$OUT/res/icon.ico")" \
+  -DWEBVIEW_BOOTSTRAP="$(cygpath -w "$ROOT/$bootstrap")" \
   "$(cygpath -w "$HERE/installer.nsi")"
 name=$(basename "$SETUP")
 (cd dist && printf '%s  %s\n' "$(sha256sum < "$name" | cut -d' ' -f1)" "$name" > "$name.sha256")

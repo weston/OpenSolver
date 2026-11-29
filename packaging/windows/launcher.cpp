@@ -1,8 +1,8 @@
 // OpenSolver.exe: the Windows app's launcher (#565), the counterpart of packaging/macos/launcher.m.
 //
 // It starts the viewer (viewer\server.py, with the Python and the solver.exe installed next to it),
-// opens it in the default browser, and shows a small window with the address, Open in Browser,
-// Show Log and Quit. Closing the window quits, after asking while a solve or the job queue runs.
+// hosts it in a WebView2 control in the main window. Closing the window quits, after asking while
+// a solve or the job queue runs. Show Log is available from the window's system menu.
 // Quitting stops the viewer and every solver it started: a Ctrl+C to the viewer's console, as in a
 // terminal, and whatever is still there a few seconds later is ended with the job object that
 // holds them all. The job object also ends them when this process is killed or crashes, so a
@@ -13,19 +13,20 @@
 // as viewer.log.1). Its library and job queue are where a viewer run from a checkout keeps them,
 // %USERPROFILE%\.wsolver: nothing of the user's is written next to the program.
 //
-// Opening OpenSolver again while it runs brings this window back and the page up again.
+// Opening OpenSolver again while it runs brings this window to the foreground.
 //
 // At startup it reads latest.txt from the project's windows-latest release on GitHub, which CI publishes
 // on every push to main (see "updates" below) and, when that names an installer built from later source than this copy, asks
 // whether to install it: it is downloaded, checked against its SHA-256, and started once this window
 // has closed (the installer will not replace a running OpenSolver). OPENSOLVER_UPDATE_URL replaces the
 // folder those are read from (tests); OPENSOLVER_NO_UPDATE_CHECK turns the check off.
-// For packaging/windows/smoke.py: --no-browser, --new-instance (skip the one-instance check),
+// For packaging/windows/smoke.py: --new-instance (skip the one-instance check),
 // --log-dir DIR, and --port N, --library DIR, --jobs DIR, which are passed on to the viewer.
 #ifndef UNICODE
 #define UNICODE
 #endif
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -34,40 +35,54 @@
 #include <shlobj.h>
 #include <bcrypt.h>
 #include <winhttp.h>
+#include <WebView2.h>
 
+#include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstdint>
+#include <cwchar>
 #include <map>
 #include <regex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifndef OPENSOLVER_BUILT
 #define OPENSOLVER_BUILT 0   // packaging/windows/build.sh: the commit time of the source (Unix seconds)
 #endif
+#ifndef OPENSOLVER_VERSION
+#define OPENSOLVER_VERSION L""
+#endif
 
 namespace {
 
 const wchar_t kClass[] = L"OpenSolverLauncher";
+const std::wstring kTitle = OPENSOLVER_VERSION[0] ? L"OpenSolver " OPENSOLVER_VERSION : L"OpenSolver";
 const wchar_t kMutex[] = L"Local\\OpenSolverLauncher";
 const wchar_t kRegKey[] = L"Software\\OpenSolver";
 const int kPort = 8765;                     // viewer/server.py's default
 const char kReady[] = "UI on http://";      // in the line the viewer prints when it is up
 
-enum : UINT { WM_APP_READY = WM_APP + 1, WM_APP_ENDED, WM_APP_SHOW, WM_APP_UPDATE, WM_APP_PROGRESS, WM_APP_DOWNLOADED };
+enum : UINT {
+  WM_APP_READY = WM_APP + 1, WM_APP_ENDED, WM_APP_SHOW, WM_APP_UPDATE, WM_APP_PROGRESS,
+  WM_APP_DOWNLOADED, WM_APP_WEB_FAILED
+};
 // the rolling release CI publishes each push to main to (#659); apps from before it read
 // installers/windows on main, whose last installer is one reading from here
 const wchar_t kUpdateFolder[] = L"https://github.com/weston/OpenSolver/releases/download/windows-latest/";
-enum { ID_OPEN = 100, ID_LOG, ID_QUIT };
+const UINT kShowLog = 0x100;
 
 struct Options {
-  bool browser = true, singleInstance = true;
+  bool singleInstance = true;
   std::wstring logDir, port, library, jobs;
 };
 
 Options opt;
-HWND win, statusLabel, hintLabel, openButton, logButton, quitButton;
+HWND win, statusLabel;
 HFONT font;
+ICoreWebView2Controller *webController;
+bool webReady;
 std::wstring url;                 // empty until the viewer is up
 std::wstring logPath, appDir;
 HANDLE job, viewer;               // the job object; the viewer's process (null once it has ended)
@@ -194,13 +209,9 @@ std::wstring logTail() {
 
 void showLog() { ShellExecuteW(win, L"open", logPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
 
-void openBrowser() {
-  if (!url.empty()) ShellExecuteW(win, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-
-void setStatus(const std::wstring &status, const std::wstring &hint) {
+void setStatus(const std::wstring &status) {
   SetWindowTextW(statusLabel, status.c_str());
-  SetWindowTextW(hintLabel, hint.c_str());
+  SetWindowTextW(win, webReady && !status.empty() ? (kTitle + L" — " + status).c_str() : kTitle.c_str());
 }
 
 // ----- the viewer -------------------------------------------------------------------------------
@@ -338,7 +349,7 @@ void failed(const std::wstring &what) {
   if (failedOnce || quitting) return;
   failedOnce = true;
   url.clear();
-  setStatus(what, L"");
+  setStatus(what);
   std::wstring tail = logTail();
   std::wstring text = what + L"\n\n" + (tail.empty() ? L"It printed nothing." : L"The end of its log:\n\n" + tail) +
                       L"\n\nOpen the log?";
@@ -369,7 +380,7 @@ bool quit(bool ask) {
     }
   }
   quitting = true;
-  setStatus(L"Stopping OpenSolver…", L"");
+  setStatus(L"Stopping OpenSolver…");
   UpdateWindow(win);
   stopViewer();
   DestroyWindow(win);
@@ -581,10 +592,7 @@ DWORD WINAPI downloadUpdate(void *arg) {
 }
 
 void restoreStatus() {
-  if (url.empty()) setStatus(L"Starting OpenSolver…", L"");
-  else
-    setStatus(L"OpenSolver is running at " + url,
-              L"It opens in your browser. Closing this window stops OpenSolver and any solve it is running.");
+  setStatus(webReady ? L"" : L"Starting OpenSolver…");
 }
 
 // ----- the window -------------------------------------------------------------------------------
@@ -593,57 +601,179 @@ int dpi() { return win ? (int)GetDpiForWindow(win) : 96; }
 int px(int v) { return MulDiv(v, dpi(), 96); }
 
 void layout() {
+  RECT r{};
+  GetClientRect(win, &r);
+  if (webController) webController->put_Bounds(r);
+  const int pad = px(16);
+  MoveWindow(statusLabel, pad, pad, r.right > 2 * pad ? r.right - 2 * pad : 0, px(24), TRUE);
+}
+
+void updateFont() {
   NONCLIENTMETRICSW m{};
   m.cbSize = sizeof m;
   SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof m, &m, 0, dpi());
   HFONT f = CreateFontIndirectW(&m.lfMessageFont);
-  for (HWND h : {statusLabel, hintLabel, openButton, logButton, quitButton}) SendMessageW(h, WM_SETFONT, (WPARAM)f, TRUE);
+  SendMessageW(statusLabel, WM_SETFONT, (WPARAM)f, TRUE);
   if (font) DeleteObject(font);
   font = f;
-  RECT r;
-  GetClientRect(win, &r);
-  int w = r.right - r.left, pad = px(16), bh = px(28), bw = px(120), gap = px(8);
-  MoveWindow(statusLabel, pad, pad, w - 2 * pad, px(20), TRUE);
-  MoveWindow(hintLabel, pad, pad + px(26), w - 2 * pad, px(40), TRUE);
-  int y = r.bottom - pad - bh;
-  MoveWindow(quitButton, w - pad - bw, y, bw, bh, TRUE);
-  MoveWindow(logButton, w - pad - 2 * bw - gap, y, bw, bh, TRUE);
-  MoveWindow(openButton, w - pad - 3 * bw - 2 * gap, y, bw, bh, TRUE);
+}
+
+// The SDK header declares the COM interfaces. Use their published IIDs for the callbacks
+// since MinGW doesn't consume the MSVC uuid attributes in that header.
+template <class Interface, class Fn, class... Args>
+struct WebHandler final : Interface {
+  GUID iid{};
+  ULONG refs = 1;
+  Fn fn;
+
+  WebHandler(const wchar_t *id, Fn callback) : fn(callback) { IIDFromString(id, &iid); }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override {
+    *out = nullptr;
+    if (id != IID_IUnknown && id != iid) return E_NOINTERFACE;
+    *out = static_cast<Interface *>(this);
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG left = --refs;
+    if (!left) delete this;
+    return left;
+  }
+  HRESULT STDMETHODCALLTYPE Invoke(Args... args) override {
+    if (!quitting && !failedOnce) fn(args...);
+    return S_OK;
+  }
+};
+
+template <class Interface, class... Args>
+Interface *webHandler(const wchar_t *iid, void (*fn)(Args...)) {
+  return new WebHandler<Interface, decltype(fn), Args...>(iid, fn);
+}
+
+void webFailed(HRESULT result) {
+  PostMessageW(win, WM_APP_WEB_FAILED, static_cast<WPARAM>(result), 0);
+}
+
+void navigationStarting(ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) {
+  LPWSTR uri = nullptr;
+  if (SUCCEEDED(args->get_Uri(&uri)) && uri && !std::wstring_view(uri).starts_with(url + L"/"))
+    args->put_Cancel(TRUE);
+  CoTaskMemFree(uri);
+}
+
+void navigationCompleted(ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) {
+  if (webReady) return;
+  BOOL ok = FALSE;
+  args->get_IsSuccess(&ok);
+  if (!ok) {
+    webFailed(E_FAIL);
+    return;
+  }
+  webReady = true;
+  ShowWindow(statusLabel, SW_HIDE);
+  restoreStatus();
+  SetPropW(win, L"OpenSolverViewerReady", reinterpret_cast<HANDLE>(1));
+}
+
+void controllerCreated(HRESULT result, ICoreWebView2Controller *controller) {
+  if (FAILED(result) || !controller) {
+    webFailed(FAILED(result) ? result : E_FAIL);
+    return;
+  }
+  controller->AddRef();
+  webController = controller;
+  controller->put_IsVisible(!IsIconic(win));
+  ICoreWebView2 *web = nullptr;
+  result = controller->get_CoreWebView2(&web);
+  if (FAILED(result)) {
+    webFailed(result);
+    return;
+  }
+  auto *starting = webHandler<ICoreWebView2NavigationStartingEventHandler>(
+      L"{9adbe429-f36d-432b-9ddc-f8881fbd76e3}", navigationStarting);
+  auto *completed = webHandler<ICoreWebView2NavigationCompletedEventHandler>(
+      L"{d33a35bf-1c49-4f98-93ab-006e0533fe1c}", navigationCompleted);
+  auto *popup = webHandler<ICoreWebView2NewWindowRequestedEventHandler>(
+      L"{d4c185fe-c81c-4989-97af-2d3fa7ab5651}",
+      +[](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) { args->put_Handled(TRUE); });
+  EventRegistrationToken token{};
+  result = web->add_NavigationStarting(starting, &token);
+  if (SUCCEEDED(result)) result = web->add_NavigationCompleted(completed, &token);
+  if (SUCCEEDED(result)) result = web->add_NewWindowRequested(popup, &token);
+  starting->Release();
+  completed->Release();
+  popup->Release();
+  layout();
+  if (SUCCEEDED(result)) result = web->Navigate((url + L"/").c_str());
+  web->Release();
+  if (FAILED(result)) webFailed(result);
+}
+
+void environmentCreated(HRESULT result, ICoreWebView2Environment *environment) {
+  if (FAILED(result) || !environment) {
+    webFailed(FAILED(result) ? result : E_FAIL);
+    return;
+  }
+  auto *handler = webHandler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+      L"{6c4819f3-c9b7-4260-8127-c9f5bde7f68c}", controllerCreated);
+  result = environment->CreateCoreWebView2Controller(win, handler);
+  handler->Release();
+  if (FAILED(result)) webFailed(result);
+}
+
+void startWebView() {
+  // Keep the loader mapped for the lifetime of the asynchronous COM callbacks.
+  const std::wstring loaderPath = appDir + L"\\WebView2Loader.dll";
+  HMODULE loader = LoadLibraryExW(loaderPath.c_str(), nullptr,
+                                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  auto create = loader ? std::bit_cast<decltype(&CreateCoreWebView2EnvironmentWithOptions)>(
+      GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions")) : nullptr;
+  if (!create) {
+    webFailed(HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND));
+    return;
+  }
+  std::wstring profile = opt.logDir.empty() ? knownFolder(FOLDERID_LocalAppData) + L"\\OpenSolver\\WebView2"
+                                           : opt.logDir + L"\\WebView2";
+  auto *handler = webHandler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+      L"{4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d}", environmentCreated);
+  HRESULT result = create(nullptr, profile.c_str(), nullptr, handler);
+  handler->Release();
+  if (FAILED(result)) webFailed(result);
 }
 
 LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_CREATE: {
       win = h;
-      auto make = [&](const wchar_t *cls, const wchar_t *text, DWORD style, int id) {
-        return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, h, (HMENU)(INT_PTR)id, nullptr, nullptr);
-      };
-      statusLabel = make(L"STATIC", L"Starting OpenSolver…", SS_LEFT | SS_ENDELLIPSIS, 0);
-      hintLabel = make(L"STATIC", L"", SS_LEFT, 0);
-      openButton = make(L"BUTTON", L"Open in Browser", BS_DEFPUSHBUTTON | WS_TABSTOP | WS_DISABLED, ID_OPEN);
-      logButton = make(L"BUTTON", L"Show Log", BS_PUSHBUTTON | WS_TABSTOP, ID_LOG);
-      quitButton = make(L"BUTTON", L"Quit", BS_PUSHBUTTON | WS_TABSTOP, ID_QUIT);
+      statusLabel = CreateWindowExW(0, L"STATIC", L"Starting OpenSolver…", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS,
+                                   0, 0, 0, 0, h, nullptr, nullptr, nullptr);
+      InsertMenuW(GetSystemMenu(h, FALSE), SC_CLOSE, MF_BYCOMMAND | MF_STRING, kShowLog, L"Show Log");
+      updateFont();
       layout();
       return 0;
     }
     case WM_SIZE:
       layout();
+      if (webController) webController->put_IsVisible(wp != SIZE_MINIMIZED);
       return 0;
+    case WM_MOVE:
+      if (webController) webController->NotifyParentWindowPositionChanged();
+      break;
     case WM_DPICHANGED: {
       RECT *r = (RECT *)lp;
       SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+      updateFont();
       layout();
       return 0;
     }
     case WM_CTLCOLORSTATIC:
       SetBkMode((HDC)wp, TRANSPARENT);
-      if ((HWND)lp == hintLabel) SetTextColor((HDC)wp, GetSysColor(COLOR_GRAYTEXT));
       return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
-    case WM_COMMAND:
-      switch (LOWORD(wp)) {
-        case ID_OPEN: openBrowser(); return 0;
-        case ID_LOG: showLog(); return 0;
-        case ID_QUIT: quit(true); return 0;
+    case WM_SYSCOMMAND:
+      if (wp == kShowLog) {
+        showLog();
+        return 0;
       }
       break;
     case WM_CLOSE:
@@ -665,13 +795,20 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           DWORD port = (DWORD)_wtoi(url.c_str() + url.find_last_of(L':') + 1);
           RegSetKeyValueW(HKEY_CURRENT_USER, kRegKey, L"ViewerPort", REG_DWORD, &port, sizeof port);
         }
-        restoreStatus();
-        EnableWindow(openButton, TRUE);
-        if (opt.browser) openBrowser();
+        startWebView();
       }
       delete address;
       return 0;
     }
+    case WM_APP_WEB_FAILED:
+      if (static_cast<HRESULT>(wp) == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+        failed(L"The Microsoft Edge WebView2 Runtime is required. Run the OpenSolver installer to set it up.");
+      else {
+        wchar_t code[11];
+        swprintf(code, 11, L"0x%08lX", static_cast<unsigned long>(static_cast<HRESULT>(wp)));
+        failed(std::wstring(L"The OpenSolver desktop view could not be opened (") + code + L").");
+      }
+      return 0;
     case WM_APP_ENDED:
       if (viewer) {
         CloseHandle(viewer);
@@ -693,7 +830,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         asking = false;
         if (!viewer && !quitting) PostMessageW(h, WM_APP_ENDED, 0, 0);   // it ended while asking
         if (answer == IDYES && !quitting) {
-          setStatus(L"Downloading the update…", widen((*offer)["file"]));
+          setStatus(L"Downloading the update…");
           CloseHandle(CreateThread(nullptr, 0, downloadUpdate, new Download{*offer, L"", L""}, 0, nullptr));
         }
       }
@@ -702,7 +839,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_APP_PROGRESS:
       if (!quitting && (int)wp >= 0)
-        SetWindowTextW(statusLabel, (L"Downloading the update… " + std::to_wstring((int)wp) + L"%").c_str());
+        setStatus(L"Downloading the update… " + std::to_wstring((int)wp) + L"%");
       return 0;
     case WM_APP_DOWNLOADED:
       if (asking) {   // a question is on screen (this runs inside its message loop): after it is answered
@@ -740,9 +877,15 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_SHOW:   // opened again
       if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
       SetForegroundWindow(h);
-      if (opt.browser) openBrowser();
       return 0;
     case WM_DESTROY:
+      RemovePropW(h, L"OpenSolverViewerReady");
+      if (webController) {
+        webController->Close();
+        webController->Release();
+        webController = nullptr;
+      }
+      if (font) DeleteObject(font);
       PostQuitMessage(0);
       return 0;
   }
@@ -755,8 +898,7 @@ void parseArgs() {
   for (int i = 1; i < argc; i++) {
     std::wstring a = argv[i];
     auto next = [&]() { return i + 1 < argc ? std::wstring(argv[++i]) : std::wstring(); };
-    if (a == L"--no-browser") opt.browser = false;
-    else if (a == L"--new-instance") opt.singleInstance = false;
+    if (a == L"--new-instance") opt.singleInstance = false;
     else if (a == L"--log-dir") opt.logDir = next();
     else if (a == L"--port") opt.port = next();
     else if (a == L"--library") opt.library = next();
@@ -826,19 +968,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   wc.lpszClassName = kClass;
   RegisterClassExW(&wc);
 
-  DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+  DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
   UINT sysDpi = GetDpiForSystem();
-  RECT r{0, 0, MulDiv(460, sysDpi, 96), MulDiv(140, sysDpi, 96)};
+  RECT work{};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  int width = std::min<int>(MulDiv(1280, sysDpi, 96), work.right - work.left - 48);
+  int height = std::min<int>(MulDiv(850, sysDpi, 96), work.bottom - work.top - 64);
+  RECT r{0, 0, width, height};
   AdjustWindowRectExForDpi(&r, style, FALSE, 0, sysDpi);
-  HWND h = CreateWindowExW(0, kClass, L"OpenSolver", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
+  HWND h = CreateWindowExW(0, kClass, kTitle.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
                            r.bottom - r.top, nullptr, nullptr, inst, nullptr);
   if (!h) return 1;
-  // sized for the system DPI; on a monitor with another one, size it again for that
-  if (GetDpiForWindow(h) != sysDpi) {
-    RECT c{0, 0, px(460), px(140)};
-    AdjustWindowRectExForDpi(&c, style, FALSE, 0, dpi());
-    SetWindowPos(h, nullptr, 0, 0, c.right - c.left, c.bottom - c.top, SWP_NOMOVE | SWP_NOZORDER);
-  }
   ShowWindow(h, show);
   UpdateWindow(h);
 
@@ -849,12 +989,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
   MSG m;
   while (GetMessageW(&m, nullptr, 0, 0) > 0) {
-    if (!IsDialogMessageW(h, &m)) {
-      TranslateMessage(&m);
-      DispatchMessageW(&m);
-    }
+    TranslateMessage(&m);
+    DispatchMessageW(&m);
   }
   if (!quitting) stopViewer();
   if (!installer.empty()) ShellExecuteW(nullptr, L"open", installer.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  CoUninitialize();
   return 0;
 }

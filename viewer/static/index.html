@@ -228,10 +228,11 @@
           </label>
           <button id="smart-tree-help" type="button" aria-label="About Smart tree building" aria-controls="smart-tree-tip" aria-expanded="false" aria-describedby="smart-tree-tip">?</button>
           <span id="smart-tree-tip" class="tip" role="tooltip" hidden>
-            <b>Off</b> uses all configured sizes.<br>
-            <b>Medium</b> picks river sizes based on the stack-to-pot ratio and the betting action.<br>
+            Smart tree building only shrinks the tree the flop is solved with. When you open a turn or river, that turn is re-solved with all your configured sizes, starting from the flop solve's ranges, so every turn and river you browse has the sizes you set.<br>
+            <b>Off</b> solves the flop with all configured sizes.<br>
+            <b>Medium</b> solves the flop with fewer river sizes, picked from the stack-to-pot ratio and the betting action.<br>
             <b>Strong</b> does the same and also keeps one turn bet size and one raise: the configured sizes closest to a geometric bet (the same share of the pot on the turn and river gets all-in) and to a raise that leaves a pot-sized river bet.<br>
-            Both keep all flop actions. Fewer options speed up flop solves and can change how often individual hands bet. Opening a turn or river solves that spot with all configured sizes.
+            Both keep all flop actions. The smaller tree speeds up the flop solve and can change how often individual hands bet on the flop.
           </span>
         </div>
         <label class="check"><input id="flop-stability" type="checkbox">Stop when flop strategy is stable</label>
@@ -239,7 +240,7 @@
           <label class="field"><span>Compute device</span><select id="solve-device"><option value="auto">Auto: the faster for each tree</option><option value="cpu">CPU</option><option value="gpu">GPU</option><option value="hybrid">CPU and GPU together</option></select></label>
           <p id="auto-choice" class="muted bench-intro hidden" role="status"></p>
           <div class="bench" id="device-bench">
-            <p class="muted bench-intro">The benchmark solves four trees from 46 MB to 7 GB on each device, in a solver of its own, so your tree stays open. Auto uses what it measures to pick the faster device for each tree you build, by its size. It usually takes under a minute.</p>
+            <p class="muted bench-intro">The benchmark solves four trees from 46 MB to 7 GB on each device. Auto uses what it measures to pick the faster device for each tree you build, by its size. It usually takes under a minute.</p>
             <div class="btn-row">
               <button id="bench-start" class="btn" type="button">Benchmark CPU and GPU</button>
               <button id="bench-cancel" class="btn ghost hidden" type="button">Cancel</button>

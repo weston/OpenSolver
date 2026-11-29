@@ -49,7 +49,12 @@ documentation; contains no PioSOLVER code.
   AhKd3c 7.0 -> 6.7 s, Td7c5h 8.0 -> 6.7 s, HUNL SRP on AsQs5s 29.0 -> 24.6 s, KdKh5c 81.0 -> 69.2 s.
 - **Faster Smart-tree builds on large trees** (#683): the rough solve that finds a Medium tree's rare turn
   lines (#652) no longer keeps the river's strategy sums, which it never reads. The same lines to the last bit,
-  so the same tree and solve. M4, the viewer's HUNL SRP build 12.4 -> 10.6 s.
+  so the same tree and solve. M4, the viewer's HUNL SRP build 12.4 -> 10.6 s. Its 15 iterations run on the
+  GPU the solve will take (#654): the whole tree under `v4_gpu` / `v4_metal` (the viewer's GPU device on a
+  Mac), both devices under `v4_hybrid` and Apple Silicon's default; the CPU otherwise, or where the device
+  cannot take the tree. The same pruned tree as the CPU's on the four HUNL SRP flops tried; M1 Ultra
+  (shared with another solve), the build 12.5 -> 4.5 s on the GPU, 4.8 s on both (Ah3cQd), 7.4-8.0 ->
+  3.0 s on 1.0-1.2M-node trees.
 - **Faster solves to targets tighter than 0.2% of pot** (#649): sampled averaging's late pairs (#598) now run
   at every target up to 1%, and a solve to a tighter one ends them at its first report at 0.2% of pot, where
   they would leave the average a noise floor. Targets of 0.2-1% are unchanged. M4, to 0.1% of pot: the Smart

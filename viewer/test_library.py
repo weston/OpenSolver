@@ -83,6 +83,25 @@ class LibraryUnitTest(unittest.TestCase):
         self.assertEqual([e["name"] for e in self.lib.list("config")],
                          ["HUNL 3BP", "HUNL SRP", "My spot"])
 
+    def test_bundled_preflop_sets_reach_libraries_made_before_them(self):
+        # #667: a library already past .defaults-v2 gets the preflop range sets once; a set the user
+        # deleted is not brought back
+        self.lib.install_defaults()
+        bundled = sorted(e["name"] for e in libm.Library(os.path.join(HERE, "defaults")).list("preflop"))
+        self.assertEqual(len(bundled), 5)
+        self.assertEqual(sorted(e["name"] for e in self.lib.list("preflop")), bundled)
+        os.remove(os.path.join(self.lib.root, ".defaults-preflop-v1"))
+        for e in self.lib.list("preflop"):
+            self.lib.delete("preflop", e["name"])
+        self.lib.install_defaults()
+        self.assertEqual(sorted(e["name"] for e in self.lib.list("preflop")), bundled)
+        self.lib.delete("preflop", bundled[0])
+        self.lib.install_defaults()
+        self.assertEqual(sorted(e["name"] for e in self.lib.list("preflop")), bundled[1:])
+        self.assertEqual([e["name"] for e in self.lib.list("config")], ["HUNL 3BP", "HUNL 4BP", "HUNL SRP"])
+        for name in bundled:  # no path from the PC they were imported on
+            self.assertNotIn(":\\", libm.Library(os.path.join(HERE, "defaults")).get("preflop", name)["source"])
+
     def test_simulation_metadata_and_open_snapshot_survive_management(self):
         name = "SRP/Monotone"
         def write(path):

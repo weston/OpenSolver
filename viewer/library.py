@@ -116,19 +116,24 @@ class Library:
                     return True
         return False
 
+    # Each step copies the bundled entries of its kinds that the library lacks, once: a default the user
+    # deleted stays deleted, and a later step reaches libraries made before it (#667: the preflop range sets).
+    DEFAULT_STEPS = ((".defaults-v2", tuple(KINDS)), (".defaults-preflop-v1", ("preflop",)))
+
     def install_defaults(self):
-        marker = os.path.join(self.root, ".defaults-v2")
-        if os.path.exists(marker):
-            return
         defaults = Library(os.path.join(os.path.dirname(__file__), "defaults"))
-        for kind in KINDS:
-            for entry in defaults.list(kind):
-                name = entry["name"]
-                if not os.path.exists(self._resolve(kind, name)):
-                    self.save(kind, name, defaults.get(kind, name))
-        os.makedirs(self.root, exist_ok=True)
-        with open(marker, "w") as f:
-            f.write("2\n")
+        for marker_name, kinds in self.DEFAULT_STEPS:
+            marker = os.path.join(self.root, marker_name)
+            if os.path.exists(marker):
+                continue
+            for kind in kinds:
+                for entry in defaults.list(kind):
+                    name = entry["name"]
+                    if not os.path.exists(self._resolve(kind, name)):
+                        self.save(kind, name, defaults.get(kind, name))
+            os.makedirs(self.root, exist_ok=True)
+            with open(marker, "w") as f:
+                f.write("1\n")
 
     # ------------------------------------------------------------- paths
 

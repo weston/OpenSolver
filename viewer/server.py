@@ -591,7 +591,7 @@ def set_jobs(service):
     _jobs = service
 
 
-_bench = None  # device_bench.DeviceBenchmark (#569): CPU vs GPU on this machine, in a solver of its own
+_bench = None  # device_bench.DeviceBenchmark (#569): CPU, GPU and both together on this machine, in a solver of its own
 
 
 def set_bench(bench):
@@ -609,15 +609,12 @@ def auto_decide(solver):
         megabytes = vbench.tree_megabytes(solver.cmd(tree_build_command("estimate_schematic_tree", smart)))
     except SolverError:
         megabytes = None
-    board = "".join(str((solver.built_sizes or {}).get("board") or "").split())
-    if solver.hybrid and len(board) == 6:
-        # a flop tree: both devices at once, the GPU's share of the turn cards set by their speeds (#582)
-        choice = {"device": "hybrid", "speedup": None,
-                  "why": "on a flop tree the CPU and the GPU each solve some of the turn cards, at once"}
-    elif _bench is not None:
-        choice = _bench.choose(megabytes)
+    # a flop tree can also go to both devices at once (#582): the profile says whether that is the fastest
+    hybrid = solver.hybrid and vbench.is_flop(solver.built_sizes or {})
+    if _bench is not None:
+        choice = _bench.choose(megabytes, hybrid)
     else:
-        choice = vbench.predict([], megabytes, solver.gpu_tree_limit_mb)
+        choice = vbench.predict([], megabytes, solver.gpu_tree_limit_mb, hybrid)
     choice = dict(choice, megabytes=megabytes)
     with solver.state_lock:
         solver.auto_choice = choice

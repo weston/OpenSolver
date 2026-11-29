@@ -1090,14 +1090,15 @@ the algorithm's first name, is still accepted.
   | HUNL SRP | 123 s, 19 GB | 51 s, 42 GB | **37 s, 15 GB** (GPU 75%) |
 
 - **Auto device (viewer).** With a discrete GPU the viewer's Compute device starts on **Auto: the
-  faster for each tree**. A flop tree goes to the CPU and GPU together when the solver offers it (any
-  GPU since #589). For
-  any other tree, Auto reads the solver's estimate of its size when you build it: a tree
-  larger than the GPU takes (`show_gpu`) goes to the CPU, and any other to whichever device measured
-  faster on trees that size on this machine. It picks again when you switch to Auto with a tree built.
-  The measurements come from a benchmark that solves four trees from 46 MB to 7 GB (32-bit storage) on
-  each device, in a solver of its own so your open tree is left alone. Under Auto it runs by itself
-  the first time nothing has been solving for a few seconds (about a minute; it stops for any solve
+  faster for each tree**. Auto reads the solver's estimate of a tree's size when you build it: a
+  tree larger than the GPU takes (`show_gpu`) goes to the CPU, and any other to whichever device
+  measured faster on trees that size on this machine. Where the solver offers the CPU and GPU together
+  (any GPU since #589), a flop tree can go to them too, when they measured the fastest at its size; with
+  no measurement of them, every flop tree goes to them. It picks again when you switch to Auto with a
+  tree built. The measurements come from a benchmark that solves four trees from 46 MB to 7 GB (32-bit
+  storage) on each device, and the three flop trees on the CPU and GPU together, in a solver of its
+  own so your open tree is left alone. Under Auto it runs by itself
+  the first time nothing has been solving for a few seconds (a minute or two; it stops for any solve
   and tries again later), or from Settings → **Benchmark CPU and GPU**. It is saved
   (`~/.wsolver/device_profile.json`) and used only with that GPU. Until then Auto uses the CPU. On the
   RX 9060 XT above, the CPU was faster at every size the card holds, so Auto picks the CPU there.

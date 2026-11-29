@@ -25,7 +25,7 @@ documentation; contains no PioSOLVER code.
   GPU's memory. On an RX 9060 XT with 32 Zen 5 threads, the viewer's Smart trees to 0.3% of pot: HUNL 3BP
   7.1 -> 4.4 s, HUNL SRP 95 -> 62 s (it does not fit the GPU alone). The viewer's Auto device uses it
   for flop trees; its benchmark times the two together on its flop trees too, and Auto then picks
-  them for a flop tree where they measured the fastest (#672). On Apple Silicon too (#589), where the GPU updates the tree's own rows in place: on an
+  them for a flop tree where they measured the fastest (#673). On Apple Silicon too (#589), where the GPU updates the tree's own rows in place: on an
   M1 Ultra, against the GPU alone, HUNL 3BP 4.4 -> 3.4 s and 5.8 -> 2.2 GB, HUNL SRP 51 -> 37 s and 42 -> 15 GB.
   It is the default there for flop trees: a solver given no `set_algorithm` solves a flop tree on both and
   any other tree on the GPU; `set_algorithm v4_metal` keeps every tree on the GPU. The default's share is

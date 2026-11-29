@@ -14,6 +14,7 @@
 ; (/D last, unquoted); "Uninstall OpenSolver.exe" /S uninstalls the same way.
 
 Unicode true
+Target amd64-unicode
 ManifestDPIAware true
 SetCompressor /SOLID lzma
 RequestExecutionLevel user
@@ -29,8 +30,6 @@ RequestExecutionLevel user
 !define UNINSTALLER "Uninstall OpenSolver.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenSolver"
 !define APP_KEY "Software\OpenSolver"
-; WebView2 Evergreen registration in the 32-bit registry view, per Microsoft.
-!define WEBVIEW_KEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 Name "${APP}"
 OutFile "${OUTFILE}"
@@ -125,19 +124,21 @@ Function un.onInit
 FunctionEnd
 
 Function FindWebView
-  ReadRegStr $0 HKLM "${WEBVIEW_KEY}" "pv"
-  ${If} $0 == ""
-  ${OrIf} $0 == "0.0.0.0"
-    ReadRegStr $0 HKCU "${WEBVIEW_KEY}" "pv"
+  ; Use the same x64 loader as the desktop app.
+  StrCpy $0 "loader call failed"
+  StrCpy $2 0
+  System::Call '$PLUGINSDIR\WebView2Loader.dll::GetAvailableCoreWebView2BrowserVersionString(p 0, *p .r2) i.r0 ?u'
+  ${If} $2 P<> 0
+    System::Call 'ole32::CoTaskMemFree(p r2)'
   ${EndIf}
 FunctionEnd
 
 Function EnsureWebView
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "${STAGE}\WebView2Loader.dll"
   Call FindWebView
-  ${If} $0 == ""
-  ${OrIf} $0 == "0.0.0.0"
-    InitPluginsDir
-    SetOutPath "$PLUGINSDIR"
+  ${If} $0 S!= "0"
     File /oname=MicrosoftEdgeWebview2Setup.exe "${WEBVIEW_BOOTSTRAP}"
     DetailPrint "Installing Microsoft Edge WebView2 Runtime..."
     ClearErrors
@@ -146,10 +147,9 @@ Function EnsureWebView
       StrCpy $1 "bootstrapper could not start"
     ${EndIf}
     Call FindWebView
-    ${If} $0 == ""
-    ${OrIf} $0 == "0.0.0.0"
+    ${If} $0 S!= "0"
       SetErrorLevel 3
-      MessageBox MB_OK|MB_ICONSTOP "Setup could not install the Microsoft Edge WebView2 Runtime ($1). Check your internet connection and run setup again." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "Setup could not find a usable Microsoft Edge WebView2 Runtime after running the WebView2 installer. WebView2 installer result: $1. Runtime detection result: $0." /SD IDOK
       Quit
     ${EndIf}
   ${EndIf}

@@ -203,6 +203,17 @@ jobs:
           make -j"$(nproc)" windows-installer
           grep -q '^built [1-9]' dist/windows-latest.txt
 
+      - name: Check silent installation
+        shell: powershell
+        run: |
+          $setup = Get-ChildItem dist/OpenSolver-*-windows-x64-setup.exe | Select-Object -First 1
+          $installDir = Join-Path $env:RUNNER_TEMP 'OpenSolver install test'
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Setup exited with $($process.ExitCode)" }
+          if (!(Test-Path -LiteralPath (Join-Path $installDir 'OpenSolver.exe') -PathType Leaf)) {
+            throw 'Setup did not install OpenSolver.exe'
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer

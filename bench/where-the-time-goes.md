@@ -633,8 +633,14 @@ HUNL SRP's GPU share over 15 iterations (`WSOLVER_GPU_PROFILE=1`, idle machine):
 (-22%): `update_values` 1.02 -> 0.70, `river_betting_round` 1.39 -> 1.12, `river_call_fold2` 0.75 -> 0.59,
 `propagate_reach` 0.39 -> 0.31, `terminal2` 0.33 -> 0.27 s. The SRP solve to 0.3% on CPU and GPU: 53.3 /
 52.6 s -> 46.8 / 46.1 s (229 iterations each, the same exploitability); 3BP on the GPU alone 5.5 -> 4.9 s
-(on CPU and GPU unchanged at 3.56 s: its CPU half sets the pace). The same pattern is in postflop.metal; not
-measured there.
+(on CPU and GPU unchanged at 3.56 s: its CPU half sets the pace).
+
+**Ruled out on Metal: the same selects in postflop.metal.** Its kernels copy the node the same way
+(`TraversalNode n = nodes[i]`, then `n.reach_offset[q.p]`, `n.win[q.p]`, ...). With the ten such reads made
+`PICK` selects, on the M1 Ultra's 64-core GPU (`v4_metal`, to 0.3% of pot, the same iterations and
+exploitability, another solver on the CPU): HUNL 3BP Medium 7.70 / 7.26 / 6.93 / 6.90 s before, 8.53 / 7.38 /
+6.83 / 7.19 s after; HUNL SRP Medium 40.06 against 40.41 s. Apple's compiler keeps the copy's fields where
+they are read; nothing to gain.
 
 ## Smart trees: simplifying the turn, and pruning rare lines (#650, #652, #657)
 

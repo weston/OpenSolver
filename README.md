@@ -1078,7 +1078,10 @@ the algorithm's first name, is still accepted.
   **On Apple Silicon** (#589) memory is shared, so the GPU solves its share in the tree's own float32 rows,
   in place: nothing is copied, and the solve takes about the CPU solve's memory, where the GPU alone keeps
   a second copy of the whole state. A 16-bit tree (`small_strats on`, or float32 does not fit) solves on
-  the CPU. Under `set_algorithm v4_hybrid` the share starts at three quarters and is set once from
+  the CPU. Metal's records hold 32-bit offsets, checked against what the GPU holds (#636): its turn
+  subtrees' rows must end within 2^32 floats, so in a tree larger than that (about 17 GB per array) the
+  subtrees past it stay on the CPU and the GPU takes more of the others, keeping about its share.
+  Under `set_algorithm v4_hybrid` the share starts at three quarters and is set once from
   iterations 19-22, with both devices at work. **It is the default there for flop trees:** a solver given no
   `set_algorithm` solves a whole flop tree on the CPU and GPU together and any other tree on the GPU alone;
   `set_algorithm v4_metal` (or `v4_gpu`) keeps every tree on the GPU, and `show_settings` reports `v4_metal`

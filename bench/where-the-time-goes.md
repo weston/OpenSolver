@@ -915,10 +915,16 @@ by its cheapest experiment, from prototypes that were not merged.
   `go` is not an accuracy solve (`Upi::start_solver`: `accuracy_solve` needs no steps and no seconds):
   averaging is dense, and the prior, bfloat regrets and late pairs are off. The viewer sends a plain `go`.
   Compare against the viewer's path when a change touches any of those.
-- **Large float32 trees solve on the CPU only (#636).** The bench's plain-`build_tree` `hunl_srp` preset
-  (5,962,831 nodes, 34 GB) exceeds `PostflopSolve`'s 32-bit index checks, which are on the whole tree
-  even for the hybrid's share: 235 s on the CPU, where the Smart SRP's 3.3x hybrid ratio would put it
-  near 75 s.
+- **Large float32 trees solved on the CPU only (#636; fixed).** The bench's plain-`build_tree` `hunl_srp`
+  preset (5,257,935 nodes today, rows 3.9e9 floats) passed `PostflopSolve`'s check of nodes x stride
+  (5.2e9 against 2^32), a stand-in for what the kernels index: the hybrid's share at 75% holds 0.83e9
+  value floats and 0.73e9 reach floats. The checks are now on those, and on the GPU's own rows. To 0.3%
+  of pot on the default path (plain `go`), with another solver on ~18 of the 20 cores throughout:
+  CPU alone 359 s and 32.0 GB; CPU and GPU (75%) 116 and 120 s, 21.6 GB, both 275 iterations and the
+  same EVs. The GPU alone (`v4_metal`, refused before by the same check) took 110 s and 64.6 GB: with the
+  CPU busy elsewhere the hybrid's CPU side is slowed, so this is no ranking of the two (idle, Smart SRP:
+  37 s against 51). A tree past 2^32 floats a row array keeps the turn subtrees past it on the CPU, and
+  the GPU takes more of the others.
 
 ## Showdown terminals per river subtree, measured on arm64 (#186)
 

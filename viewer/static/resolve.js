@@ -5,6 +5,7 @@
 //
 // The panel goes through three steps, each with its buttons in a footer whose primary one is on the right:
 // choose (Close · Solve / Find best), solving (Stop), and the result (Restore original | Other sizes · Done).
+// Find best has no result step: the panel closes on the best sizes, and a toast names them.
 
 import { el } from "./cards.js";
 import { get, post, toast, fail, prefs, fmt, fmtEvPct } from "./api.js";
@@ -327,17 +328,23 @@ async function poll() {
   const job = R.job;
   R.job = null;
   const open = !$("rs-pop").classList.contains("hidden");
-  if (job && st.applied && open && R.id === job.node && st.applied.root === R.id) {
+  const here = job && st.applied && open && R.id === job.node && st.applied.root === R.id;
+  if (here && job.kind === "search") {
+    // the best of N is what was asked for: the panel closes on it, and the toast says what it is
+    closeSizes();
+  } else if (here) {
     // the panel's result step: what is shown now, and Done (the footer's right) to look at it
     R.result = { kind: job.kind, applied: st.applied, before: job.before };
-    if (job.kind === "search" && $("rs-sizes")) { $("rs-sizes").value = st.applied.sizes.join(", "); validate(); }
   }
   sync();
   if (!job) return;
   if (st.error) { toast(st.error, "err"); return; }
   if (st.applied) {
     variantChanged(st.applied.root);
-    if (!R.result) toast(`Now showing ${variantText(st.applied)} from ${st.applied.root}. Restore original any time.`);
+    if (!R.result) {
+      const what = job.kind === "search" ? `the best sizes found, ${variantText(st.applied)},` : variantText(st.applied);
+      toast(`Now showing ${what} from ${st.applied.root}. Restore original any time.`);
+    }
   } else if (before) {
     variantChanged(before.root);
   }

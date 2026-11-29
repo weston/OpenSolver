@@ -12,13 +12,15 @@ Usage:
     python3 bench/run.py --trees river,turn     # a subset
     python3 bench/run.py --threads 1            # one mode only
     python3 bench/run.py --targets 0.01,0.002   # fractions of the starting pot
-    python3 bench/run.py --max-seconds 120      # give up on a tree after this long
+    python3 bench/run.py --max-seconds 120      # give up on a tree after this long (a `stop`)
+    python3 bench/run.py --timed                # `go <max-seconds> seconds`, as before #635
     python3 bench/run.py --include-preflop      # + full preflop tree (GBs, minutes)
     python3 bench/run.py --include-big          # + realistic 13 GB SRP tree (needs ~14 GB RAM)
     python3 bench/run.py --out bench/results    # write results.json and results.md
     make bench
 
-Targets are fractions of the starting pot, matching `set_accuracy <x> fraction`.
+Targets are fractions of the starting pot, matching `set_accuracy <x> fraction`. The solve is a
+plain `go` with the tightest of them, the accuracy solve the viewer runs (#635).
 """
 
 from __future__ import annotations
@@ -56,6 +58,9 @@ HUNL_PRESETS = {
     "hunl_srp_mono": "HUNL SRP",
     "hunl_3bp": "HUNL 3BP",
     "hunl_3bp_extra": "HUNL 3BP",
+    # built as the viewer builds them by default, Medium (#635): the tree and solve its users get
+    "hunl_3bp_medium": "HUNL 3BP",
+    "hunl_srp_medium": "HUNL SRP",
 }
 
 
@@ -71,7 +76,11 @@ def preset_setup(name: str) -> list[str]:
     if name == "hunl_3bp_extra":
         for key in ("flop_bet", "flop_bet_ip"):
             config[key] += ",50"
-    return setup_from_body(config)[0]
+    setup = setup_from_body(config)[0]
+    if name.endswith("_medium"):  # Smart rivers, prune_rare, the IP-first order and square-root opening
+        from viewer.server import tree_build_command
+        setup.append(tree_build_command("build_tree", True))
+    return setup
 
 
 def tree_names() -> list[str]:
@@ -101,10 +110,18 @@ def peak_rss_sampler(proc: subprocess.Popen, out: dict, interval: float = 0.05) 
     out["peak_rss"] = peak
 
 
+# After the solve: the answers the results are read from.
+TAIL = ("wait_for_solver", "calc_results", "show_iters", "solver_time", "exit")
+
+
 def build_script(name: str, threads: int, target: float, info_freq: int | str,
                  max_seconds: int, extra: tuple[str, ...] = (),
-                 pre: tuple[str, ...] = ()) -> str:
-    """Tree definition plus the commands that drive one measured solve."""
+                 pre: tuple[str, ...] = (), timed: bool = False) -> str:
+    """Tree definition plus the commands that drive one measured solve. The solve is a plain `go`, the
+    accuracy solve the viewer runs and scripts with a target send (#635): `go <max_seconds> seconds` is
+    not one (Upi::start_solver), and leaves out the sampled averaging, bfloat16 regrets, late pairs and
+    equity prior that solve has. run_one keeps the cap by stopping it. timed: the timed `go`, as the bench
+    measured before #635 (`--timed`)."""
     if name == "fixture25bb":
         with open(FIXTURE_25BB) as fh:
             # The fixture ends in build_tree and carries its own ranges/board/lines.
@@ -145,13 +162,43 @@ def build_script(name: str, threads: int, target: float, info_freq: int | str,
     return "\n".join(body + list(extra) + [
         f"set_accuracy {target} fraction",
         f"set_info_freq {info_freq}",
-        f"go {max_seconds} seconds" if max_seconds else "go",
-        "wait_for_solver",
-        "calc_results",
-        "show_iters",
-        "solver_time",
-        "exit",
+        f"go {max_seconds} seconds" if timed and max_seconds else "go",
+        *TAIL,
     ]) + "\n"
+
+
+def drive(proc: subprocess.Popen, script: str, max_seconds: int) -> str:
+    """Send the script up to its `go`, then the rest once the solve has stopped on its own, or after a
+    `stop` when it has run max_seconds (0: no cap) from `SOLVER: started`: the solver reads no command
+    while wait_for_solver waits, so the cap cannot follow it. All of the output."""
+    lines = script.splitlines(keepends=True)
+    at = next(i for i, l in enumerate(lines) if l.strip() == "go") + 1
+    chunks: list[str] = []
+    started, stopped = threading.Event(), threading.Event()
+
+    def read() -> None:
+        for line in proc.stdout:
+            chunks.append(line)
+            if line.startswith("SOLVER: started"):
+                started.set()
+            elif line.startswith(("SOLVER: stopped", "ERROR: go ")):  # ended, or never began
+                started.set()
+                stopped.set()
+        started.set()
+        stopped.set()
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    proc.stdin.write("".join(lines[:at]))
+    proc.stdin.flush()
+    started.wait()
+    if not stopped.wait(max_seconds if max_seconds > 0 else None):
+        proc.stdin.write("stop\n")
+    proc.stdin.write("".join(lines[at:]))
+    proc.stdin.close()
+    proc.wait()
+    reader.join()
+    return "".join(chunks)
 
 
 BLOCK_TIME = re.compile(r"^running time:\s*([0-9.]+)", re.M)
@@ -167,15 +214,15 @@ def parse_progress(out: str) -> list[tuple[float, float]]:
 
 def run_one(exe: str, name: str, threads: int, targets: tuple[float, ...],
             info_freq: int | str, max_seconds: int, extra: tuple[str, ...] = (),
-            pre: tuple[str, ...] = ()) -> dict:
-    script = build_script(name, threads, min(targets), info_freq, max_seconds, extra, pre)
+            pre: tuple[str, ...] = (), timed: bool = False) -> dict:
+    script = build_script(name, threads, min(targets), info_freq, max_seconds, extra, pre, timed)
     proc = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, cwd=ROOT)
     rss: dict = {}
     sampler = threading.Thread(target=peak_rss_sampler, args=(proc, rss), daemon=True)
     sampler.start()
     t0 = time.monotonic()
-    out, _ = proc.communicate(script)
+    out = proc.communicate(script)[0] if timed else drive(proc, script, max_seconds)
     wall = time.monotonic() - t0
     sampler.join(timeout=2)
 
@@ -225,7 +272,11 @@ def markdown(rows: list[dict], targets: tuple[float, ...], meta: dict) -> str:
            f"same trees (black-box, via `tests/pio_compare`)",
            f"- \"not reached\" means the run hit the `--max-seconds {meta.get('max_seconds', '')}` "
            f"wall-clock cap before the target, not that the solve failed or stalled; raise the cap "
-           f"to measure that row\n",
+           f"to measure that row",
+           f"- the solve: `{meta.get('solve', 'go')}`"
+           + (" (the accuracy solve the viewer runs, #635; results from before #635 used a timed `go` "
+              "and are not comparable)" if meta.get("solve", "go") == "go" else
+              " (`--timed`: not the accuracy solve the viewer runs)") + "\n",
            "| " + " | ".join(head) + " |",
            "|" + "---|" * len(head)]
     for r in rows:
@@ -249,6 +300,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--info-freq", type=lambda s: s if s == "auto" else int(s), default=DEFAULT_INFO_FREQ)
     ap.add_argument("--max-seconds", type=int, default=300,
                     help="per-run cap; 0 means no cap (default 300)")
+    ap.add_argument("--timed", action="store_true",
+                    help="solve with `go <max-seconds> seconds`, as the bench did before #635: not the "
+                         "accuracy solve the viewer runs, so its times are not comparable to the default's")
     ap.add_argument("--include-25bb", action="store_true",
                     help="also run the 25bb fixture (several GB, minutes per run)")
     ap.add_argument("--include-preflop", action="store_true",
@@ -288,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
                                   capture_output=True, text=True).stdout.strip().splitlines()[-1],
         "info_freq": args.info_freq,
         "max_seconds": args.max_seconds,
+        "solve": f"go {args.max_seconds} seconds" if args.timed and args.max_seconds else "go",
         "extra": args.extra,
         "pre_build": args.pre_build,
     }
@@ -299,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
                   end="", flush=True)
             r = run_one(args.exe, name, threads, targets, args.info_freq, args.max_seconds,
                         tuple(c.strip() for c in args.extra.split(";") if c.strip()),
-                        tuple(c.strip() for c in args.pre_build.split(";") if c.strip()))
+                        tuple(c.strip() for c in args.pre_build.split(";") if c.strip()), args.timed)
             rows.append(r)
             if r["error"]:
                 print(f" {r['error']}")

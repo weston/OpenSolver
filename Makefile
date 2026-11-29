@@ -68,6 +68,7 @@ test: solver build/test_eval build/test_range build/test_categories build/test_s
 	python3 tests/test_tree_builder.py
 	python3 tests/test_packaging.py
 	python3 tests/test_jobs.py ./solver
+	python3 tests/test_bench.py ./solver
 	python3 tests/test_preflop.py ./solver
 	python3 tests/test_upi.py ./solver
 	python3 viewer/test_server.py ./solver
@@ -105,6 +106,7 @@ test-big: solver build/test_eval build/test_range build/test_categories build/te
 	python3 tests/test_tree_builder.py
 	python3 tests/test_packaging.py
 	python3 tests/test_jobs.py ./solver
+	python3 tests/test_bench.py ./solver
 	python3 tests/test_preflop.py ./solver
 	python3 tests/test_upi.py ./solver --big
 	python3 viewer/test_server.py ./solver

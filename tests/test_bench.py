@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Tests for bench/run.py, the time-to-accuracy harness: it measures the solve the viewer runs (#635).
+usage: python3 tests/test_bench.py [./solver]"""
+
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(REPO, "bench"))
+import run as bench  # noqa: E402
+
+FAILS = []
+
+
+def check(cond, msg):
+    print(("  ok: " if cond else "  FAIL: ") + msg)
+    if not cond:
+        FAILS.append(msg)
+
+
+def main():
+    exe = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO, "solver"))
+    print("[bench scripts]")
+    plain = bench.build_script("river", 2, 0.002, 5, 300).splitlines()
+    timed = bench.build_script("river", 2, 0.002, 5, 300, timed=True).splitlines()
+    check([l for l in plain if l.startswith("go")] == ["go"] and plain[-len(bench.TAIL):] == list(bench.TAIL),
+          "the solve is a plain go, the accuracy solve the viewer runs (a timed go is not one)")
+    check([l for l in timed if l.startswith("go")] == ["go 300 seconds"] and
+          [l for l in plain if not l.startswith("go")] == [l for l in timed if not l.startswith("go")],
+          "--timed sends go <max-seconds> seconds, as before, and nothing else changes")
+
+    print("[bench runs]")
+    # the river reaches 0.2% of the pot: a plain go stops by itself, the answers after it are read
+    done = bench.run_one(exe, "river", 2, (0.01, 0.002), 5, 300)
+    check(done["error"] is None and done["reached"]["0.002"] is not None and done["iterations"] > 0 and
+          done["wall_seconds"] < 60,
+          f"a plain go solves to the target and stops ({done['iterations']} iterations, {done['wall_seconds']} s)")
+    # deep to a target it cannot reach in a second: the cap is a stop, after which show_iters still answers
+    start = time.monotonic()
+    capped = bench.run_one(exe, "deep", 2, (1e-6,), 5, 1)
+    took = time.monotonic() - start
+    check(capped["error"] is None and capped["reached"]["1e-06"] is None and capped["iterations"] > 0 and
+          capped["final_exploitability"] == capped["final_exploitability"] and took < 30,
+          f"--max-seconds stops a plain go, and its iterations and last report are read "
+          f"({capped['iterations']} iterations, {took:.1f} s)")
+    # a build that fails: go never starts, and the run ends at once with the error, not at the cap
+    start = time.monotonic()
+    failed = bench.run_one(exe, "river", 2, (0.002,), 5, 300, pre=("clear_lines",))
+    took = time.monotonic() - start
+    check(failed["error"] is not None and took < 30,
+          f"a solve that never starts ends the run at once ({failed['error']}, {took:.1f} s)")
+
+    if FAILS:
+        print(f"{len(FAILS)} FAILED")
+        return 1
+    print("ALL PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

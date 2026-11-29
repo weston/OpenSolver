@@ -109,7 +109,9 @@ documentation; contains no PioSOLVER code.
   per-turn rows (#328, #335), per hand class (handsEV, #337) with a table and 13×13 grid (#340, #344), and
   per-combo Full CSVs (#347); Study's **Report…** runs one at the current node (#332).
 - `bench/run.py` time-to-exploitability harness over a suite of clean-room trees, plus
-  `bench/where-the-time-goes.md`, the measured cost map to read before doing performance work.
+  `bench/where-the-time-goes.md`, the measured cost map to read before doing performance work. It
+  solves with a plain `go`, the accuracy solve the viewer runs, and keeps its time cap with a `stop`
+  (#635); `--timed` is the `go <seconds> seconds` it sent before, not comparable.
 - **Flop subsets of our own** (`flops/wsolver_10.txt` to `_200.txt`) for preflop trees and the job
   queue, and the tool that makes them (`tools/flop_subsets.cpp`, `make flop-subsets`). Flops and weights
   are chosen so that who is ahead on the flop, the turn and the river, hand class against hand class,

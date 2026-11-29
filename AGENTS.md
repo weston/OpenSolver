@@ -132,6 +132,10 @@ The solve is a plain `go` with the tightest target: the accuracy solve the viewe
 averaging, bfloat16 regrets on the GPU, late pairs and equity prior (#635). `--max-seconds` (default 300) is
 kept by a `stop`. `--timed` sends `go <max-seconds> seconds` instead, as the bench did before #635: that is
 not an accuracy solve, so numbers from before #635 (and `--timed` ones) are not comparable to the default's.
+The suite's trees are plain `build_tree` (full rivers), where the two solves take the same path: sampled
+averaging and what comes with it are for Smart trees. `--trees hunl_3bp_medium,hunl_srp_medium` are the
+viewer's HUNL spots built as it builds them by default (Medium: `smart_rivers prune_rare auto_flop_order
+sqrt_flop_opening`), the tree and solve its users get.
 
 Reading the numbers:
 - Times are to the first report at or below the target, so `set_info_freq` (default 5) bounds how far

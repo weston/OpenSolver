@@ -58,6 +58,9 @@ HUNL_PRESETS = {
     "hunl_srp_mono": "HUNL SRP",
     "hunl_3bp": "HUNL 3BP",
     "hunl_3bp_extra": "HUNL 3BP",
+    # built as the viewer builds them by default, Medium (#635): the tree and solve its users get
+    "hunl_3bp_medium": "HUNL 3BP",
+    "hunl_srp_medium": "HUNL SRP",
 }
 
 
@@ -73,7 +76,11 @@ def preset_setup(name: str) -> list[str]:
     if name == "hunl_3bp_extra":
         for key in ("flop_bet", "flop_bet_ip"):
             config[key] += ",50"
-    return setup_from_body(config)[0]
+    setup = setup_from_body(config)[0]
+    if name.endswith("_medium"):  # Smart rivers, prune_rare, the IP-first order and square-root opening
+        from viewer.server import tree_build_command
+        setup.append(tree_build_command("build_tree", True))
+    return setup
 
 
 def tree_names() -> list[str]:

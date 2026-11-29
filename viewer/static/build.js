@@ -10,6 +10,7 @@ import { drawChart } from "./chart.js";
 import { openLibrary } from "./library.js";
 import { STREETS, renderSizes, readSizes, validateSizes as validateSizeTable } from "./sizes.js";
 import { chipsToBb100 } from "./preflop.js";
+import { CHIPS } from "./preflop_spots.js";
 import { mountSpotPicker, detachLine, attachLine } from "./spotpicker.js";
 
 const $ = (id) => document.getElementById(id);
@@ -153,11 +154,13 @@ class RangeEditor {
 
 /* ------------------------------------------------------------------ board picker */
 
+/** The flop's three slots. A spot saved with a turn or river shows those cards too, to remove; the picker
+ *  only ever adds flop cards. */
 function drawBoard() {
   const slots = $("board-slots");
   slots.textContent = "";
-  for (let i = 0; i < 5; i++) {
-    if (i === 3 || i === 4) slots.appendChild(el("span", "sep"));
+  for (let i = 0; i < Math.max(3, board.length); i++) {
+    if (i >= 3) slots.appendChild(el("span", "sep"));
     if (board[i]) {
       const c = cardEl(board[i], "lg");
       c.title = "Remove " + board[i];
@@ -165,16 +168,17 @@ function drawBoard() {
       slots.appendChild(c);
     } else {
       const ph = el("span", "pc lg placeholder");
-      ph.appendChild(el("span", "r", i < 3 ? "F" : i === 3 ? "T" : "R"));
-      ph.title = i < 3 ? "flop" : i === 3 ? "turn (optional)" : "river (optional)";
+      ph.appendChild(el("span", "r", "F"));
+      ph.title = "flop";
       slots.appendChild(ph);
     }
   }
   document.querySelectorAll("#deck button").forEach((b) => {
     const picked = board.includes(b.dataset.card);
     b.classList.toggle("picked", picked);
-    b.classList.toggle("used", !picked && board.length >= 5);
+    b.classList.toggle("used", !picked && board.length >= 3);
   });
+  syncNext();
 }
 
 function buildDeck() {
@@ -188,16 +192,29 @@ function buildDeck() {
     b.append(el("span", null, r), el("small", null, GLYPH[s]));
     b.title = card;
     b.onclick = () => {
+      if (boardDue) { board = []; boardDue = false; }  // the dimmed flop was the ranges before: a new one starts here
       const i = board.indexOf(card);
       if (i >= 0) board.splice(i, 1);
-      else if (board.length < 5) board.push(card);
+      else if (board.length < 3) board.push(card);
+      if (board.length >= 3) boardDue = false;
       boardChanged();
+      if (i < 0 && board.length === 3) $("tree-board-picker").hidePopover();  // the flop is complete
     };
     deck.appendChild(b);
   }
 }
 
 function boardChanged() { drawBoard(); saveForm(); }
+
+/* The next step is the accent button: the board after the ranges change (a preset line reaching a flop),
+ * then Build & solve, then Browse once the solve is done. */
+let boardDue = false, solvedNow = false;
+function syncNext() {
+  const due = boardDue || board.length < 3;
+  document.querySelector(".tree-board").classList.toggle("due", due);
+  $("board-select").classList.toggle("primary", due);
+  $("btn-solve").classList.toggle("primary", !due && !solvedNow);
+}
 
 /* ------------------------------------------------------------------ form */
 
@@ -206,10 +223,11 @@ const sizesBody = () => $("sizes-body");
 function readForm() {
   const f = {
     range_oop: editors.OOP.value(), range_ip: editors.IP.value(), board: board.join(""),
-    pot: Number($("f-pot").value), stack: Number($("f-stack").value),
+    pot: Number($("f-pot").value), stack: Number($("f-stack").value), big_blind: Number($("f-bb").value),
     allin_threshold: Number($("f-allin-threshold").value), add_allin_limit: Number($("f-allin-limit").value),
   };
   Object.assign(f, readSizes(sizesBody()));
+  f.cap_allin = $("f-cap-allin").checked;
   const extra = [...pioExtra];
   const merge = $("f-merge-similar").checked;
   const threshold = $("f-merge-threshold").value;
@@ -281,16 +299,18 @@ function applyForm(f) {
   editors.OOP.setText(f && f.range_oop != null ? f.range_oop : DEFAULTS.OOP, true, false);
   editors.IP.setText(f && f.range_ip != null ? f.range_ip : DEFAULTS.IP, true, false);
   board = f && typeof f.board === "string" ? cleanBoard(f.board) : [...DEFAULTS.board];
+  boardDue = false;
   if (f && f.accuracy != null && Number.isFinite(Number(f.accuracy))) {
     $("f-accuracy").value = f.accuracy;
     prefs.set("accuracy", $("f-accuracy").value);  // 3. as typing does: an opened spot survives a reload (#384)
   }
   if (f) {
     const set = (id, v) => { if (v != null && Number.isFinite(v)) $(id).value = v; };
-    set("f-pot", f.pot); set("f-stack", f.stack);
+    set("f-pot", f.pot); set("f-stack", f.stack); set("f-bb", f.big_blind ?? 100);
     set("f-allin-threshold", f.allin_threshold); set("f-allin-limit", f.add_allin_limit);
   }
   renderSizes(sizesBody(), STREETS, f || {});
+  $("f-cap-allin").checked = f?.cap_allin !== false;
   let mergeFlag, threshold;
   pioExtra = [];
   const extra = Array.isArray(f?.pio_extra) ? f.pio_extra.map(String) : [];
@@ -322,6 +342,7 @@ function validateSizes() { return validateSizeTable(sizesBody()); }
 const NUMBER_FIELDS = {
   "f-pot": ["Pot (a whole number of chips, at least 1)", (v) => Number.isInteger(v) && v >= 1],
   "f-stack": ["Effective stack (a whole number of chips, at least 1)", (v) => Number.isInteger(v) && v >= 1],
+  "f-bb": ["Big blind (a whole number of chips, at least 1)", (v) => Number.isInteger(v) && v >= 1],
   "f-allin-threshold": ["All-in threshold (above 0)", (v) => v > 0],
   "f-allin-limit": ["Add all-in below (0 or more)", (v) => v >= 0],
   "f-merge-threshold": ["Merge threshold (0 or more)", (v) => v >= 0],
@@ -420,16 +441,22 @@ function seatTitles(oop, ip) {
 /** A heads-up flop from the preflop line: its ranges, pot and stack into the form; the board and the
  *  sizes stay. */
 function applyPreflopSpot(o, set) {
+  const before = editors.OOP.value() + "|" + editors.IP.value();
   editors.OOP.setText(o.range_oop, true, false);
   editors.IP.setText(o.range_ip, true, false);
+  // new ranges (not the same line again, as on a reload): the flop is what to pick next
+  if (editors.OOP.value() + "|" + editors.IP.value() !== before) boardDue = true;
   editors.OOP.source = `${set.name}/${o.label} ${o.oop}`;
   editors.IP.source = `${set.name}/${o.label} ${o.ip}`;
   seatTitles(o.oop, o.ip);
   $("f-pot").value = o.pot;
   $("f-stack").value = o.stack;
+  $("f-bb").value = CHIPS;  // the preflop line's chips (preflop_spots.js)
   checkNumber("f-pot");
   checkNumber("f-stack");
+  checkNumber("f-bb");
   saveForm();
+  syncNext();
 }
 
 function rangeEdited() {
@@ -522,7 +549,7 @@ function buildForm() { return { ...readForm(), smart_tree: smartTree() }; }
 async function build(willSolve = false) {
   if (!validateSizes()) { info("Fix the highlighted sizes: 33 (% pot), 2e (geometric), 3x (raises only), a (all-in).", true); return false; }
   if (board.length < 3) { info("Pick at least a flop (3 cards).", true); return false; }
-  const bad = badNumbers(["f-pot", "f-stack", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
+  const bad = badNumbers(["f-pot", "f-stack", "f-bb", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
   if (bad.length) { info(`Fix ${bad.join(", ")}.`, true); return false; }
   const f = buildForm();
   setBusy(true, "Generating the tree…");
@@ -662,10 +689,18 @@ export function updateProgress(st, series, rootPot, bb = 0) {
     drawChart($("chart"), series, pot, useTarget ? Number($("f-accuracy").value) : null);
   }
   const last = series && series.length ? series[series.length - 1] : null;
+  const stage = st?.stability_stage ?? 0;
+  const hasResult = st?.tree && st.iters > 0 && last;
+  const reachedAccuracy = hasResult && !st.partial && st.solver_status === "stopped (required accuracy reached)";
+  // the Browse button: there once a tree is built, the main button once its solve is done
+  const solved = !solving && !busy && !solveStarting && hasResult && (stage === 3 || reachedAccuracy);
+  const browse = $("btn-to-study");
+  browse.classList.toggle("hidden", !treeReady);
+  browse.classList.toggle("primary", !!solved);
+  browse.classList.toggle("ready", !!solved);
+  solvedNow = !!solved;
+  syncNext();
   if (!busy && !solveStarting) {
-    const stage = st?.stability_stage ?? 0;
-    const hasResult = st?.tree && st.iters > 0 && last;
-    const reachedAccuracy = hasResult && !st.partial && st.solver_status === "stopped (required accuracy reached)";
     if (stage === 3 || reachedAccuracy) paintSolveBar("done", 3);
     else if (solving && !st.suspended) paintSolveBar("running", stage);
     else if (hasResult || st?.suspended) paintSolveBar("paused", stage);
@@ -719,6 +754,7 @@ export function initBuild({ built }) {
     for (const r of RANKS) for (const s of SUITS) deck.push(r + s);
     board = [];
     while (board.length < 3) { const c = deck[Math.floor(Math.random() * deck.length)]; if (!board.includes(c)) board.push(c); }
+    boardDue = false;
     boardChanged();
   };
   $("f-merge-similar").oninput = () => {
@@ -755,7 +791,7 @@ export function treeLoadedElsewhere() { builtSig = null; markDirty(); }
 // The Build form as a tree config for the job queue (#196): everything but the board, which each job sets.
 export function currentTree(withBoard = false) {
   if (!validateSizes()) throw new Error("Fix the highlighted sizes on the Tree tab first.");
-  const bad = badNumbers(["f-pot", "f-stack", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
+  const bad = badNumbers(["f-pot", "f-stack", "f-bb", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
   if (bad.length) throw new Error(`Fix ${bad.join(", ")} on the Tree tab first.`);
   const f = readForm();
   if (!f.range_oop || !f.range_ip) throw new Error("Set both ranges on the Tree tab first.");

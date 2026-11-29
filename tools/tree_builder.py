@@ -69,10 +69,13 @@ Size lists separate entries with commas, spaces or both, and mix these forms:
   NeP, eP     Ne, but at most P% of the pot (`2e75`: 2e or 75%, whichever is smaller).
   Nx          raise by N times the increment faced: mine + N * (facing - mine). Facing a
               bet that is N times the bet; facing 96 -> 240, `2.5x` is 456. Raise lists only.
+  Nbb         N big blinds (BigBlind chips each, below): a bet of N big blinds, or a raise of
+              N big blinds over the bet faced (facing + N * BigBlind). With RaiseCap it builds
+              fixed-limit trees: `1bb` on the flop, `2bb` on the turn and river, cap 4 (#661).
   a           the all-in. (A malformed entry ending in `a`, such as `2e.a`, is also read
               as the all-in, as PioViewer does.)
 
-  e.g. `33, 75, 2e, 2e50, 3x, a`.
+  e.g. `33, 75, 2e, 2e50, 3x, 2bb, a`.
 
 Applied in this order at each decision:
   1. the sizes above (at a raise cap, only the `a` entries);
@@ -88,6 +91,7 @@ Applied in this order at each decision:
      put in (pot + size - invested).
 
 Other settings:
+  * BigBlind#N (ours): chips in a big blind, for Nbb sizes; 100 when absent.
   * UseUnifiedRaiseAfterRaise#True with UnifiedRaiseAfterRaise: once anyone has raised (a bet
     over a bet) anywhere earlier in the hand, raises use these sizes instead of RaiseSize.
   * CapEnabled#True with CapPerStreet#F\\nT\\nR: on that street the N-th bet or raise can
@@ -95,6 +99,9 @@ Other settings:
   * <Street>Config[IP].RaiseCap#N (ours): N bets and raises in total, counting both players
     (the smaller of the two players' values); after that only a configured all-in (an `a`
     entry, or AddAllin whose gate passes) is still offered.
+  * <Street>Config[IP].CapAllin#True (ours): at that RaiseCap, a bet or raise the sizes would
+    make there is the all-in instead (the viewer's "last raise is all-in", #661). Unlike
+    CapPerStreet, nothing is added where no size asks for a bet or raise.
   * ForceOOPBet / ForceIPBet: that player has no check on the flop.
   * RemovedLines_2 / ExtraLines_2: PioViewer's hand edits, action paths such as
     `Check, Bet 2e50, Raise 50` joined by a literal `\\\\0`. A removed path drops the action it
@@ -117,6 +124,7 @@ class SizeSpec:
     pct    value% of the pot (bet) or of pot_if_called (raise)
     geo    geometric over `value` streets (None: the streets remaining), counting this one
     mult   raise to `value` times the bet faced (raise lists only)
+    bb     `value` big blinds on top of the bet faced (or of what is in, for a bet)
     allin  the all-in
     """
     kind: str
@@ -166,6 +174,14 @@ def parse_size(part: str, chips: bool = False) -> SizeSpec:
         return SizeSpec("mult", mult, text=token)
     if chips and re.fullmatch(r"\d+c", token):
         return SizeSpec("chips", Decimal(token[:-1]), text=token)
+    if token.endswith("bb"):
+        try:
+            blinds = Decimal(token[:-2])
+        except InvalidOperation:
+            raise ValueError(f"bad size in big blinds {part!r} (want Nbb)")
+        if not blinds.is_finite() or blinds <= 0:
+            raise ValueError(f"bad size in big blinds {part!r} (want N > 0)")
+        return SizeSpec("bb", blinds, text=token)
     try:
         pct = Decimal(token)
     except InvalidOperation:
@@ -173,9 +189,9 @@ def parse_size(part: str, chips: bool = False) -> SizeSpec:
             # A malformed entry ending in `a` is the all-in to PioViewer: one corpus config's `15,2e.a`
             # builds exactly as `15,a` (#313).
             return SizeSpec("allin", text="allin")
-        raise ValueError(f"bad size {part!r} (want a percentage, Ne, Nx or a)")
+        raise ValueError(f"bad size {part!r} (want a percentage, Ne, Nx, Nbb or a)")
     if pct < 0 or not pct.is_finite():
-        raise ValueError(f"bad size {part!r} (want a percentage, Ne, Nx or a)")
+        raise ValueError(f"bad size {part!r} (want a percentage, Ne, Nx, Nbb or a)")
     return SizeSpec("pct", pct, text=token)
 
 
@@ -197,12 +213,16 @@ class StreetConfig:
     raise_cap: int | None = None
     # PioViewer's CapPerStreet: at the cap the all-in is offered even if no size asks for it
     cap_allin: bool = False
+    # CapAllin (ours, #661): at the cap a bet or raise the sizes would make is the all-in instead
+    cap_convert: bool = False
 
 
 @dataclass
 class Config:
     pot: int = 0
     stack: int = 0
+    # BigBlind (ours): chips in a big blind, for Nbb sizes (#661)
+    big_blind: int = 100
     allin_threshold: Decimal = Decimal(100)
     add_allin_max_pot_mult: Decimal = Decimal("inf")
     # MergeSimilarBets: percentage points of the pot within which sizes merge (None: off)
@@ -267,6 +287,10 @@ def parse_config(text: str) -> Config:
             cfg.pot = int(value)
         elif key == "EffectiveStacks":
             cfg.stack = int(value)
+        elif key == "BigBlind":
+            cfg.big_blind = int(value)
+            if cfg.big_blind < 1:
+                raise ValueError(f"bad BigBlind {value!r} (want a whole number of chips, at least 1)")
         elif key == "AllinThreshold":
             cfg.allin_threshold = Decimal(value)
         elif key == "AddAllinOnlyIfLessThanThisTimesThePot":
@@ -317,6 +341,8 @@ def parse_config(text: str) -> Config:
                 sc.raise_ = _sizes(value, field_name)
             elif field_name == "AddAllin":
                 sc.add_allin = value.strip().lower() == "true"
+            elif field_name == "CapAllin":
+                sc.cap_convert = value.strip().lower() == "true"
             elif field_name == "RaiseCap":
                 try:
                     sc.raise_cap = int(value)
@@ -364,7 +390,7 @@ def _street_cap(cfg: Config, street: int) -> int | None:
 
 
 def _size_total(spec: SizeSpec, *, geo_streets: int, mine: int, facing: int,
-                pot: int, pot_if_called: int, allin: int) -> int | None:
+                pot: int, pot_if_called: int, allin: int, big_blind: int = 100) -> int | None:
     """The not-yet-clamped total a size entry asks for (None: not computable here)."""
     # The total is rounded, not the increment (#313: 925 + 33% x 5550 = 2756.5 -> 2756).
     if spec.kind == "pct":
@@ -397,6 +423,8 @@ def _size_total(spec: SizeSpec, *, geo_streets: int, mine: int, facing: int,
         return allin
     if spec.kind == "chips":
         return _round(max(mine, facing) + spec.value)  # a hand edit's `Nc`: N chips on top
+    if spec.kind == "bb":
+        return _round(max(mine, facing) + spec.value * big_blind)  # N big blinds on top (#661)
     raise ValueError(f"unknown size kind {spec.kind!r}")
 
 
@@ -451,7 +479,7 @@ def _aggressive_options(cfg: Config, node: Node) -> list[tuple[int, frozenset[st
             continue  # at the cap only a configured all-in survives (plus call/fold)
         total = _size_total(spec, geo_streets=len(STREETS) - node.street, mine=mine,
                             facing=facing, pot=pot, pot_if_called=pot_if_called,
-                            allin=allin)
+                            allin=allin, big_blind=cfg.big_blind)
         if total is not None:
             opts.append((total, spec.text))
 
@@ -460,7 +488,7 @@ def _aggressive_options(cfg: Config, node: Node) -> list[tuple[int, frozenset[st
     if facing > mine:
         opts = [(max(t, 2 * facing - mine), lab) for t, lab in opts]
 
-    if capped and sc.cap_allin:
+    if capped and (sc.cap_allin or (sc.cap_convert and specs and not no_donk_lead)):
         opts.append((allin, "allin"))
 
     # A bet/raise that gets past the threshold is replaced by the all-in. Strictly past: a 5e river
@@ -542,7 +570,7 @@ def _children(cfg: Config, node: Node) -> list[tuple[int, Node | None, bool]]:
             spec = parse_size(extra[len(verb):], chips=True)
             total = _size_total(spec, geo_streets=len(STREETS) - node.street, mine=mine, facing=facing,
                                 pot=cfg.pot + mine + facing, pot_if_called=cfg.pot + 2 * matched,
-                                allin=cfg.stack)
+                                allin=cfg.stack, big_blind=cfg.big_blind)
             if total is not None and total > matched:
                 options.append((min(total, cfg.stack), frozenset({spec.text})))
     for total, labs in sorted(options):

@@ -544,7 +544,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
         if (why.find("memory") != std::string::npos) continue;
         break;
       }
-      share = s;
+      share = hybrid->share_taken(s);
       solver_->subtrees = hybrid.get();
       pause_requests_.sync_regrets = [&] { hybrid->publish(*tree_); };
       hybrid_generation = pause_requests_.generation;

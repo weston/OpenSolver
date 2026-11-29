@@ -125,6 +125,16 @@ Metal& metal() {
   static Metal result;
   return result;
 }
+// The kernels index in 32 bits: the most a record's offset may reach. For tests (#636):
+// WSOLVER_METAL_INDEX_LIMIT=<floats> puts it lower, so a small tree meets the checks a large one does.
+uint64_t index_limit() {
+  static const uint64_t limit = [] {
+    const char* v = std::getenv("WSOLVER_METAL_INDEX_LIMIT");
+    const unsigned long long x = v ? std::strtoull(v, nullptr, 10) : 0;
+    return x > 0 && x < UINT32_MAX ? uint64_t(x) : uint64_t(UINT32_MAX);
+  }();
+  return limit;
+}
 struct MetalRows {
   unsigned slot = 0;
   bool copied = false;
@@ -362,8 +372,11 @@ class PostflopSolve final : public MetalSolve {
     stride = (std::max(g.num_hands(0), g.num_hands(1)) + 31) & ~size_t(31);
     state_bytes = roots ? 0 : g.storage_floats * sizeof(float);
     const size_t pairs = size_t(g.num_hands(0)) * g.num_hands(1);
-    if (!g.num_hands(0) || !g.num_hands(1) || g.nodes.size() * stride > UINT32_MAX || g.storage_floats > UINT32_MAX ||
-        pairs * g.allins.size() > UINT32_MAX)
+    // The records' fields are 32-bit: node ids (twice over in the level lists), the equity tables, and the whole
+    // tree's rows. The value rows and reaches are checked as packed (pack_nodes), and a hybrid's rows by its owner
+    // (MetalSubtrees): what the device holds, not the tree (#636), whose nodes x stride once stood for both.
+    if (!g.num_hands(0) || !g.num_hands(1) || 2 * uint64_t(g.nodes.size()) + 1 > UINT32_MAX ||
+        (!roots && g.storage_floats > index_limit()) || pairs * g.allins.size() > UINT32_MAX)
       throw std::runtime_error("tree exceeds Metal index limits");
     if (2 * g.nodes.size() * sizeof(TraversalNode) > available)
       throw std::runtime_error("Metal workspace exceeds available memory");
@@ -617,7 +630,7 @@ class PostflopSolve final : public MetalSolve {
         showdown[i] = showdown[n.first_child];
     }
     const unsigned reach_stride[] = {unsigned(g.num_hands(0) + 31) & ~31u, unsigned(g.num_hands(1) + 31) & ~31u};
-    unsigned reach_floats[] = {reach_stride[0], reach_stride[1]};
+    uint64_t reach_floats[] = {reach_stride[0], reach_stride[1]};  // 64-bit: checked against 32 once counted
     unsigned value_rows = 1;
     if (roots) {
       frontier.clear();
@@ -710,7 +723,7 @@ class PostflopSolve final : public MetalSolve {
               auto& offset = packed_nodes[a.child + k].reach_offset[p];
               offset = a.reach_offset[p];
               if (a.kind == Decision && a.actor == unsigned(p) && a.count > 1) {
-                offset = reach_floats[p];
+                offset = unsigned(reach_floats[p]);
                 reach_floats[p] += reach_stride[p];
               }
             }
@@ -783,6 +796,9 @@ class PostflopSolve final : public MetalSolve {
     size_t round_storage = (betting_rounds.size() + final_bets.size()) * sizeof(RiverRound) +
                            lead_check_rounds.size() * sizeof(PairedRiverRound) +
                            two_bet_rivers.size() * sizeof(TwoBetRiver);
+    // every value row and reach the kernels index (value_row * stride + h, reach_offset + h) in 32 bits
+    if (uint64_t(value_rows) * stride > index_limit() || std::max(reach_floats[0], reach_floats[1]) > index_limit())
+      throw std::runtime_error("tree exceeds Metal index limits");
     check_workspace(g, available, value_rows, size_t(reach_floats[0]) + reach_floats[1], deals_by_node.size(),
                     round_storage, batches.size(), equity_bytes);
     for (int p = 0; p < 2; ++p) {
@@ -1092,40 +1108,82 @@ class MetalSubtrees final : public SubtreeDevice {
  public:
   MetalSubtrees(GameTree& tree, uint64_t available, double share) : g(tree) {
     if (g.compressed) throw std::runtime_error("16-bit storage: the GPU's turn subtrees need float32 rows");
+    // Every turn subtree under a flop line's deal, with its rows: one range of storage each (the tree is filled
+    // depth first), what a copy brings back and what the kernels must reach in 32 bits.
+    struct Turn {
+      uint32_t node, k;
+      uint8_t card;
+      size_t lo = SIZE_MAX, hi = 0;
+      bool one_action[2] = {false, false};  // reads that player's shared row (#567)
+    };
+    vector<vector<Turn>> deals;
+    size_t shared_end[2] = {0, 0};
     for (uint32_t i = 0; i < g.nodes.size(); ++i) {
       const auto& n = g.nodes[i];
       if (n.kind != ANodeKind::Chance || n.board_len != 3 || g.chances[n.aux].flop_deal) continue;
-      const auto& ci = g.chances[n.aux];
-      for (int k = 0; k < n.num_children; ++k) {
-        // an even spread of the cards: k is the device's when floor((k + 1) * share) passes an integer
-        if (std::floor((k + 1) * share) == std::floor(k * share)) continue;
-        const uint32_t child = n.first_child + uint32_t(k);
+      auto& turns = deals.emplace_back();
+      for (uint32_t k = 0; k < n.num_children; ++k) {
+        const uint32_t child = n.first_child + k;
         if (g.nodes[child].kind != ANodeKind::Decision) continue;
-        index[child] = int(roots.size());
-        roots.push_back({child, ci.cards[k]});
-      }
-    }
-    if (roots.empty()) throw std::runtime_error("no turn subtrees for the GPU");
-    // Each subtree's rows are one range of storage (the tree is filled depth first): what a copy brings back.
-    for (const auto& [node, card] : roots) {
-      size_t lo = SIZE_MAX, hi = 0;
-      vector<uint32_t> stack{node};
-      while (!stack.empty()) {
-        const auto& n = g.nodes[stack.back()];
-        stack.pop_back();
-        if (n.kind == ANodeKind::Decision && !GameTree::shares_row(n)) {
-          lo = std::min<size_t>(lo, n.storage);
-          hi = std::max<size_t>(hi, n.storage + size_t(n.num_children) * g.num_hands(n.player));
+        Turn t{child, k, g.chances[n.aux].cards[k]};
+        vector<uint32_t> stack{child};
+        while (!stack.empty()) {
+          const auto& d = g.nodes[stack.back()];
+          stack.pop_back();
+          if (d.kind == ANodeKind::Decision && GameTree::shares_row(d)) {
+            t.one_action[d.player] = true;
+            shared_end[d.player] = d.storage + g.num_hands(d.player);
+          } else if (d.kind == ANodeKind::Decision) {
+            t.lo = std::min<size_t>(t.lo, d.storage);
+            t.hi = std::max<size_t>(t.hi, d.storage + size_t(d.num_children) * g.num_hands(d.player));
+          }
+          if (d.kind == ANodeKind::Decision || d.kind == ANodeKind::Chance)
+            for (uint32_t c = 0; c < d.num_children; ++c) stack.push_back(d.first_child + c);
         }
-        if (n.kind == ANodeKind::Decision || n.kind == ANodeKind::Chance)
-          for (uint32_t c = 0; c < n.num_children; ++c) stack.push_back(n.first_child + c);
+        turns.push_back(t);
       }
-      if (lo < hi) ranges.push_back({lo, hi - lo});
     }
+    // The GPU's are an even spread of each deal's cards: the k-th is the GPU's when floor((k + 1) * share) passes
+    // an integer. Rows past the kernels' 32-bit offsets cannot be the GPU's (#636): where some are, those subtrees
+    // stay on the CPU and the GPU takes more of the others, up to all, so that it has about `share` of the rows.
+    const uint64_t limit = index_limit() + 1;
+    auto fits = [&](const Turn& t) {
+      for (int p = 0; p < 2; ++p)
+        if (t.one_action[p] && shared_end[p] > limit) return false;
+      return t.lo >= t.hi || t.hi <= limit;
+    };
+    double total = 0, within = 0;
+    for (const auto& turns : deals)
+      for (const auto& t : turns) {
+        const double rows = t.lo < t.hi ? double(t.hi - t.lo) : 0.;
+        total += rows;
+        within += fits(t) ? rows : 0.;
+      }
+    const bool all_fit = within == total;
+    const double spread = all_fit ? share : std::min(1., share * total / std::max(within, 1.));
+    double taken = 0;
+    for (const auto& turns : deals) {
+      uint32_t j = 0;  // among this deal's subtrees that fit
+      for (const auto& t : turns) {
+        if (!fits(t)) continue;
+        const uint32_t k = all_fit ? t.k : j++;  // all_fit: the cards as before (#589), whatever the limit
+        if (std::floor((k + 1) * spread) == std::floor(k * spread)) continue;
+        index[t.node] = int(roots.size());
+        roots.push_back({t.node, t.card});
+        if (t.lo < t.hi) {
+          ranges.push_back({t.lo, t.hi - t.lo});
+          taken += double(t.hi - t.lo);
+        }
+      }
+    }
+    rows_share = all_fit || total <= 0 ? share : taken / total;
+    // the limit leaving the GPU next to nothing (the solve loop goes no lower than 5% either)
+    if (!all_fit && rows_share < 0.05) throw std::runtime_error("tree exceeds Metal index limits");
+    if (roots.empty()) throw std::runtime_error("no turn subtrees for the GPU");
     // what the 16-bit words hold, packed (set_precision): the GPU's rows, and the one-action rows its subtrees share
     for (auto [start, count] : ranges) layout.push_back({start, 0, count, false});
     for (const auto& n : g.nodes)
-      if (n.kind == ANodeKind::Decision && GameTree::shares_row(n) &&
+      if (n.kind == ANodeKind::Decision && GameTree::shares_row(n) && n.storage + g.num_hands(n.player) <= limit &&
           std::none_of(layout.begin(), layout.end(), [&](const Block& b) { return b.tree == n.storage; }))
         layout.push_back({n.storage, 0, size_t(n.num_children) * g.num_hands(n.player), true});
     std::sort(layout.begin(), layout.end(), [](const Block& a, const Block& b) { return a.tree < b.tree; });
@@ -1133,6 +1191,10 @@ class MetalSubtrees final : public SubtreeDevice {
       b.device = half_floats;
       half_floats += b.count;
     }
+    // The kernels index the rows in 32 bits (storage + a * hands + h), here the tree's own, bound in place: every row
+    // of the GPU's subtrees, and the one-action rows they read, must end within 2^32 floats (#636).
+    if (!layout.empty() && layout.back().tree + layout.back().count > limit)
+      throw std::runtime_error("tree exceeds Metal index limits");  // cannot be: the roots were chosen to fit
     @autoreleasepool {
       s = std::make_unique<PostflopSolve>(g, available, &roots);
       // The whole of the tree's rows is bound (each share's subtrees are spread through it), so a smaller share
@@ -1150,14 +1212,16 @@ class MetalSubtrees final : public SubtreeDevice {
                   m.dev.currentAllocatedSize + 2 * half_floats * sizeof(uint16_t) <= m.dev.recommendedMaxWorkingSetSize &&
                   half_floats <= UINT32_MAX;
       if (std::getenv("WSOLVER_HYBRID_DEBUG"))
-        std::fprintf(stderr, "GPU profile: hybrid, %zu turn subtrees, the tree's rows %s; 16-bit words %s (%.2f GB of %.2f)\n",
-                     roots.size(), copied ? "copied" : "bound in place", half_fits ? "where the solve has them" : "do not fit",
+        std::fprintf(stderr, "GPU profile: hybrid, %zu turn subtrees (%.1f%% of their rows%s), the tree's rows %s; 16-bit words %s (%.2f GB of %.2f)\n",
+                     roots.size(), 100 * rows_share, rows_share < share - 1e-9 || rows_share > share + 1e-9 ? ", within the index limit" : "",
+                     copied ? "copied" : "bound in place", half_fits ? "where the solve has them" : "do not fit",
                      half_need / 1e9, available / 1e9);
       check = m.buffer(4 * roots.size() * s->stride * sizeof(float));
     }
   }
   ~MetalSubtrees() override { finish(); }
 
+  double share_taken(double) const override { return rows_share; }
   int root(uint32_t node) const override {
     auto it = index.find(node);
     return it == index.end() ? -1 : it->second;
@@ -1426,6 +1490,7 @@ class MetalSubtrees final : public SubtreeDevice {
   const float* bound[2] = {nullptr, nullptr};
   size_t bound_floats = 0;
   vector<std::pair<size_t, size_t>> ranges;  // the GPU's subtrees' rows in storage: start, floats
+  double rows_share = 0;                     // of the turn subtrees' rows: the share asked for where they all fit
   bool copied = false;                       // the rows are a copy (the tree's arrays could not be bound)
   id<MTLBuffer> float_r = nil, float_s = nil;  // the tree's rows (or their copy)
   id<MTLBuffer> half_r = nil, half_s = nil;    // bfloat16 regrets, fp16 sums of the GPU's rows, packed: while compact

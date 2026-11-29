@@ -150,6 +150,9 @@ class SubtreeDevice {
   // iteration 2 runs the device's passes alone, then the CPU's turns.
   virtual bool times_passes() const { return false; }
   virtual double pass_seconds() { return 0; }
+  // The share of the turn subtrees it took for `asked`: less where it could not take them all (Metal's 32-bit
+  // offsets, #636), and what the solve times and reports it by.
+  virtual double share_taken(double asked) const { return asked; }
 };
 
 class Solver {

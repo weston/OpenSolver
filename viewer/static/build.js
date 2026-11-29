@@ -204,12 +204,17 @@ function buildDeck() {
 function boardChanged() { drawBoard(); saveForm(); }
 
 /* The next step is the accent button: the board after the ranges change (a preset line reaching a flop),
- * then Build & solve, then Browse once the solve is done. */
-let boardDue = false, solvedNow = false;
+ * then Build & solve, then Browse once the solve is done, and Build & solve again once the form no longer
+ * matches the tree built (formChanged): Browse would show the old one. */
+let boardDue = false, solvedNow = false, formChanged = false;
 function syncNext() {
   const due = boardDue || board.length < 3;
   document.querySelector(".tree-board").classList.toggle("due", due);
-  $("btn-solve").classList.toggle("primary", !due && !solvedNow);
+  $("btn-solve").classList.toggle("primary", !due && (!solvedNow || formChanged));
+  const browse = $("btn-to-study"), next = solvedNow && !formChanged;
+  browse.classList.toggle("ghost", !next);
+  browse.classList.toggle("primary", next);
+  browse.classList.toggle("ready", next);
 }
 
 /* ------------------------------------------------------------------ form */
@@ -490,8 +495,10 @@ function syncResume() {
 
 function markDirty() {
   const tag = $("build-state");
+  const same = !!builtSig && builtSig === sig(buildForm());
+  formChanged = !!builtSig && !same;
+  syncNext();
   if (!builtSig) { tag.textContent = "not built"; tag.className = "tag"; return; }
-  const same = builtSig === sig(buildForm());
   tag.textContent = same ? "built" : "changed — rebuild";
   tag.className = same ? "tag ok" : "tag";
 }
@@ -690,13 +697,9 @@ export function updateProgress(st, series, rootPot, bb = 0) {
   const reachedAccuracy = hasResult && !st.partial && st.solver_status === "stopped (required accuracy reached)";
   // the Browse button: there once a tree is built, the main button once its solve is done
   const solved = !solving && !busy && !solveStarting && hasResult && (stage === 3 || reachedAccuracy);
-  const browse = $("btn-to-study");
-  browse.classList.toggle("hidden", !treeReady);
-  browse.classList.toggle("ghost", !solved);
-  browse.classList.toggle("primary", !!solved);
-  browse.classList.toggle("ready", !!solved);
+  $("btn-to-study").classList.toggle("hidden", !treeReady);
   solvedNow = !!solved;
-  syncNext();
+  syncNext();   // Browse's accent too
   if (!busy && !solveStarting) {
     if (stage === 3 || reachedAccuracy) paintSolveBar("done", 3);
     else if (solving && !st.suspended) paintSolveBar("running", stage);
@@ -752,7 +755,9 @@ export function initBuild({ built }) {
     $("f-merge-threshold").disabled = !$("f-merge-similar").checked;
     checkNumber("f-merge-threshold");
   };
-  document.querySelector(".tree-form").addEventListener("input", () => { validateSizes(); saveForm(); });
+  // the sizes, and the pot, stack, blind and all-in fields beside the board (outside .tree-form)
+  for (const part of document.querySelectorAll(".tree-form, .tree-basics"))
+    part.addEventListener("input", () => { validateSizes(); saveForm(); });
   $("f-accuracy").addEventListener("input", () => { prefs.set("accuracy", $("f-accuracy").value); markSpot(); });
   let acc = prefs.get("accuracy", null);
   if (acc != null && !Number.isFinite(Number(acc))) acc = null;  // a damaged pref, not "[object Object]" (#392)

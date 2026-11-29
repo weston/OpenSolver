@@ -4,7 +4,8 @@
 Usage: python3 viewer/test_device_bench.py [path-to-solver]
 
 - the recommendation picks the device with the smaller total time, and keeps the current one when
-  the two are within 5%;
+  it is within 5%; the CPU and GPU together count where they were timed, with the CPU's time on a
+  turn tree (which they solve on the CPU);
 - the benchmark refuses to start without a GPU, or while the main tree is solving;
 - with a GPU: a run over a small tree times both devices in its own solver, leaves the main
   solver's tree and device alone, recommends one, and Cancel stops a run;
@@ -15,7 +16,9 @@ Usage: python3 viewer/test_device_bench.py [path-to-solver]
 - a tree larger than the GPU takes (the solver's show_gpu) goes to the CPU;
 - the benchmark steps aside for a solve on the main tree: a manual run stops with a note, a background
   run waits, and under Auto with no profile it runs by itself once nothing solves;
-- switching to Auto with a tree built picks a device for it.
+- switching to Auto with a tree built picks a device for it;
+- a flop tree goes to the CPU and GPU together, or to the GPU or CPU alone, by the profile's times, and
+  to the two together when the profile has none for them.
 """
 import json
 import os
@@ -83,6 +86,41 @@ class RecommendTest(unittest.TestCase):
         self.assertIn("too large", vbench.predict(results, 6000, limit_mb=5500)["why"])
         self.assertEqual(vbench.predict(results, 5000, limit_mb=5500)["device"], "gpu")
         self.assertEqual(vbench.tree_megabytes("estimated tree size (v4_large): 2580 MB"), 2580)
+
+    def test_hybrid_total(self):
+        # the turn tree solves on the CPU alone when both are set: the CPU's time is theirs there
+        rows = [{"cpu": 1.0, "gpu": 2.0, "hybrid": None, "hybrid_note": "only flop trees solve on both"},
+                {"cpu": 10.0, "gpu": 8.0, "hybrid": 6.0, "hybrid_note": None}]
+        rec = vbench.recommend(rows, "cpu")
+        self.assertEqual((rec["device"], rec["verdict"]), ("hybrid", "faster"))
+        self.assertEqual((rec["cpu"], rec["gpu"], rec["hybrid"]), (11.0, 10.0, 7.0))
+        self.assertEqual(rec["ratio"], round(10 / 7, 2))   # over the next fastest
+        rows[1]["hybrid"] = 7.8   # 8.8 s against the GPU's 10: still the fastest
+        self.assertEqual(vbench.recommend(rows, "cpu")["device"], "hybrid")
+        rows[1]["hybrid"] = 9.2   # 10.2 s: within 5% of the GPU, which is in use
+        rec = vbench.recommend(rows, "gpu")
+        self.assertEqual((rec["device"], rec["verdict"]), ("gpu", "same"))
+        self.assertEqual(rec["tied"], ["gpu", "hybrid"])
+        self.assertIsNone(vbench.recommend([{"cpu": 1.0, "gpu": 2.0}], "cpu")["hybrid"], "an older profile")
+
+    def test_predict_hybrid(self):
+        results = [{"megabytes": 50, "cpu": 1.0, "gpu": 2.0, "hybrid": None, "hybrid_note": "only flop trees solve on both"},
+                   {"megabytes": 500, "cpu": 2.0, "gpu": 2.0, "hybrid": 1.0},     # both together 2x the CPU
+                   {"megabytes": 5000, "cpu": 8.0, "gpu": 2.0, "hybrid": 4.0}]    # the GPU 4x, together 2x
+        self.assertEqual(vbench.predict(results, 500, hybrid=True)["device"], "hybrid")
+        self.assertEqual(vbench.predict(results, 500, hybrid=True)["speedup"], 2.0)
+        self.assertEqual(vbench.predict(results, 5000, hybrid=True)["device"], "gpu")
+        self.assertEqual(vbench.predict(results, 5000)["device"], "gpu", "not a flop tree")
+        slow = [dict(r, hybrid=r["cpu"] * 1.5) if r.get("hybrid") else r for r in results]
+        self.assertEqual(vbench.predict(slow, 500, hybrid=True)["device"], "cpu")
+        # nothing measured together (a profile from before, or none): a flop tree goes to both, as before
+        old = [{k: v for k, v in r.items() if not k.startswith("hybrid")} for r in results]
+        self.assertEqual(vbench.predict(old, 500, hybrid=True)["device"], "hybrid")
+        self.assertEqual(vbench.predict([], 500, hybrid=True)["device"], "hybrid")
+        # too large for the GPU alone: the CPU or both together, by their times
+        self.assertEqual(vbench.predict(results, 5000, limit_mb=1000, hybrid=True)["device"], "hybrid")
+        self.assertTrue(vbench.is_flop({"board": "Ah 3c Qd"}))
+        self.assertFalse(vbench.is_flop({"board": "Ah3cQd7s"}))
 
     def test_nothing_timed(self):
         self.assertIsNone(vbench.recommend([{"cpu": 1.0, "gpu": None}], "cpu"))
@@ -153,7 +191,10 @@ class BenchmarkTest(unittest.TestCase):
         self.assertGreater(row["cpu"], 0)
         self.assertGreater(row["gpu"], 0)
         self.assertEqual(st["done"], st["total"])
-        self.assertIn(st["recommendation"]["device"], ("cpu", "gpu"))
+        if self.main.hybrid:   # a flop tree: timed on both together too
+            self.assertGreater(row["hybrid"], 0)
+            self.assertIsNone(row["hybrid_note"])
+        self.assertIn(st["recommendation"]["device"], ("cpu", "gpu", "hybrid") if self.main.hybrid else ("cpu", "gpu"))
         self.assertEqual(st["recommendation"]["cpu"], round(row["cpu"], 2))
         self.assertEqual(self.main.cmd("node_count"), nodes, "the main tree is untouched")
         self.assertEqual(self.main.device, device, "the benchmark does not switch the device itself")
@@ -202,6 +243,30 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn("algorithm:" + self.main.cpu_algorithm, self.main.cmd("show_settings"))
         finally:
             self.main.device, self.main.auto_choice = saved
+            self.main.cmd("set_algorithm " + self.main.device_algorithm())
+            vsrv.set_bench(None)
+
+    def test_auto_flop_by_profile(self):
+        if not self.main.hybrid:
+            self.skipTest("no CPU and GPU together here")
+        b = self.bench()
+        vsrv.set_bench(b)
+        saved = (self.main.device, self.main.auto_choice, self.main.built_sizes)
+        try:
+            self.main.device = "auto"
+            self.main.cmds(vsrv.setup_from_body(SMALL)[0])
+            self.main.built_sizes = {"board": SMALL["board"], "smart_tree": None}
+            mb = vbench.tree_megabytes(self.main.cmd(vsrv.tree_build_command("estimate_schematic_tree", None)))
+            b.profile = {"results": [{"megabytes": mb, "cpu": 3.0, "gpu": 1.0, "hybrid": 2.0}], "gpu_name": self.main.gpu_name}
+            self.assertEqual(vsrv.auto_decide(self.main)["device"], "gpu", "the GPU alone measured faster")
+            self.assertIn("algorithm:" + self.main.gpu_algorithm, self.main.cmd("show_settings"))
+            b.profile["results"][0]["hybrid"] = 0.5
+            self.assertEqual(vsrv.auto_decide(self.main)["device"], "hybrid")
+            self.assertIn("algorithm:v4_hybrid", self.main.cmd("show_settings"))
+            b.profile = {"results": [{"megabytes": mb, "cpu": 3.0, "gpu": 1.0}], "gpu_name": self.main.gpu_name}
+            self.assertEqual(vsrv.auto_decide(self.main)["device"], "hybrid", "not measured together: as before")
+        finally:
+            self.main.device, self.main.auto_choice, self.main.built_sizes = saved
             self.main.cmd("set_algorithm " + self.main.device_algorithm())
             vsrv.set_bench(None)
 

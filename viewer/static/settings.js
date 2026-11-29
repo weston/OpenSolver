@@ -41,9 +41,10 @@ function autoChoice(st) {
   const line = $("auto-choice"), c = st.auto_choice;
   let text = "";
   if (st.device === "auto" && c?.device === "hybrid" && st.tree) {
-    // a flop tree takes both devices without a benchmark: the solve shares the turns out by their speeds (#582)
+    // a flop tree: by the benchmark's times, or without them, as the solve shares the turns out by their speeds (#582)
     const size = c.megabytes != null ? ` (${megabytes(c.megabytes)})` : "";
-    text = `For this tree${size} Auto chose the CPU and GPU together: ${c.why}.`;
+    const by = c.speedup != null ? `, about ${c.speedup.toFixed(2)}× faster than the CPU alone` : "";
+    text = `For this tree${size} Auto chose the CPU and GPU together${by}: ${c.why}.`;
     if (st.active_device === "cpu") text += " This solve runs on the CPU only.";
   } else if (st.device === "auto" && benchShown) {
     if (!benchShown.profiled) {
@@ -68,6 +69,25 @@ function autoChoice(st) {
 let benchRunning = false, benchTimer = null, currentDevice = "cpu", mainSolving = false, benchShown = null;
 const $ = (id) => document.getElementById(id);
 const deviceName = (d) => (d === "gpu" ? "GPU" : d === "hybrid" ? "CPU and GPU together" : "CPU");
+// "the CPU and the two together", capitalized
+const listNames = (ds) => {
+  const names = ds.map((d) => (d === "hybrid" ? "the two together" : "the " + deviceName(d)));
+  const text = names.length > 2 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join(" and ");
+  return text[0].toUpperCase() + text.slice(1);
+};
+// a row's fastest device, and by how much over the next fastest
+function fastest(r, hybrid) {
+  const time = { cpu: r.cpu };
+  if (!r.gpu_note) time.gpu = r.gpu;
+  if (hybrid && !(r.hybrid_note && r.hybrid == null)) time.hybrid = r.hybrid;   // else: the CPU's own time
+  const ds = Object.keys(time);
+  if (ds.length < 2) return "CPU either way";
+  if (ds.some((d) => time[d] == null)) return "…";
+  ds.sort((a, b) => time[a] - time[b]);
+  const [best, next] = ds;
+  if (time[next] < 1.05 * time[best]) return "about even";
+  return `${best === "hybrid" ? "Both" : deviceName(best)} ${(time[next] / time[best]).toFixed(2)}×`;
+}
 const seconds = (s) => (s == null ? "—" : s >= 90 ? "90 s or more" : s >= 10 ? s.toFixed(1) + " s" : s.toFixed(2) + " s");
 
 function benchButtons() {
@@ -86,34 +106,47 @@ function renderBench(st) {
   $("bench-progress").classList.toggle("hidden", !benchRunning);
   $("bench-bar-fill").style.width = st.total ? `${Math.round((100 * st.done) / st.total)}%` : "0";
   $("bench-step").textContent = benchRunning ? `${st.step || "Running"}… (${st.done} of ${st.total} solves)` : "";
-  const rows = (st.results || []).filter((r) => r.cpu != null || r.gpu != null || r.gpu_note);
+  const rows = (st.results || []).filter((r) => r.cpu != null || r.gpu != null || r.hybrid != null || r.gpu_note);
+  // the CPU and GPU together: timed on flop trees where the solver offers them (#582)
+  const hybrid = rows.some((r) => "hybrid" in r);
+  $("bench-hybrid-head").classList.toggle("hidden", !hybrid);
+  $("bench-hybrid-intro").classList.toggle("hidden", !st.hybrid);
   $("bench-table").classList.toggle("hidden", !rows.length);
   $("bench-rows").replaceChildren(...rows.map((r) => {
     const tr = document.createElement("tr");
-    const gpu = r.gpu_note ? "doesn't fit" : seconds(r.gpu);
-    const faster = r.gpu_note ? "CPU either way" : r.cpu == null || r.gpu == null ? "…"
-      : Math.max(r.cpu, r.gpu) < 1.05 * Math.min(r.cpu, r.gpu) ? "about even"
-      : r.cpu < r.gpu ? `CPU ${(r.gpu / r.cpu).toFixed(2)}×` : `GPU ${(r.cpu / r.gpu).toFixed(2)}×`;
-    for (const text of [r.tree, megabytes(r.megabytes), r.gpu_note ? "not timed" : r.cpu == null ? "…" : seconds(r.cpu), gpu, faster]) {
-      tr.insertCell().textContent = text;
-    }
+    const cells = [r.tree, megabytes(r.megabytes), r.gpu_note && r.cpu == null ? "not timed" : r.cpu == null ? "…" : seconds(r.cpu),
+      r.gpu_note ? "doesn't fit" : seconds(r.gpu)];
+    if (hybrid) cells.push(r.hybrid_note && r.hybrid == null ? "CPU only" : r.hybrid == null ? "…" : seconds(r.hybrid));
+    cells.push(fastest(r, hybrid));
+    cells.forEach((text, i) => {
+      const td = tr.insertCell();
+      td.textContent = text;
+      if (hybrid && i === 4 && r.hybrid_note && r.hybrid == null) td.title = `The solver said: ${r.hybrid_note}`;
+    });
     return tr;
   }));
   const unfit = rows.filter((r) => r.gpu_note);
   $("bench-unfit").classList.toggle("hidden", !unfit.length);
   $("bench-unfit").title = unfit.length ? `The solver said: ${unfit[0].gpu_note}` : "";
-  $("bench-unfit").textContent = unfit.length
-    ? `${unfit.map((r) => r.tree).join(" and ")} ${unfit.length > 1 ? "do" : "does"} not fit the GPU's memory, so ${unfit.length > 1 ? "they solve" : "it solves"} on the CPU whichever device is set.`
-    : "";
+  const names = (rs) => `${rs.map((r) => r.tree).join(" and ")} ${rs.length > 1 ? "do" : "does"}`;
+  const together = unfit.filter((r) => r.hybrid != null), alone = unfit.filter((r) => r.hybrid == null);
+  $("bench-unfit").textContent = [
+    alone.length ? `${names(alone)} not fit the GPU's memory, so ${alone.length > 1 ? "they solve" : "it solves"} on the CPU whichever device is set.` : "",
+    together.length ? `${names(together)} not fit the GPU's memory alone: with the GPU set, ${together.length > 1 ? "they solve" : "it solves"} on the CPU, while the CPU and GPU together take ${together.length > 1 ? "them" : "it"}.` : "",
+  ].filter(Boolean).join(" ");
   const rec = st.recommendation, verdict = $("bench-verdict");
   verdict.classList.toggle("hidden", !rec || benchRunning);
   if (rec) {
     const when = st.finished ? ` (measured ${new Date(st.finished * 1000).toLocaleString()})` : "";
+    const timed = ["cpu", "gpu", "hybrid"].filter((d) => rec[d] != null);
+    const totals = timed.map((d) => `${seconds(rec[d])} ${d === "hybrid" ? "on both together" : "on the " + deviceName(d)}`);
+    const all = totals.length > 2 ? `${totals.slice(0, -1).join(", ")} and ${totals.at(-1)}` : totals.join(", ");
+    const are = rec.device === "hybrid" ? "are" : "is";
     verdict.textContent = rec.verdict === "gpu_unfit"
       ? `None of these trees fit the GPU's memory, so the CPU is the device to use${when}.`
       : rec.verdict === "same"
-      ? `The CPU and GPU took about as long (${seconds(rec.cpu)} and ${seconds(rec.gpu)} in all). Either is fine${when}.`
-      : `The ${deviceName(rec.device)} is ${rec.ratio.toFixed(2)}× faster on the trees that fit both: ${seconds(rec.cpu)} on the CPU, ${seconds(rec.gpu)} on the GPU in all${when}.`
+      ? `${listNames(rec.tied || timed)} took about as long (${all} in all). ${(rec.tied || timed).length > 2 ? "Any" : "Either"} is fine${when}.`
+      : `The ${deviceName(rec.device)} ${are} ${rec.ratio.toFixed(2)}× faster ${timed.length > 2 ? "than the next fastest on the trees that fit the GPU" : "on the trees that fit both"}: ${all} in all${when}.`
         + (currentDevice === "auto" ? " Auto picks for each tree by its size." : rec.device === currentDevice ? " It is already selected." : "");
   }
   const error = st.error && st.error !== "cancelled" ? st.error : "";

@@ -18,6 +18,11 @@ solve a short one compiles the kernels, which a long-running viewer does only on
 is the solver's own estimate of its 32-bit storage, the same figure the Auto device reads before a
 build. The profile is saved, so it outlives the viewer.
 
+Where the solver can solve a flop tree on the CPU and GPU together (v4_hybrid, #582), each flop tree is
+timed that way too, between the GPU and the CPU; they would solve the turn tree on the CPU alone, so
+the CPU's time stands for theirs there. Auto then picks the fastest of the three for each flop tree.
+A profile from before they were timed sends every flop tree to them, as Auto did then.
+
 Endpoints (server.py):
     GET  /api/device/benchmark          -> state()
     POST /api/device/benchmark          starts it; refused while the main tree solves
@@ -49,6 +54,7 @@ SMART = True          # Medium: the viewer's default
 MAX_SECONDS = 90      # per solve: one that takes longer on a device counts as this long there
 CLOSE_RATIO = 1.05    # within 5%: about the same
 IDLE_SECONDS = 10     # the background run waits for this long without a solve
+DEVICE_NAMES = {"cpu": "CPU", "gpu": "GPU", "hybrid": "CPU and GPU together"}
 
 
 class Yielded(Exception):
@@ -62,34 +68,99 @@ def tree_megabytes(estimate_text):
     return float(m.group(1)) if m else None
 
 
+def is_flop(config):
+    """A Build config whose board is a flop: the only trees the CPU and GPU solve together (#582)."""
+    return len("".join(str(config.get("board") or "").split())) == 6
+
+
+def device_seconds(row, device):
+    """A tree's seconds on a device; the CPU and GPU together solve a turn tree, or one the GPU part could
+    not take, on the CPU (row["hybrid_note"]), so the CPU's time is theirs."""
+    if device == "hybrid" and row.get("hybrid") is None and row.get("hybrid_note"):
+        return row.get("cpu")
+    return row.get(device)
+
+
 def recommend(results, current):
-    """{"device", "ratio", "verdict"} over all the timed trees: the device with the smaller total time."""
+    """{"device", "ratio", "verdict", "cpu", "gpu", "hybrid"} over all the timed trees: the device with the
+    smaller total time. The CPU and GPU together count only when the benchmark timed them (rows with a
+    "hybrid" key), and then over the same trees as the other two."""
     done = [r for r in results if r.get("cpu") is not None and r.get("gpu") is not None]
     if not done:
         # no tree ran on both: the GPU took none of them (too little memory), so the CPU it is
         if any(r.get("gpu_note") for r in results):
-            return {"device": "cpu", "ratio": None, "verdict": "gpu_unfit", "cpu": None, "gpu": None}
+            return {"device": "cpu", "ratio": None, "verdict": "gpu_unfit", "cpu": None, "gpu": None, "hybrid": None}
         return None
-    cpu, gpu = sum(r["cpu"] for r in done), sum(r["gpu"] for r in done)
-    if max(cpu, gpu) <= CLOSE_RATIO * min(cpu, gpu):
-        # about the same: keep the device in use, or the CPU (no setup, every tree) under Auto or CPU + GPU
-        return {"device": current if current in ("cpu", "gpu") else "cpu",
-                "ratio": round(max(cpu, gpu) / min(cpu, gpu), 2), "verdict": "same",
-                "cpu": round(cpu, 2), "gpu": round(gpu, 2)}
-    device = "gpu" if gpu < cpu else "cpu"
-    return {"device": device, "ratio": round(max(cpu, gpu) / min(cpu, gpu), 2), "verdict": "faster",
-            "cpu": round(cpu, 2), "gpu": round(gpu, 2)}
+    devices = ["cpu", "gpu"]
+    if any("hybrid" in r for r in done) and all(device_seconds(r, "hybrid") is not None for r in done):
+        devices.append("hybrid")
+    totals = {d: sum(device_seconds(r, d) for r in done) for d in devices}
+    ranked = sorted(devices, key=lambda d: totals[d])
+    best = totals[ranked[0]]
+    tied = [d for d in ranked if totals[d] <= CLOSE_RATIO * best]
+    out = {d: round(totals[d], 2) if d in totals else None for d in ("cpu", "gpu", "hybrid")}
+    if len(tied) > 1:
+        # about the same: keep the device in use, or the CPU (no setup, every tree) under Auto
+        device = current if current in tied else "cpu" if "cpu" in tied else ranked[0]
+        return dict(out, device=device, ratio=round(totals[tied[-1]] / best, 2), verdict="same", tied=tied)
+    return dict(out, device=ranked[0], ratio=round(totals[ranked[1]] / best, 2), verdict="faster")
 
 
-def predict(results, megabytes, limit_mb=None):
+def _interpolate(rows, megabytes, device):
+    """How many times faster than the CPU `device` should be on a tree of `megabytes`: between two
+    measured sizes, interpolated on log scales; outside them, the nearest measurement holds."""
+    x = math.log(max(megabytes, 1e-3))
+    pts = [(math.log(r["megabytes"]), math.log(r["cpu"] / r[device])) for r in rows]
+    if x <= pts[0][0]:
+        return math.exp(pts[0][1])
+    if x >= pts[-1][0]:
+        return math.exp(pts[-1][1])
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if x0 <= x <= x1:
+            return math.exp(y0 + (y1 - y0) * (x - x0) / (x1 - x0) if x1 > x0 else y0)
+    return math.exp(pts[-1][1])
+
+
+HYBRID_UNMEASURED = "on a flop tree the CPU and the GPU each solve some of the turn cards, at once"
+
+
+def predict(results, megabytes, limit_mb=None, hybrid=False):
     """The Auto device's pick for a tree of `megabytes` (32-bit): {"device", "speedup", "why"}, where
-    speedup is how many times faster the GPU should be (below 1: the CPU is faster).
+    speedup is how many times faster than the CPU the device picked should be (for the CPU: the next
+    fastest device's, below 1).
 
-    Between two measured sizes the GPU's speed-up is interpolated on log scales; outside them the
-    nearest measurement holds. A tree at least as large as one the GPU could not take goes to the CPU,
-    as does any tree larger than `limit_mb` (the largest the GPU takes, from the solver's show_gpu) and
-    any tree when nothing was timed on both. Ties (within 5%) go to the CPU, which needs no setup and
-    takes every tree."""
+    The GPU's speed-up is interpolated by size (_interpolate). A tree at least as large as one the GPU
+    could not take goes to the CPU, as does any tree larger than `limit_mb` (the largest the GPU takes,
+    from the solver's show_gpu) and any tree when nothing was timed on both. Ties (within 5%) go to the
+    CPU, which needs no setup and takes every tree.
+
+    hybrid: the tree is a flop tree and the solver can solve it on the CPU and GPU together (#582). They
+    are then a third choice at the speed-up they measured on the benchmark's flop trees; with none
+    measured (a profile from before they were benchmarked, or none), the tree goes to them, as their
+    split of the turn cards follows the two devices' speeds."""
+    gpu = _predict_gpu(results, megabytes, limit_mb)
+    if not hybrid:
+        return gpu
+    timed = sorted((r for r in results if r.get("cpu") and r.get("hybrid") and r.get("megabytes")),
+                   key=lambda r: r["megabytes"])
+    if megabytes is None or not timed:
+        return {"device": "hybrid", "speedup": None, "why": HYBRID_UNMEASURED}
+    speedups = {"hybrid": _interpolate(timed, megabytes, "hybrid")}
+    if gpu["speedup"] is not None:   # None: the GPU alone cannot take it, or was not measured
+        speedups["gpu"] = gpu["speedup"]
+    device = max(speedups, key=speedups.get)
+    if speedups[device] > CLOSE_RATIO:
+        if device == "gpu":
+            return gpu
+        return {"device": "hybrid", "speedup": round(speedups["hybrid"], 2),
+                "why": "the CPU and GPU together are the fastest on trees this size here"}
+    why = ("the CPU is the fastest on trees this size here" if speedups[device] < 1 / CLOSE_RATIO
+           else "the CPU is about as fast on trees this size here, and needs no setup")
+    return {"device": "cpu", "speedup": round(speedups[device], 2), "why": why}
+
+
+def _predict_gpu(results, megabytes, limit_mb):
+    """predict() between the CPU and the GPU alone."""
     if limit_mb and megabytes and megabytes > limit_mb:
         return {"device": "cpu", "speedup": None,
                 "why": f"it is too large for the GPU's memory (up to {limit_mb / 1000:.1f} GB)"}
@@ -100,18 +171,7 @@ def predict(results, megabytes, limit_mb=None):
         return {"device": "cpu", "speedup": None, "why": "the CPU and GPU have not been measured here yet"}
     if unfit and megabytes >= min(unfit):
         return {"device": "cpu", "speedup": None, "why": "it is too large for the GPU's memory"}
-    x = math.log(max(megabytes, 1e-3))
-    pts = [(math.log(r["megabytes"]), math.log(r["cpu"] / r["gpu"])) for r in timed]
-    if x <= pts[0][0]:
-        y = pts[0][1]
-    elif x >= pts[-1][0]:
-        y = pts[-1][1]
-    else:
-        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
-            if x0 <= x <= x1:
-                y = y0 + (y1 - y0) * (x - x0) / (x1 - x0) if x1 > x0 else y0
-                break
-    speedup = math.exp(y)
+    speedup = _interpolate(timed, megabytes, "gpu")
     if speedup > CLOSE_RATIO:
         return {"device": "gpu", "speedup": round(speedup, 2), "why": "the GPU is faster on trees this size here"}
     if speedup < 1 / CLOSE_RATIO:
@@ -166,11 +226,11 @@ class DeviceBenchmark:
         except OSError:
             pass   # kept in memory for this session
 
-    def choose(self, megabytes):
+    def choose(self, megabytes, hybrid=False):
         """The Auto device's pick for a tree of this size (see predict)."""
         with self.mu:
             results = list(self.profile["results"]) if self.profile else []
-        return predict(results, megabytes, self.main.gpu_tree_limit_mb)
+        return predict(results, megabytes, self.main.gpu_tree_limit_mb, hybrid)
 
     # ---- measuring by itself ----
 
@@ -209,6 +269,7 @@ class DeviceBenchmark:
             st.update(results=profile["results"], finished=profile.get("finished"),
                       recommendation=recommend(profile["results"], self.main.device))
         st["available"] = "gpu" in self.main.devices
+        st["hybrid"] = bool(getattr(self.main, "hybrid", False))
         st["profiled"] = bool(profile)
         return st
 
@@ -227,7 +288,8 @@ class DeviceBenchmark:
             if self.st["running"]:
                 raise vsrv.SolverError("the benchmark is already running")
             self.cancelled = False
-            self.st = {"running": True, "step": "Starting a solver", "done": 0, "total": 2 * len(self.trees),
+            runs = 3 if self.main.hybrid else 2   # the CPU and GPU together on flop trees (_run takes off the others)
+            self.st = {"running": True, "step": "Starting a solver", "done": 0, "total": runs * len(self.trees),
                        "results": [], "error": None, "recommendation": None, "finished": None,
                        "automatic": automatic, "waiting": False}
             self.thread = threading.Thread(target=self._run, daemon=True)
@@ -318,29 +380,40 @@ class DeviceBenchmark:
             gpu_algorithm = self.main.gpu_algorithm or "v4_gpu"
             results = []
             for i, (label, name, changes, target) in enumerate(self.trees):
-                setup = vsrv.setup_from_body(self._config(name, changes))[0]
+                config = self._config(name, changes)
+                setup = vsrv.setup_from_body(config)[0]
                 bench.cmds(setup)
                 megabytes = tree_megabytes(bench.cmd(vsrv.tree_build_command("estimate_schematic_tree", SMART)))
                 row = {"tree": label, "megabytes": megabytes, "target": target, "cpu": None, "gpu": None,
                        "gpu_note": None}
+                runs = [("gpu", gpu_algorithm), ("cpu", "auto")]
+                if self.main.hybrid:
+                    row.update(hybrid=None, hybrid_note=None)
+                    if is_flop(config):
+                        runs.insert(1, ("hybrid", "v4_hybrid"))
+                    else:   # the solver would solve it on the CPU alone: the CPU's time is theirs
+                        row["hybrid_note"] = "only flop trees solve on both"
+                        with self.mu:
+                            self.st["total"] -= 1
                 results.append(row)
                 if i == 0:
                     self._set(step="Preparing the GPU")
                     self._solve(bench, setup, gpu_algorithm, target, steps=1)
-                for device, algorithm in (("gpu", gpu_algorithm), ("cpu", "auto")):
+                for device, algorithm in runs:
                     if self.cancelled:
                         return
-                    if row["gpu_note"]:   # the GPU cannot take it: nothing to compare
+                    if device == "cpu" and row["gpu_note"] and row.get("hybrid") is None:
+                        # neither the GPU nor the two together can take it: nothing to compare
                         with self.mu:
                             self.st["done"] += 1
                         continue
                     if self.main.state()["solving"]:
                         raise Yielded()
-                    self._set(step=f"{label} on the {device.upper()}")
+                    self._set(step=f"{label} on the {DEVICE_NAMES[device]}")
                     seconds, note = self._solve(bench, setup, algorithm, target)
                     row[device] = None if seconds is None else round(seconds, 3)
-                    if device == "gpu":
-                        row["gpu_note"] = note
+                    if device != "cpu":
+                        row[device + "_note"] = note
                     with self.mu:
                         self.st["done"] += 1
                         self.st["results"] = json.loads(json.dumps(results))

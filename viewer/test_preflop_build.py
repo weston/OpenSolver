@@ -423,11 +423,11 @@ class PreflopBuildTest(unittest.TestCase):
         # a refused build leaves the tree that is there, and what was made for it
         st, d = v.req("/api/preflop/build", "POST", FORM)
         self.assertEqual(st, 200, d)
-        vsrv._preview = 1.5
+        vsrv._preview = (1.5, None, None)
         try:
             st, d = v.req("/api/preflop/build", "POST", dict(FORM, open="abc"))
             self.assertEqual(st, 400, d)
-            self.assertEqual(vsrv._preview, 1.5)
+            self.assertEqual(vsrv._preview, (1.5, None, None))
         finally:
             vsrv._preview = None
         self.assertTrue(solver.tree_present)

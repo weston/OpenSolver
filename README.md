@@ -743,6 +743,17 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
     The text box under each grid stays in sync both ways, in the solver's range syntax
     (`AA,AKs:0.5,AsKs,22+,A5s-A2s`).
   - a card-button board picker;
+  - **Tree: Auto / Manual.** *Auto* (the default) collapses the Tree card: the tree is a small one that
+    solves fast and plays like the real game (`viewer/static/autotree.js`), one for single-raised and
+    limped pots (high SPR) and one for 3-bet and 4-bet pots (low SPR), picked from the preflop line's
+    raises or by hand on the card. Both players: flop bet 33%, raise 50%, cap 4; turn bet 75% and `2e`,
+    raise `2e` (IP 50%), cap 3; river bet 75%, `2e` and all-in, raise 50%, `2e` and all-in, cap 3; no
+    donk bets, all-ins on, the last raise all-in, similar sizes merged within 5% of the pot. The 3-bet
+    pot tree has 25% for every 75%. With Auto, Build & solve opens Browse once the solve is within 1.5%
+    of the pot (fast preview), and the solve carries on to the target; in Browse the **Sizes** button
+    names the sizes played at the decision and is the accent button, to re-solve from there with the
+    sizes you want to study. *Manual* is the sizes table below, kept as you left it while Auto is on.
+    A saved spot whose tree is an Auto tree opens in Auto, any other in Manual.
   - pot, stack, and bet/raise sizes per street **for OOP and IP separately**, plus OOP donk sizes
     (expanded with `tools/tree_builder.py`: `33` % pot, `2e` geometric over 2 streets, `3x` raise
     to 3×, `a` all-in), a per-street raise cap and all-in rules. API fields: `{street}_bet`,

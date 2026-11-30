@@ -12,6 +12,7 @@ import { STREETS, renderSizes, readSizes, validateSizes as validateSizeTable } f
 import { chipsToBb100 } from "./preflop.js";
 import { CHIPS } from "./preflop_spots.js";
 import { mountSpotPicker, detachLine, attachLine } from "./spotpicker.js";
+import { POT_TYPES, PREVIEW_PCT, potTypeOf, autoTree, autoMatch, describeAuto } from "./autotree.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -221,13 +222,16 @@ function syncNext() {
 
 const sizesBody = () => $("sizes-body");
 
-function readForm() {
-  const f = {
-    range_oop: editors.OOP.value(), range_ip: editors.IP.value(), board: board.join(""),
-    pot: Number($("f-pot").value), stack: Number($("f-stack").value), big_blind: Number($("f-bb").value),
-    allin_threshold: Number($("f-allin-threshold").value), add_allin_limit: Number($("f-allin-limit").value),
-  };
-  Object.assign(f, readSizes(sizesBody()));
+/* The tree: Auto (the default; autotree.js) builds the Auto tree of the pot type, which a preflop line
+ * sets and the card's switch changes, and keeps the card collapsed; Manual builds the sizes table. The
+ * table is kept as it is while Auto is on ("tree-manual"), so switching back finds it again. */
+let treeMode = prefs.get("tree-mode", "auto") === "manual" ? "manual" : "auto";
+let potType = POT_TYPES[prefs.get("tree-pot", "srp")] ? prefs.get("tree-pot", "srp") : "srp";
+export const autoTreeOn = () => treeMode === "auto";
+
+/** The sizes table and the settings under it, as the tree part of a form. */
+function manualTree() {
+  const f = readSizes(sizesBody());
   f.cap_allin = $("f-cap-allin").checked;
   const extra = [...pioExtra];
   const merge = $("f-merge-similar").checked;
@@ -238,6 +242,54 @@ function readForm() {
     extra.push(`#MergeSimilarBetsThreshold#${threshold}`);
   if (extra.length) f.pio_extra = extra;
   return f;
+}
+
+function readForm() {
+  const f = {
+    range_oop: editors.OOP.value(), range_ip: editors.IP.value(), board: board.join(""),
+    pot: Number($("f-pot").value), stack: Number($("f-stack").value), big_blind: Number($("f-bb").value),
+    allin_threshold: Number($("f-allin-threshold").value), add_allin_limit: Number($("f-allin-limit").value),
+  };
+  return Object.assign(f, treeMode === "auto" ? autoTree(potType) : manualTree());
+}
+
+/** The Tree card for the mode: Auto collapsed to its pot type and a line of its sizes, Manual the table. */
+function syncTreeMode() {
+  const auto = treeMode === "auto";
+  $("tree-card").classList.toggle("auto", auto);
+  for (const b of document.querySelectorAll("#tree-mode button")) {
+    b.classList.toggle("active", b.dataset.mode === treeMode);
+    b.setAttribute("aria-pressed", String(b.dataset.mode === treeMode));
+  }
+  for (const b of document.querySelectorAll("#tree-pot button")) {
+    b.classList.toggle("active", b.dataset.pot === potType);
+    b.setAttribute("aria-pressed", String(b.dataset.pot === potType));
+  }
+  const box = $("tree-auto-sizes");
+  box.textContent = "";
+  for (const r of describeAuto(potType)) {
+    const d = el("span", "ta-street");
+    d.append(el("b", null, r.street[0].toUpperCase() + r.street.slice(1)), ` bet ${r.bet} · raise ${r.raise}`);
+    d.title = `Up to ${r.cap} bets and raises on the ${r.street}, the last one all-in`;
+    box.appendChild(d);
+  }
+}
+
+function setTreeMode(m) {
+  if (m === treeMode) return;
+  treeMode = m;
+  prefs.set("tree-mode", m);
+  syncTreeMode();
+  if (m === "manual") validateSizes();
+  saveForm();
+}
+
+function setPotType(pt) {
+  if (!POT_TYPES[pt] || pt === potType) return;
+  potType = pt;
+  prefs.set("tree-pot", pt);
+  syncTreeMode();
+  saveForm();
 }
 
 /* PioViewer settings the form has no field for (#317), kept from an imported tree file and sent
@@ -265,6 +317,7 @@ function renderPioExtra() {
 function saveForm() {
   const f = readForm();
   prefs.set("build", f);
+  prefs.set("tree-manual", manualTree());
   updateSpr();
   markDirty();
   markSpot();
@@ -273,6 +326,8 @@ function saveForm() {
 function loadForm() {
   const saved = prefs.get("build", null);
   applyForm(saved);
+  const manual = prefs.get("tree-manual", null);   // the table as Manual left it (the form may be Auto's)
+  if (manual && typeof manual === "object") applyTree(manual);
   const sp = prefs.get("spot", null);
   if (sp && sp.sig === sig(spotForm())) spot = sp;
   else if (sp && sp.sig === legacySig(spotForm())) { spot = { ...sp, sig: sig(spotForm()) }; prefs.set("spot", spot); }
@@ -289,8 +344,10 @@ async function openDefaultSpot() {
   try { c = (await get(`/api/library/get?kind=config&name=${encodeURIComponent(DEFAULT_SPOT)}`)).content; } catch (e) { return; }
   if (!c || typeof c !== "object" || prefs.get("build", null)) return;  // gone, or the form was edited meanwhile
   applyForm(c);
+  if (!prefs.get("tree-pot", null)) { potType = "3bp"; syncTreeMode(); }   // it is a 3-bet pot
   validateSizes();
   prefs.set("build", readForm());
+  prefs.set("tree-manual", manualTree());
   setSpot(DEFAULT_SPOT);
   markDirty();
 }
@@ -310,6 +367,13 @@ function applyForm(f) {
     set("f-pot", f.pot); set("f-stack", f.stack); set("f-bb", f.big_blind ?? 100);
     set("f-allin-threshold", f.allin_threshold); set("f-allin-limit", f.add_allin_limit);
   }
+  applyTree(f);
+  drawBoard();
+  updateSpr();
+}
+
+/** The tree part of a saved form into the sizes table and the settings under it. */
+function applyTree(f) {
   renderSizes(sizesBody(), STREETS, f || {});
   $("f-cap-allin").checked = f?.cap_allin !== false;
   let mergeFlag, threshold;
@@ -326,8 +390,6 @@ function applyForm(f) {
   $("f-merge-threshold").disabled = !merge;
   $("f-merge-threshold").value = threshold ?? (mergeFlag === true ? 12 : 5);  // 12: a PioViewer file turning it on alone
   renderPioExtra();
-  drawBoard();
-  updateSpr();
 }
 
 function updateSpr() {
@@ -391,9 +453,16 @@ function openSpot() {
     onLoad: (c, name) => {
       detachLine();  // the spot's own ranges
       seatTitles();
+      const auto = autoMatch(c);   // an Auto tree: Auto of its pot type; any other tree is Manual's
+      const manual = manualTree();
       applyForm(c);
+      if (auto) { applyTree(manual); potType = auto; prefs.set("tree-pot", auto); }
+      treeMode = auto ? "auto" : "manual";
+      prefs.set("tree-mode", treeMode);
+      syncTreeMode();
       validateSizes();
       prefs.set("build", readForm());
+      prefs.set("tree-manual", manualTree());
       setSpot(name);
       markDirty();
       const n = Array.isArray(c.locks) ? c.locks.length : 0;
@@ -453,6 +522,11 @@ function applyPreflopSpot(o, set) {
   $("f-pot").value = o.pot;
   $("f-stack").value = o.stack;
   $("f-bb").value = CHIPS;  // the preflop line's chips (preflop_spots.js)
+  if (o.raises != null && POT_TYPES[potTypeOf(o.raises)]) {   // the Auto tree for this pot
+    potType = potTypeOf(o.raises);
+    prefs.set("tree-pot", potType);
+    syncTreeMode();
+  }
   checkNumber("f-pot");
   checkNumber("f-stack");
   checkNumber("f-bb");
@@ -550,7 +624,7 @@ function memLine(text) {
 function buildForm() { return { ...readForm(), smart_tree: smartTree() }; }
 
 async function build(willSolve = false) {
-  if (!validateSizes()) { info("Fix the highlighted sizes: 33 (% pot), 2e (geometric), 3x (raises only), a (all-in).", true); return false; }
+  if (treeMode === "manual" && !validateSizes()) { info("Fix the highlighted sizes: 33 (% pot), 2e (geometric), 3x (raises only), a (all-in).", true); return false; }
   if (board.length < 3) { info("Pick at least a flop (3 cards).", true); return false; }
   const bad = badNumbers(["f-pot", "f-stack", "f-bb", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
   if (bad.length) { info(`Fix ${bad.join(", ")}.`, true); return false; }
@@ -601,7 +675,10 @@ async function solve() {
   if ($("solve-progress").dataset.motion !== "running") paintSolveBar("idle");
   paintSolveBar("running");
   try {
-    const r = await post("/api/solve", { accuracy, preview: previewOn(), flop_stability: flopStability() });
+    // Auto trees: Browse opens once the solve is within PREVIEW_PCT of the pot, and it carries on
+    const r = await post("/api/solve", {
+      accuracy, preview: previewOn(), preview_at: (PREVIEW_PCT / 100) * pot, flop_stability: flopStability(),
+    });
     if (!r.preview) toast("Solving…");
     startPreview(!!r.preview);
   } catch (e) { paintSolveBar("idle"); fail(e); } finally { solveStarting = false; }
@@ -763,6 +840,9 @@ export function initBuild({ built }) {
   if (acc != null && !Number.isFinite(Number(acc))) acc = null;  // a damaged pref, not "[object Object]" (#392)
   if (acc) $("f-accuracy").value = acc;
 
+  for (const b of document.querySelectorAll("#tree-mode button")) b.onclick = () => setTreeMode(b.dataset.mode);
+  for (const b of document.querySelectorAll("#tree-pot button")) b.onclick = () => setPotType(b.dataset.pot);
+  syncTreeMode();
   $("spot-open").onclick = openSpot;
   for (const b of document.querySelectorAll("#range-source button"))
     b.onclick = () => (b.dataset.source === "preflop" ? attachLine() : detachLine());
@@ -786,7 +866,7 @@ export function treeLoadedElsewhere() { builtSig = null; markDirty(); }
 
 // The Build form as a tree config for the job queue (#196): everything but the board, which each job sets.
 export function currentTree(withBoard = false) {
-  if (!validateSizes()) throw new Error("Fix the highlighted sizes on the Tree tab first.");
+  if (treeMode === "manual" && !validateSizes()) throw new Error("Fix the highlighted sizes on the Tree tab first.");
   const bad = badNumbers(["f-pot", "f-stack", "f-bb", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
   if (bad.length) throw new Error(`Fix ${bad.join(", ")} on the Tree tab first.`);
   const f = readForm();

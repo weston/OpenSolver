@@ -273,13 +273,18 @@ class RefineManager(vresolve.ResolveManager):
 PREVIEW_FACTOR = 10
 
 
-def preview_status(solver, target):
+def preview_status(solver, target, at=None, sent=None):
     """The wait's numbers for a solve started with fast preview to `target` chips: the first
-    and the latest reported exploitability, and where the Study view opens."""
+    and the latest reported exploitability, and where the Study view opens: at `at` chips when
+    the solve asked for a point of its own (never below the target, which ends the solve), else
+    PREVIEW_FACTOR x the target. "starting" while the solver has neither started nor stopped since
+    the solve was sent (`sent`: its (starts, stops) then): a Smart tree's first pass runs before the
+    solve says it has started, and the wait must not end there."""
     with solver.state_lock:
         series = list(solver.series)
+        starting = sent is not None and (solver.starts, solver.stops) == tuple(sent) and not solver.solving
     first = series[0]["explo"] if series else None
     explo = series[-1]["explo"] if series else None
-    goal = PREVIEW_FACTOR * target
+    goal = max(at, target) if at else PREVIEW_FACTOR * target
     return {"target": target, "preview_at": goal, "first": first, "explo": explo,
-            "early": explo is not None and explo <= goal}
+            "early": explo is not None and explo <= goal, "starting": starting}

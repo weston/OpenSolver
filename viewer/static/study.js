@@ -593,6 +593,12 @@ function renderTitle() {
   rs.disabled = !boardOf(n).length;
   rs.title = rs.disabled ? "Not before the flop: other sizes there are another preflop tree (tools/preflop.py)"
     : "Solve from here with other sizes, or find the best ones";
+  // the sizes played here on the button itself: with an Auto tree (a small one, autotree.js) choosing
+  // them is the way to study a spot, so it is the accent button
+  const here = dec && !rs.disabled ? sizesHere() : "";
+  const lab = (x) => (/^a$/i.test(x) ? "all-in" : /^[\d.]+$/.test(x) ? x + "%" : x);
+  rs.textContent = here ? `Sizes: ${here.split(/,\s*/).map(lab).join(" · ")}` : "Sizes…";
+  rs.classList.toggle("primary", prefs.get("tree-mode", "auto") !== "manual" && !rs.disabled);
   syncFurther(dec && !v);
   $("btn-lock").classList.toggle("hidden", !(dec && !v));
   $("btn-drill").classList.toggle("hidden", !(dec && !v));

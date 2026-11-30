@@ -80,6 +80,8 @@ class Solver:
         self.progress = []       # last periodic SOLVER: block (list of lines)
         self.solver_status = ""  # "started" / "stopped (<reason>)"
         self.events = 0          # bumped on every SOLVER event, for cheap polling
+        self.starts = 0          # "SOLVER: started" and "stopped" lines seen: a solve sent (go) has begun
+        self.stops = 0           # or ended once one of them has moved (fast preview's wait, refine.py)
         self.tree_present = False
         self.dead = False
         self.version = ""
@@ -192,6 +194,7 @@ class Solver:
                         msg = line[len("SOLVER: "):]
                         self.solver_status = msg
                         if msg.startswith("started"):
+                            self.starts += 1
                             self.solving = True
                             self.flop_stability = msg == "started (flop stability)"
                             self.active_device = "cpu"
@@ -200,6 +203,7 @@ class Solver:
                             self.active_device = msg.split()[1]
                             self.device_message = msg   # "device cpu (<why not the GPU>)"
                         elif msg.startswith("stopped"):
+                            self.stops += 1
                             self.solving = False
                             if self.partial:
                                 self.partial["done"] = True
@@ -561,7 +565,7 @@ def node_id_arg(query, name="id", default="r:0"):
 
 _resolver = None  # resolve.ResolveManager, set by main()/tests; owns the 2nd solver
 _refiner = None   # refine.RefineManager (fast preview), set by main()/tests; owns the 3rd
-_preview = None   # fast preview's progress line: the target (chips) of the solve it follows
+_preview = None   # fast preview's progress line: (target, preview_at) in chips of the solve it follows
 
 
 def set_resolver(resolver):
@@ -705,11 +709,17 @@ def _api(solver, lib, method, path, query, body):
                     and isinstance(acc, (int, float)) and not isinstance(acc, bool) \
                     and math.isfinite(acc) and acc > 0:
                 _refiner.invalidate()
+                with solver.state_lock:   # before the go: a solve that starts and ends at once still counts
+                    sent = (solver.starts, solver.stops)
                 try:
                     status, data = _api_main(solver, lib, method, path, query, body)
                 finally:
                     solver.drop_holds()
-                _preview = acc
+                # where the Study view opens: the client's preview_at (chips; Auto trees ask for 1.5% of
+                # the pot), else PREVIEW_FACTOR x the target (refine.preview_status)
+                at = b.get("preview_at")
+                ok = isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) and at > 0
+                _preview = (acc, at if ok else None, sent)
                 data["preview"] = True
                 return status, data
             _preview = None   # any other solve (Resume, no target, preview off): no progress line
@@ -717,7 +727,7 @@ def _api(solver, lib, method, path, query, body):
     if path == "/api/progress" and _refiner is not None and target is not None:
         status, data = _api_main(solver, lib, method, path, query, body)
         import refine as vrefine   # (refine imports this module: not at the top)
-        data["preview"] = vrefine.preview_status(solver, target)
+        data["preview"] = vrefine.preview_status(solver, *target)
         return status, data
     if method == "POST" and path in ("/api/stop", "/api/solve", "/api/solve_node", "/api/build", "/api/load",
                                     "/api/lock/revert"):

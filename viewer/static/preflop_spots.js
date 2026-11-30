@@ -167,7 +167,8 @@ export function rangeOf(h, seat) {
 }
 
 /** Where the line stands once no one is to act: {kind: "flop" | "folded" | "allin" | "multiway" | "open", ...};
- *  a flop spot carries {oop, ip, range_oop, range_ip, pot, stack} (pot and stack in chips) and a label. */
+ *  a flop spot carries {oop, ip, range_oop, range_ip, pot, stack} (pot and stack in chips), the raises
+ *  before the flop (1: a single-raised pot, 2: a 3-bet pot...) and a label. */
 export function outcome(h) {
   if (h.toAct) return { kind: "open" };
   const live = h.set.seats.filter((s) => !h.folded.has(s));
@@ -182,7 +183,7 @@ export function outcome(h) {
   const raises = h.steps.filter((st) => st.action[0] === "R" || st.action === "A").length;
   const kind = ["Limped pot", "SRP", "3BP", "4BP", "5BP"][Math.min(raises, 4)] || `${raises + 1}BP`;
   return {
-    kind: "flop", oop, ip, potBb, stackBb: behind,
+    kind: "flop", oop, ip, potBb, stackBb: behind, raises,
     pot: Math.round(potBb * CHIPS), stack: Math.round(behind * CHIPS),
     range_oop: formatRange(rangeOf(h, oop)), range_ip: formatRange(rangeOf(h, ip)),
     label: `${ip} vs ${oop} ${kind}`,

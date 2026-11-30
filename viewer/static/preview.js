@@ -1,6 +1,7 @@
 // Fast preview: shorten the wait for a solve, without a dialog in the way.
 //  1. After Solve nothing blocks the page. A line on the Build view shows how far the main solve
-//     is from a readable strategy: within 10x the target (viewer/refine.py PREVIEW_FACTOR). At
+//     is from a readable strategy: 1.5% of the pot for Auto trees (autotree.js PREVIEW_PCT; else
+//     10x the target, viewer/refine.py PREVIEW_FACTOR). At
 //     that point the Study view opens by itself, but only if the Build view was left alone since
 //     Solve. The Study view is open all the time; until then its badge says the strategy is early.
 //  2. The node on screen refreshes whenever the solve reports progress.
@@ -21,9 +22,10 @@ const P = {
   events: null, refresh: null,                        // last solver event count seen
 };
 
-// Off: a solve runs to its target before Browse opens (the Tree tab's switch for it is gone; a
-// "fast-preview" pref left from it is ignored).
-export const previewOn = () => false;
+// On with Auto trees (the Tree tab's Auto, autotree.js): Browse opens at 1.5% of the pot while the solve
+// carries on to the target. Manual trees solve to their target before Browse opens. (A "fast-preview"
+// pref left from the old switch is ignored.)
+export const previewOn = () => prefs.get("tree-mode", "auto") !== "manual";
 
 /* ------------------------------------------------------------------ 1. the wait for a readable strategy */
 
@@ -80,7 +82,8 @@ async function tick() {
   try { st = await get("/api/progress"); } catch (e) { if (gen === P.gen && P.watching) P.timer = setTimeout(tick, 600); return; }
   if (!P.watching || gen !== P.gen) return;   // restarted while the request was out (#386)
   const pg = st.preview || {};
-  if (st.solving && !pg.early) {
+  // starting: sent, but a Smart tree's first pass runs before the solver says it has started
+  if ((st.solving || pg.starting) && !pg.early) {
     P.pg = pg;
     drawWait();
     drawBadge();

@@ -134,6 +134,45 @@ class RefineIntegrationTest(unittest.TestCase):
         self.assertEqual(self.req("/api/build", "POST")[0], 200)
         self.assertNotIn("preview", self.req("/api/progress")[1])
 
+    def test_preview_at_a_point_of_its_own(self):
+        """Auto trees: Browse opens at the client's preview_at (1.5% of the pot), whatever the target,
+        and never below the target (which ends the solve)."""
+        for at, target, goal in ((3.0, 0.2, 3.0), (0.1, 0.2, 0.2), (True, 0.2, vrefine.PREVIEW_FACTOR * 0.2),
+                                 (-1, 0.2, vrefine.PREVIEW_FACTOR * 0.2), ("2", 0.2, vrefine.PREVIEW_FACTOR * 0.2)):
+            with self.subTest(preview_at=at):
+                self.assertEqual(self.req("/api/build", "POST")[0], 200)
+                st, d = self.req("/api/solve", "POST", {"accuracy": target, "preview": True, "preview_at": at})
+                self.assertEqual(st, 200, d)
+                self.assertTrue(d["preview"])
+                pg = self.req("/api/progress")[1]["preview"]
+                self.assertEqual(pg["target"], target)
+                self.assertAlmostEqual(pg["preview_at"], goal)
+                self.req("/api/stop", "POST")
+                self.main.cmd("wait_for_solver", timeout=600)
+        # unit: the point is the larger of the two; without one, the factor
+        self.main.series = [{"explo": 5.0}, {"explo": 2.0}]
+        try:
+            self.assertEqual(vrefine.preview_status(self.main, 0.2, 3.0)["preview_at"], 3.0)
+            self.assertTrue(vrefine.preview_status(self.main, 0.2, 3.0)["early"])
+            self.assertFalse(vrefine.preview_status(self.main, 0.2, 1.0)["early"])
+            self.assertEqual(vrefine.preview_status(self.main, 0.2)["preview_at"], vrefine.PREVIEW_FACTOR * 0.2)
+            # sent and not yet started (a Smart tree's first pass): starting, so the wait goes on;
+            # once the solver has started or stopped since, not
+            now = (self.main.starts, self.main.stops)
+            self.assertTrue(vrefine.preview_status(self.main, 0.2, 3.0, now)["starting"])
+            self.assertFalse(vrefine.preview_status(self.main, 0.2, 3.0, (now[0] - 1, now[1]))["starting"])
+            self.assertFalse(vrefine.preview_status(self.main, 0.2, 3.0, (now[0], now[1] - 1))["starting"])
+            self.assertFalse(vrefine.preview_status(self.main, 0.2, 3.0)["starting"])
+        finally:
+            self.main.series = []
+        # a whole solve moves both counts: the progress line is not "starting" once it has begun
+        self.assertEqual(self.req("/api/build", "POST")[0], 200)
+        st, d = self.req("/api/solve", "POST", {"accuracy": 1e9, "preview": True, "preview_at": 3.0})
+        self.main.cmd("wait_for_solver", timeout=600)
+        time.sleep(0.2)
+        pg = self.req("/api/progress")[1]["preview"]
+        self.assertFalse(pg["starting"], pg)
+
     def build_and_run_forever(self):
         """A fresh tree and a solve that does not stop by itself (accuracy 0)."""
         self.assertEqual(self.req("/api/build", "POST")[0], 200)

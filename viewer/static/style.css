@@ -1531,3 +1531,11 @@ button.pf-card-head { padding: 0; border: 0; background: transparent; }
 @media (max-width: 720px) {
   .pf-body { grid-template-columns: 1fr; }
 }
+
+/* Tree card: Auto (autotree.js) is collapsed to the pot type and a line of sizes; Manual is the table */
+.tree-card.auto .manual-only, .tree-card:not(.auto) .auto-only { display: none; }
+.tree-card.auto .card-head { margin-bottom: 10px; }
+.tree-auto { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.tree-auto-sizes { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-2); }
+.tree-auto-sizes b { color: var(--text); font-weight: 600; margin-right: 2px; }
+.tree-auto .hint { flex-basis: 100%; margin: 0; }

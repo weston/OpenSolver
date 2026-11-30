@@ -1292,7 +1292,10 @@ def run_job(q: Queue, job: dict, solver_exe: str, threads: int, log=print, progr
     """Solve one job; returns its final status, or "skipped" if it was removed or changed (no
     longer queued) since the caller listed it. Raises KeyboardInterrupt through (job re-queued).
 
-    progress(job, {"t", "explo", "pct", ...}) is called on each new solver progress report."""
+    progress(job, {"t", "explo", "pct", ...}) is called on each new solver progress report.
+
+    algorithm: the solve's set_algorithm, or a function (solver, board, smart_tree) -> algorithm or None
+    that picks it for the tree once its board is set (server.side_algorithm: the viewer's device)."""
     import server as vserver  # viewer/server.py: the solver session wrapper
 
     with q.edit():  # claim it: as it is now, not as the caller listed it
@@ -1326,9 +1329,11 @@ def run_job(q: Queue, job: dict, solver_exe: str, threads: int, log=print, progr
         with _StopWatch(q, s) as watch:  # a stop --now during the build ends it; the job is re-queued
             s.cmd(f"set_threads {threads}")
             s.cmds(b["setup"])
+            s.cmd(f"set_board {job['board']}")
+            if callable(algorithm):
+                algorithm = algorithm(s, job["board"], b.get("smart_tree"))
             if algorithm is not None and (algorithm != "auto" or "gpu" in s.devices):
                 s.cmd("set_algorithm " + algorithm)
-            s.cmd(f"set_board {job['board']}")
             s.cmd(vserver.tree_build_command("build_tree", b.get("smart_tree")), timeout=7200)
         if watch.hit:  # the build finished just as the stop landed
             return requeue("stopped")

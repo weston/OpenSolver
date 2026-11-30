@@ -194,6 +194,10 @@ class DeviceBenchmark:
         self.cancelled = False
         self.closed = False
         self.on_profile = None   # called after a run saves a profile (main(): Auto's pick for the open tree)
+        # other solves in solvers of their own (a drill's next hands, the job queue's runs): functions, true
+        # while one runs. The benchmark waits for them and steps aside for them as for the main tree's,
+        # which it would otherwise slow down, and be slowed by, with no sign of either
+        self.others = []
         self.st = {"running": False, "step": None, "done": 0, "total": 0, "results": [], "error": None,
                    "recommendation": None, "finished": None, "automatic": False, "waiting": False}
         self.profile = self._load()   # the last finished benchmark: {"results", "finished", "gpu_name"}
@@ -232,6 +236,10 @@ class DeviceBenchmark:
             results = list(self.profile["results"]) if self.profile else []
         return predict(results, megabytes, self.main.gpu_tree_limit_mb, hybrid)
 
+    def _busy(self):
+        """A solve runs on the main tree or in one of `others`."""
+        return self.main.state()["solving"] or any(busy() for busy in self.others)
+
     # ---- measuring by itself ----
 
     def watch(self):
@@ -248,7 +256,7 @@ class DeviceBenchmark:
             if done:
                 return
             st = self.main.state()
-            if self.main.device != "auto" or "gpu" not in self.main.devices or running or st["solving"] or st["dead"]:
+            if self.main.device != "auto" or "gpu" not in self.main.devices or running or st["dead"] or self._busy():
                 idle_since = None
                 continue
             idle_since = idle_since or time.monotonic()
@@ -347,7 +355,7 @@ class DeviceBenchmark:
                 bench.cmd("wait_for_solver", timeout=600)
                 reason = message[len("device cpu"):].strip(" ()")
                 return None, reason or "the GPU could not take this tree"
-        # wait for it to stop, stepping aside at once if the main tree starts solving
+        # wait for it to stop, stepping aside at once if the main tree (or another) starts solving
         while True:
             with bench.progress_cv:
                 bench.progress_cv.wait_for(lambda: bench.solver_status.startswith("stopped") or bench.dead,
@@ -357,7 +365,7 @@ class DeviceBenchmark:
                 raise vsrv.SolverError("the benchmark's solver stopped working")
             if stopped:
                 break
-            if self.main.state()["solving"]:
+            if self._busy():
                 bench.cmd("stop")
                 bench.cmd("wait_for_solver", timeout=600)
                 raise Yielded()
@@ -407,7 +415,7 @@ class DeviceBenchmark:
                         with self.mu:
                             self.st["done"] += 1
                         continue
-                    if self.main.state()["solving"]:
+                    if self._busy():
                         raise Yielded()
                     self._set(step=f"{label} on the {DEVICE_NAMES[device]}")
                     seconds, note = self._solve(bench, setup, algorithm, target)

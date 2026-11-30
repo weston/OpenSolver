@@ -1101,11 +1101,13 @@ the algorithm's first name, is still accepted.
   measured faster on trees that size on this machine. Where the solver offers the CPU and GPU together
   (any GPU since #589), a flop tree can go to them too, when they measured the fastest at its size; with
   no measurement of them, every flop tree goes to them. It picks again when you switch to Auto with a
-  tree built. The measurements come from a benchmark that solves four trees from 46 MB to 7 GB (32-bit
+  tree built. Drill hands and Jobs-tab runs, each solved in a solver of its own, get Auto's pick for
+  their own tree (#693; they used the Build tab's tree's pick, the CPU with none built: a drill's HUNL
+  SRP hand to 0.3% took 59 s on the CPU, 35 s on the CPU and GPU together on the machine below). The measurements come from a benchmark that solves four trees from 46 MB to 7 GB (32-bit
   storage) on each device, and the three flop trees on the CPU and GPU together, in a solver of its
   own so your open tree is left alone. Under Auto it runs by itself
-  the first time nothing has been solving for a few seconds (a minute or two; it stops for any solve
-  and tries again later), or from Settings → **Benchmark CPU and GPU**. It is saved
+  the first time nothing has been solving for a few seconds (a minute or two; it stops for any solve,
+  a drill's or a job's too, and tries again later), or from Settings → **Benchmark CPU and GPU**. It is saved
   (`~/.wsolver/device_profile.json`) and used only with that GPU. Until then Auto uses the CPU. On the
   RX 9060 XT above, the CPU was faster at every size the card holds, so Auto picks the CPU there.
 - The CPU still runs everything the GPU does not: preflop trees, `go_partial`, node locks and other

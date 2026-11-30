@@ -611,16 +611,46 @@ def auto_decide(solver):
         megabytes = None
     # a flop tree can also go to both devices at once (#582): the profile says whether that is the fastest
     hybrid = solver.hybrid and vbench.is_flop(solver.built_sizes or {})
-    if _bench is not None:
-        choice = _bench.choose(megabytes, hybrid)
-    else:
-        choice = vbench.predict([], megabytes, solver.gpu_tree_limit_mb, hybrid)
-    choice = dict(choice, megabytes=megabytes)
+    choice = dict(auto_pick(solver, megabytes, hybrid), megabytes=megabytes)
     with solver.state_lock:
         solver.auto_choice = choice
     if solver.device == "auto":
         solver.cmd("set_algorithm " + solver.device_algorithm("auto"))
     return choice
+
+
+def auto_pick(solver, megabytes, hybrid):
+    """Auto's device for a tree of `megabytes` (32-bit; None: unknown) by the benchmark profile, or by
+    the size alone before there is one. hybrid: a flop tree the solver can solve on both devices."""
+    import device_bench as vbench
+    if _bench is not None:
+        return _bench.choose(megabytes, hybrid)
+    return vbench.predict([], megabytes, solver.gpu_tree_limit_mb, hybrid)
+
+
+def side_algorithm(main, side, board, smart_tree):
+    """The algorithm for a tree set up (board and lines) in a solver session of its own, a drill hand's
+    or a queued job's: the device set on the main solver, and under Auto the pick for this tree, as
+    auto_decide makes it for the Build tab's tree. Without it those solves ran on the solver's default,
+    the CPU, while the Build tab's same tree went to the GPU or to both (drill solves 1.5x slower on a
+    Ryzen 9950X with an RX 9060 XT). None: no GPU here, leave the default."""
+    import device_bench as vbench
+    if "gpu" not in side.devices:
+        return None
+    with main.state_lock:
+        device = main.device
+    if device == "auto":
+        try:
+            megabytes = vbench.tree_megabytes(side.cmd(tree_build_command("estimate_schematic_tree", smart_tree)))
+        except SolverError:
+            megabytes = None
+        device = auto_pick(main, megabytes, side.hybrid and vbench.is_flop({"board": board}))["device"]
+    if device == "hybrid":
+        return "v4_hybrid" if side.hybrid else side.gpu_algorithm
+    if device == "gpu":
+        return side.gpu_algorithm
+    with main.state_lock:
+        return main.cpu_algorithm
 
 
 def set_refiner(refiner):
@@ -2011,6 +2041,7 @@ def main(argv=None):
     import device_bench
     set_bench(device_bench.DeviceBenchmark(solver, Solver, os.path.abspath(args.solver),
                                            profile_path=os.path.join("~", ".wsolver", "device_profile.json")))
+    _bench.others += [lambda: _drill.preparing, _jobs.running]   # their solves count as solving too
     _bench.watch()   # under Auto with no profile: measure in the background whenever nothing solves
 
     def pick_for_open_tree():

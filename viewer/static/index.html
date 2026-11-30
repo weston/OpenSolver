@@ -322,12 +322,24 @@
         </div>
       </section>
 
-      <section class="card">
+      <section class="card tree-card auto" id="tree-card">
         <div class="card-head">
-          <h2>Tree</h2>
-          <div class="hint"><code>33</code> % pot · <code>2e</code> geometric over 2 streets · <code>3x</code> raise to 3× · <code>2bb</code> big blinds · <code>a</code> all-in</div>
+          <div class="range-title">
+            <h2>Tree</h2>
+            <div class="seg small" id="tree-mode" role="group" aria-label="How the tree is built">
+              <button type="button" data-mode="auto" title="A small tree that solves fast, for the pot type; pick the sizes you care about in Browse">Auto</button><button type="button" data-mode="manual" title="Set every street's sizes yourself">Manual</button>
+            </div>
+          </div>
+          <div class="hint manual-only"><code>33</code> % pot · <code>2e</code> geometric over 2 streets · <code>3x</code> raise to 3× · <code>2bb</code> big blinds · <code>a</code> all-in</div>
         </div>
-        <div class="tree-form">
+        <div class="tree-auto auto-only">
+          <div class="seg small" id="tree-pot" role="group" aria-label="Pot type">
+            <button type="button" data-pot="srp" title="High SPR: 75% and geometric bets on the turn and river">Single-raised pot</button><button type="button" data-pot="3bp" title="Low SPR: 25% and geometric bets on the turn and river">3-bet / 4-bet pot</button>
+          </div>
+          <div id="tree-auto-sizes" class="tree-auto-sizes"></div>
+          <p class="hint">Browse opens once the solve is within 1.5% of the pot, and the solve carries on to your target. At any decision, <b>Sizes</b> re-solves from there with the sizes you want to study.</p>
+        </div>
+        <div class="tree-form manual-only">
           <table class="sizes">
             <thead><tr><th></th><th></th><th>Bet</th><th>Raise</th><th>Donk <small>(OOP lead)</small></th><th title="Maximum bets + raises on the street">Cap</th><th>All-in</th></tr></thead>
             <tbody id="sizes-body"></tbody>

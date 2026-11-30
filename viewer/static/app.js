@@ -210,13 +210,15 @@ async function boot() {
   $("btn-drill").onclick = () => { drillHere(study.id); setView("drill"); };
   // Fast preview: the strategy is readable now (the solve carries on). From a Build view left
   // alone since Solve, open the Study view; anywhere else, stay there and say so.
-  window.addEventListener("preview-ready", (e) => {
+  window.addEventListener("preview-ready", async (e) => {
     app.tree = true;
     const d = e.detail || {};
     if (app.view === "study") { study.refresh(); return; }   // open already: start this node's refine
     if (app.view === "build" && d.untouched && !document.querySelector("dialog[open]")) {
-      setView("study");
-      study.reset();
+      // the strategy so far first, then the view: until then the Study view holds the render made at the
+      // build, the unsolved tree's even split (a big tree's first read takes seconds during the solve)
+      await study.reset();
+      if (app.view === "build") setView("study");
     } else if (d.solving) {
       toast(`Readable after ${fmt(d.secs, 1)} s · open Browse any time`);
     }

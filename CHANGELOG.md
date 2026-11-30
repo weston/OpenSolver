@@ -97,6 +97,12 @@ documentation; contains no PioSOLVER code.
 - A browser **viewer** (`viewer/`): tree navigation, 13x13 strategy matrices, range and EV display,
   subtree re-solves, a saved-spot library, and a solve-queue job system. A Tree tab with no form of
   its own (a first launch) opens on the library's HUNL 3BP spot (#580).
+  The Tree card is **Auto** by default: a small tree for the pot type (single-raised, or 3-bet and
+  4-bet, from the preflop line), Browse opening once the solve is within 1.5% of the pot while it
+  carries on to the target, and the sizes chosen in Browse with **Sizes**; **Manual** is the sizes
+  table. M4 (16 GB), Ks7d2c from the heads-up 100bb ranges, Medium, 0.3% of pot: 3-bet pot (990k nodes,
+  GPU) Browse at 18 s, solved at 24 s; single-raised pot (1.8M nodes, 12 GB, CPU: too big for the GPU
+  here) Browse at 252 s, solved at 390 s.
   Browse scales the matrix's box heights so the heaviest class fills its box, by default, so a node few
   hands reach stays readable;
   the Tree tab merges similar bet sizes by default; the Sizes panel and Solve further go in steps

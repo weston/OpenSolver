@@ -167,6 +167,10 @@ class Library:
         self._check_name(name)
         section = self._section(kind)
         target = os.path.realpath(os.path.join(section, name + EXT[kind]))
+        # Windows: while another save replaces the file, realpath can answer in the extended-length form
+        # (\\?\C:\...), the same path: without the prefix it compares with the section's
+        if os.name == "nt" and target.startswith("\\\\?\\") and target[5:6] == ":":
+            target = target[4:]
         if target != section and not target.startswith(section + os.sep):
             raise LibraryError("path escapes the library")
         return target

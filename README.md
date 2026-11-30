@@ -754,6 +754,8 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
     names the sizes played at the decision and is the accent button, to re-solve from there with the
     sizes you want to study. *Manual* is the sizes table below, kept as you left it while Auto is on.
     A saved spot whose tree is an Auto tree opens in Auto, any other in Manual.
+    All of this is Settings' **Auto trees** (on by default): off, the Tree card is the sizes table
+    with no switch, solves run to their target before Browse opens, and Sizes is a plain button.
   - pot, stack, and bet/raise sizes per street **for OOP and IP separately**, plus OOP donk sizes
     (expanded with `tools/tree_builder.py`: `33` % pot, `2e` geometric over 2 streets, `3x` raise
     to 3×, `a` all-in), a per-street raise cap and all-in rules. API fields: `{street}_bet`,

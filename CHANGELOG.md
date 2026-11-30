@@ -100,7 +100,7 @@ documentation; contains no PioSOLVER code.
   The Tree card is **Auto** by default: a small tree for the pot type (single-raised, or 3-bet and
   4-bet, from the preflop line), Browse opening once the solve is within 1.5% of the pot while it
   carries on to the target, and the sizes chosen in Browse with **Sizes**; **Manual** is the sizes
-  table. M4 (16 GB), Ks7d2c from the heads-up 100bb ranges, Medium, 0.3% of pot: 3-bet pot (990k nodes,
+  table; Settings' **Auto trees** turns all of it off. M4 (16 GB), Ks7d2c from the heads-up 100bb ranges, Medium, 0.3% of pot: 3-bet pot (990k nodes,
   GPU) Browse at 18 s, solved at 24 s; single-raised pot (1.8M nodes, 12 GB, CPU: too big for the GPU
   here) Browse at 252 s, solved at 390 s.
   Browse scales the matrix's box heights so the heaviest class fills its box, by default, so a node few

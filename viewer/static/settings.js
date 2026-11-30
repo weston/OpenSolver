@@ -204,6 +204,19 @@ export function smartTree() {
   return smartTreeModes[smartTreeLevel()];
 }
 
+/* Auto trees (autotree.js, #695): the Tree card's Auto / Manual switch with Auto collapsing the card,
+ * Browse opening at 1.5% of the pot while an Auto tree solves on, and the Sizes button naming the
+ * sizes at a decision as the accent button. Off, the Tree card is the sizes table, solves run to their
+ * target before Browse opens, and Sizes is a plain button. */
+export function autoTrees() {
+  return prefs.get("auto-trees", true) !== false;
+}
+
+/** An Auto tree is what Build builds: the setting on and the Tree card on Auto. */
+export function autoTreeMode() {
+  return autoTrees() && prefs.get("tree-mode", "auto") !== "manual";
+}
+
 export function flopStability() {
   return prefs.get("flop-stability", false) === true;
 }
@@ -212,6 +225,12 @@ export function initSettings() {
   const stability = document.getElementById("flop-stability");
   stability.checked = flopStability();
   stability.onchange = () => prefs.set("flop-stability", stability.checked);
+  const auto = document.getElementById("auto-trees");
+  auto.checked = autoTrees();
+  auto.onchange = () => {
+    prefs.set("auto-trees", auto.checked);
+    window.dispatchEvent(new Event("auto-trees"));   // build.js redraws the Tree card
+  };
   const smart = document.getElementById("smart-tree");
   smart.value = smartTreeLevel();
   smart.onchange = () => prefs.set("smart-tree-level", smart.value);

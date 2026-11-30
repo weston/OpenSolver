@@ -9,6 +9,7 @@
 //     sizes, current ranges) and shown instead, marked "Refined", while the full solve waits.
 
 import { get, post, prefs, fmt } from "./api.js";
+import { autoTreeMode } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
 const P = {
@@ -22,10 +23,10 @@ const P = {
   events: null, refresh: null,                        // last solver event count seen
 };
 
-// On with Auto trees (the Tree tab's Auto, autotree.js): Browse opens at 1.5% of the pot while the solve
-// carries on to the target. Manual trees solve to their target before Browse opens. (A "fast-preview"
-// pref left from the old switch is ignored.)
-export const previewOn = () => prefs.get("tree-mode", "auto") !== "manual";
+// On with Auto trees (Settings' Auto trees, and the Tree card on Auto; autotree.js): Browse opens at 1.5%
+// of the pot while the solve carries on to the target. Manual trees, and every tree with the setting
+// off, solve to their target before Browse opens. (A "fast-preview" pref left from the old switch is ignored.)
+export const previewOn = () => autoTreeMode();
 
 /* ------------------------------------------------------------------ 1. the wait for a readable strategy */
 

@@ -13,6 +13,7 @@ import { nodeShown, whenReleased } from "./preview.js";
 import { get, q, fail, toast, showTip, hideTip, fmt, fmtChips, fmtEvPct, prefs } from "./api.js";
 import { rebuildWithBoard } from "./build.js";
 import { syncFurther } from "./further.js";
+import { autoTrees, autoTreeMode } from "./settings.js";
 import { dealName, seat, flopCards, sortFlops, flopMatches, preflopRaise } from "./preflop.js";
 
 const $ = (id) => document.getElementById(id);
@@ -594,11 +595,11 @@ function renderTitle() {
   rs.title = rs.disabled ? "Not before the flop: other sizes there are another preflop tree (tools/preflop.py)"
     : "Solve from here with other sizes, or find the best ones";
   // the sizes played here on the button itself: with an Auto tree (a small one, autotree.js) choosing
-  // them is the way to study a spot, so it is the accent button
-  const here = dec && !rs.disabled ? sizesHere() : "";
+  // them is the way to study a spot, so it is the accent button (both with Settings' Auto trees on)
+  const here = dec && !rs.disabled && autoTrees() ? sizesHere() : "";
   const lab = (x) => (/^a$/i.test(x) ? "all-in" : /^[\d.]+$/.test(x) ? x + "%" : x);
   rs.textContent = here ? `Sizes: ${here.split(/,\s*/).map(lab).join(" · ")}` : "Sizes…";
-  rs.classList.toggle("primary", prefs.get("tree-mode", "auto") !== "manual" && !rs.disabled);
+  rs.classList.toggle("primary", autoTreeMode() && !rs.disabled);
   syncFurther(dec && !v);
   $("btn-lock").classList.toggle("hidden", !(dec && !v));
   $("btn-drill").classList.toggle("hidden", !(dec && !v));

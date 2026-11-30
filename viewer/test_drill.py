@@ -8,6 +8,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -779,7 +780,8 @@ class DrillTest(unittest.TestCase):
 
     def test_live_solves_use_medium_and_the_device_in_settings(self):
         """A drill's solves: Smart tree building on Medium whatever the tree says, and the compute device
-        set in Settings (its algorithm when each solve starts), with the target's 0.3% default."""
+        set in Settings (its algorithm when each solve starts, for that solve's own tree), with the
+        target's 0.3% default."""
         seen = []
         run_job = drill.jobs.run_job
 
@@ -800,7 +802,16 @@ class DrillTest(unittest.TestCase):
         self.assertTrue(seen)
         batch, algorithm = seen[0]
         self.assertIs(batch["smart_tree"], True)   # Medium, not the tree's Strong
-        self.assertEqual(algorithm, main.device_algorithm("cpu"))
+        # picked in the hand's own solver once its board is set: here the CPU, as set
+        self.assertTrue(callable(algorithm))
+        side = SimpleNamespace(devices=["cpu", "gpu"], hybrid=False, gpu_algorithm="v4_gpu")
+        main.device = "cpu"
+        try:
+            self.assertEqual(algorithm(side, TREE["board"], True), main.device_algorithm("cpu"))
+            main.device = "gpu"
+            self.assertEqual(algorithm(side, TREE["board"], True), "v4_gpu")
+        finally:
+            main.device = saved
         self.assertEqual(batch["accuracy_pct"], drill.DEFAULT_ACCURACY)
         self.assertEqual(drill.DEFAULT_ACCURACY, 0.3)
 

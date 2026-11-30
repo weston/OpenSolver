@@ -18,8 +18,12 @@ Usage: python3 viewer/test_device_bench.py [path-to-solver]
   run waits, and under Auto with no profile it runs by itself once nothing solves;
 - switching to Auto with a tree built picks a device for it;
 - a flop tree goes to the CPU and GPU together, or to the GPU or CPU alone, by the profile's times, and
-  to the two together when the profile has none for them.
+  to the two together when the profile has none for them;
+- a drill hand's or a queued job's tree, in a solver of its own, takes the device set, and under Auto
+  the pick for its own tree, whatever the Build tab's tree is (none: Auto took the CPU for them);
+- the background run also waits for those solves, and steps aside for them.
 """
+import threading
 import json
 import os
 import sys
@@ -124,6 +128,70 @@ class RecommendTest(unittest.TestCase):
 
     def test_nothing_timed(self):
         self.assertIsNone(vbench.recommend([{"cpu": 1.0, "gpu": None}], "cpu"))
+
+
+class _FakeMain:
+    def __init__(self, device, cpu_algorithm="auto"):
+        self.device, self.cpu_algorithm = device, cpu_algorithm
+        self.state_lock = threading.Lock()
+        self.gpu_tree_limit_mb = None
+        self.auto_choice = None   # no tree built on the Build tab
+
+
+class _FakeSide:
+    """A drill or job solver session: what side_algorithm reads of it."""
+    def __init__(self, megabytes=500.0, gpu=True, hybrid=True):
+        self.devices = (["cpu", "gpu", "hybrid", "auto"] if hybrid else ["cpu", "gpu", "auto"]) if gpu else ["cpu"]
+        self.hybrid, self.gpu_algorithm = hybrid, "v4_gpu" if gpu else None
+        self.megabytes, self.sent = megabytes, []
+
+    def cmd(self, line, timeout=600):
+        self.sent.append(line)
+        return f"estimated tree size (v4_large): {self.megabytes} MB"
+
+
+class _FakeBench:
+    def __init__(self, results):
+        self.results = results
+
+    def choose(self, megabytes, hybrid=False):
+        return vbench.predict(self.results, megabytes, None, hybrid)
+
+
+class SideAlgorithmTest(unittest.TestCase):
+    """server.side_algorithm: the device for a tree solved in a session of its own (drill, job queue)."""
+
+    def tearDown(self):
+        vsrv.set_bench(None)
+
+    def test_the_device_set(self):
+        self.assertIsNone(vsrv.side_algorithm(_FakeMain("auto"), _FakeSide(gpu=False), "Qs8d7s", True))
+        self.assertEqual(vsrv.side_algorithm(_FakeMain("cpu", "v4_large"), _FakeSide(), "Qs8d7s", True), "v4_large")
+        self.assertEqual(vsrv.side_algorithm(_FakeMain("gpu"), _FakeSide(), "Qs8d7s", True), "v4_gpu")
+        self.assertEqual(vsrv.side_algorithm(_FakeMain("hybrid"), _FakeSide(), "Qs8d7s", True), "v4_hybrid")
+        side = _FakeSide()
+        vsrv.side_algorithm(_FakeMain("gpu"), side, "Qs8d7s", True)
+        self.assertEqual(side.sent, [], "only Auto needs the tree's size")
+
+    def test_auto_picks_for_this_tree(self):
+        # the profile: the two together 1.5x faster than the CPU on flop trees, the GPU alone no faster
+        vsrv.set_bench(_FakeBench([{"megabytes": 400, "cpu": 6.0, "gpu": 6.0, "hybrid": 4.0},
+                                   {"megabytes": 6500, "cpu": 12.0, "gpu": 12.7, "hybrid": 8.2}]))
+        main = _FakeMain("auto")
+        side = _FakeSide(2500)
+        # a flop: both devices, though the Build tab has no tree (its pick was the CPU for every drill)
+        self.assertEqual(vsrv.side_algorithm(main, side, "Qs8d7s", True), "v4_hybrid")
+        self.assertEqual(side.sent, [vsrv.tree_build_command("estimate_schematic_tree", True)])
+        # a turn tree: the two do not share one, and the GPU alone is no faster here: the CPU
+        self.assertEqual(vsrv.side_algorithm(main, _FakeSide(2500), "Qs8d7s2c", True), "auto")
+        # Auto's pick for the Build tab's tree is not the drill's
+        main.auto_choice = {"device": "cpu"}
+        self.assertEqual(vsrv.side_algorithm(main, _FakeSide(2500), "Qs8d7s", True), "v4_hybrid")
+
+    def test_auto_without_a_profile(self):
+        # flop trees go to both devices, as auto_decide sends them (their split follows the speeds)
+        self.assertEqual(vsrv.side_algorithm(_FakeMain("auto"), _FakeSide(), "Qs8d7s", True), "v4_hybrid")
+        self.assertEqual(vsrv.side_algorithm(_FakeMain("auto"), _FakeSide(hybrid=False), "Qs8d7s", True), "auto")
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -324,6 +392,32 @@ class BenchmarkTest(unittest.TestCase):
             while not b.state()["profiled"] and time.monotonic() < deadline:
                 time.sleep(0.1)
             self.assertTrue(b.state()["profiled"], "the background run made a profile")
+        finally:
+            b.close()
+            vbench.IDLE_SECONDS = saved_idle
+            self.main.device = saved_device
+
+    def test_waits_for_other_solves(self):
+        """A drill's or the job queue's solve, in a solver of its own, counts as solving: the background
+        run waits for it, as for the main tree's."""
+        if "gpu" not in self.main.devices:
+            self.skipTest("no GPU here")
+        saved_idle, saved_device = vbench.IDLE_SECONDS, self.main.device
+        vbench.IDLE_SECONDS = 0.2
+        b = self.bench()
+        drill_solving = [True]
+        b.others.append(lambda: drill_solving[0])
+        try:
+            self.main.device = "auto"
+            self.assertTrue(b._busy())
+            b.watch()
+            time.sleep(2)
+            self.assertFalse(b.state()["running"] or b.state()["profiled"], "no run while the drill solves")
+            drill_solving[0] = False
+            deadline = time.monotonic() + 30
+            while not b.state()["running"] and not b.state()["profiled"] and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(b.state()["running"] or b.state()["profiled"], "it runs once the drill is done")
         finally:
             b.close()
             vbench.IDLE_SECONDS = saved_idle

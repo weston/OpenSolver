@@ -578,8 +578,10 @@ class DrillService:
         job = self.q.add_batch("next-" + uuid.uuid4().hex, config["setup"], [(board, 1)], config["accuracy"], None,
                                config["seconds"], "full", None, smart_tree=config.get("smart_tree", False))[0]
         # on the compute device set in Settings, as the Jobs tab's runs are (Auto: its pick for the open tree)
+        # the device set in Settings; under Auto its pick for this hand's tree (not for the Build tab's)
         status = jobs.run_job(self.q, job, self.solver_exe, 0, log=lambda _: None,
-                              progress=self._progress, phase=self._phase, algorithm=self.main.device_algorithm())
+                              progress=self._progress, phase=self._phase,
+                              algorithm=lambda s, board, smart: vsrv.side_algorithm(self.main, s, board, smart))
         job = self.q.job(job["id"])
         if status != "done":
             raise vsrv.SolverError(job.get("error") or "simulation stopped")

@@ -174,6 +174,11 @@ documentation; contains no PioSOLVER code.
 
 ### Fixed late in development
 
+- Drill hands and Jobs-tab runs solve on the device the Auto pick gives their own tree (#693): they took
+  Auto's pick for the Build tab's tree, the CPU when none was built, so on a PC with a discrete GPU a
+  drill's HUNL SRP hand to 0.3% of pot took 59 s where the Build tab's took 35 s (Ryzen 9950X with an
+  RX 9060 XT, CPU and GPU together). Auto's background benchmark also waits for those solves, and
+  steps aside for them, as it did only for the Build tab's.
 - 2026-11-06, from independent reviews of every component (each with regression tests): save/load
   hardening against corrupt and crafted files, and no unsolved streets in re-dumped truncated loads (#361);
   solve-control concurrency, an out-of-memory solve no longer aborting the process (#366, #365, #368, #377);

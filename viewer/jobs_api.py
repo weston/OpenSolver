@@ -377,7 +377,9 @@ class JobsService:
         ops = {"/add": self.add, "/stop": self.stop, "/retry": self.retry,
                "/remove": self.remove, "/move": self.move}
         if sub == "/run":
-            return 200, self.run(b, solver.device_algorithm)
+            # each job on the device set, and under Auto the pick for its own tree (not the Build tab's)
+            chooser = lambda s, board, smart: vsrv.side_algorithm(solver, s, board, smart)  # noqa: E731
+            return 200, self.run(b, lambda: chooser)
         if sub in ops:
             return 200, ops[sub](b)
         if sub == "/open":

@@ -227,6 +227,8 @@
           </span>
         </div>
         <label class="check"><input id="flop-stability" type="checkbox">Stop when flop strategy is stable</label>
+        <label class="check"><input id="auto-trees" type="checkbox" checked>Auto trees</label>
+        <p class="muted bench-intro">The Tree card's Auto / Manual switch: Auto builds a small tree for the pot type, Browse opens once the solve is within 1.5% of the pot while it carries on to your target, and the <b>Sizes</b> button in Browse names the sizes at each decision. Off, the Tree card is the sizes table and solves run to their target before Browse opens.</p>
         <div id="device-settings" class="device-settings hidden">
           <label class="field"><span>Compute device</span><select id="solve-device"><option value="auto">Auto: the faster for each tree</option><option value="cpu">CPU</option><option value="gpu">GPU</option><option value="hybrid">CPU and GPU together</option></select></label>
           <p id="auto-choice" class="muted bench-intro hidden" role="status"></p>

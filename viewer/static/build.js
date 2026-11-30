@@ -4,7 +4,7 @@
 import { H, RANKS, SUITS, GLYPH, el, cardEl } from "./cards.js";
 import { startPreview, previewOn } from "./preview.js";
 import { parseRange, formatRange, rangeStats } from "./ranges.js";
-import { smartTree, flopStability } from "./settings.js";
+import { smartTree, flopStability, autoTrees } from "./settings.js";
 import { get, post, toast, fail, prefs, fmt, fmtChips, fmtEvPct } from "./api.js";
 import { drawChart } from "./chart.js";
 import { openLibrary } from "./library.js";
@@ -224,10 +224,11 @@ const sizesBody = () => $("sizes-body");
 
 /* The tree: Auto (the default; autotree.js) builds the Auto tree of the pot type, which a preflop line
  * sets and the card's switch changes, and keeps the card collapsed; Manual builds the sizes table. The
- * table is kept as it is while Auto is on ("tree-manual"), so switching back finds it again. */
+ * table is kept as it is while Auto is on ("tree-manual"), so switching back finds it again. With
+ * Settings' Auto trees off there is no switch: the card is the table, as Manual. */
 let treeMode = prefs.get("tree-mode", "auto") === "manual" ? "manual" : "auto";
 let potType = POT_TYPES[prefs.get("tree-pot", "srp")] ? prefs.get("tree-pot", "srp") : "srp";
-export const autoTreeOn = () => treeMode === "auto";
+const autoOn = () => autoTrees() && treeMode === "auto";
 
 /** The sizes table and the settings under it, as the tree part of a form. */
 function manualTree() {
@@ -250,13 +251,13 @@ function readForm() {
     pot: Number($("f-pot").value), stack: Number($("f-stack").value), big_blind: Number($("f-bb").value),
     allin_threshold: Number($("f-allin-threshold").value), add_allin_limit: Number($("f-allin-limit").value),
   };
-  return Object.assign(f, treeMode === "auto" ? autoTree(potType) : manualTree());
+  return Object.assign(f, autoOn() ? autoTree(potType) : manualTree());
 }
 
 /** The Tree card for the mode: Auto collapsed to its pot type and a line of its sizes, Manual the table. */
 function syncTreeMode() {
-  const auto = treeMode === "auto";
-  $("tree-card").classList.toggle("auto", auto);
+  $("tree-card").classList.toggle("auto", autoOn());
+  $("tree-mode").classList.toggle("hidden", !autoTrees());
   for (const b of document.querySelectorAll("#tree-mode button")) {
     b.classList.toggle("active", b.dataset.mode === treeMode);
     b.setAttribute("aria-pressed", String(b.dataset.mode === treeMode));
@@ -344,7 +345,7 @@ async function openDefaultSpot() {
   try { c = (await get(`/api/library/get?kind=config&name=${encodeURIComponent(DEFAULT_SPOT)}`)).content; } catch (e) { return; }
   if (!c || typeof c !== "object" || prefs.get("build", null)) return;  // gone, or the form was edited meanwhile
   applyForm(c);
-  if (!prefs.get("tree-pot", null)) { potType = "3bp"; syncTreeMode(); }   // it is a 3-bet pot
+  if (!prefs.get("tree-pot", null)) { potType = "3bp"; prefs.set("tree-pot", potType); syncTreeMode(); }   // a 3-bet pot
   validateSizes();
   prefs.set("build", readForm());
   prefs.set("tree-manual", manualTree());
@@ -453,12 +454,12 @@ function openSpot() {
     onLoad: (c, name) => {
       detachLine();  // the spot's own ranges
       seatTitles();
-      const auto = autoMatch(c);   // an Auto tree: Auto of its pot type; any other tree is Manual's
+      // an Auto tree: Auto of its pot type; any other tree is Manual's (with Auto trees off, the table's)
+      const auto = autoTrees() ? autoMatch(c) : null;
       const manual = manualTree();
       applyForm(c);
       if (auto) { applyTree(manual); potType = auto; prefs.set("tree-pot", auto); }
-      treeMode = auto ? "auto" : "manual";
-      prefs.set("tree-mode", treeMode);
+      if (autoTrees()) { treeMode = auto ? "auto" : "manual"; prefs.set("tree-mode", treeMode); }
       syncTreeMode();
       validateSizes();
       prefs.set("build", readForm());
@@ -624,7 +625,7 @@ function memLine(text) {
 function buildForm() { return { ...readForm(), smart_tree: smartTree() }; }
 
 async function build(willSolve = false) {
-  if (treeMode === "manual" && !validateSizes()) { info("Fix the highlighted sizes: 33 (% pot), 2e (geometric), 3x (raises only), a (all-in).", true); return false; }
+  if (!autoOn() && !validateSizes()) { info("Fix the highlighted sizes: 33 (% pot), 2e (geometric), 3x (raises only), a (all-in).", true); return false; }
   if (board.length < 3) { info("Pick at least a flop (3 cards).", true); return false; }
   const bad = badNumbers(["f-pot", "f-stack", "f-bb", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
   if (bad.length) { info(`Fix ${bad.join(", ")}.`, true); return false; }
@@ -843,6 +844,7 @@ export function initBuild({ built }) {
   for (const b of document.querySelectorAll("#tree-mode button")) b.onclick = () => setTreeMode(b.dataset.mode);
   for (const b of document.querySelectorAll("#tree-pot button")) b.onclick = () => setPotType(b.dataset.pot);
   syncTreeMode();
+  window.addEventListener("auto-trees", () => { syncTreeMode(); if (!autoOn()) validateSizes(); saveForm(); });
   $("spot-open").onclick = openSpot;
   for (const b of document.querySelectorAll("#range-source button"))
     b.onclick = () => (b.dataset.source === "preflop" ? attachLine() : detachLine());
@@ -866,7 +868,7 @@ export function treeLoadedElsewhere() { builtSig = null; markDirty(); }
 
 // The Build form as a tree config for the job queue (#196): everything but the board, which each job sets.
 export function currentTree(withBoard = false) {
-  if (treeMode === "manual" && !validateSizes()) throw new Error("Fix the highlighted sizes on the Tree tab first.");
+  if (!autoOn() && !validateSizes()) throw new Error("Fix the highlighted sizes on the Tree tab first.");
   const bad = badNumbers(["f-pot", "f-stack", "f-bb", "f-allin-threshold", "f-allin-limit", "f-merge-threshold"]);
   if (bad.length) throw new Error(`Fix ${bad.join(", ")} on the Tree tab first.`);
   const f = readForm();

@@ -838,6 +838,7 @@ class SolverTimeoutTest(unittest.TestCase):
             s.proc.kill()
 
 
+@unittest.skipIf(sys.platform == "win32", "Unix only: the Windows launcher puts the viewer in a job object instead")
 class ExitWithParentTest(unittest.TestCase):
     """--exit-with-parent (#479): a viewer started by the macOS app's launcher stops, and takes its
     solvers with it, when the launcher is gone without having stopped it."""

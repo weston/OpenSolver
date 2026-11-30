@@ -174,6 +174,10 @@ documentation; contains no PioSOLVER code.
 
 ### Fixed late in development
 
+- Windows: the Build tab's preflop form checks a tree's size against this PC's memory (it read none there, so a
+  tree larger than the machine was built anyway), and `tools/jobs.py` / `tools/preflop.py` take `./solver` for
+  `solver.exe`. `make test` passes on native Windows again: the packaging checks run `build.sh` through `sh` and
+  fall back to `sha256sum`, and the Unix-only `--exit-with-parent` test is skipped there (#695).
 - Drill hands and Jobs-tab runs solve on the device the Auto pick gives their own tree (#693): they took
   Auto's pick for the Build tab's tree, the CPU when none was built, so on a PC with a discrete GPU a
   drill's HUNL SRP hand to 0.3% of pot took 59 s where the Build tab's took 35 s (Ryzen 9950X with an

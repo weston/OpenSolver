@@ -5,6 +5,7 @@ import io
 import json
 import os
 import random
+import shutil
 import sys
 import tempfile
 import time
@@ -1015,7 +1016,8 @@ def integration(exe):
               "chart: a file that is not a result is said to be none")
         preflop.Solver.HELLO_SECONDS = 1
         try:
-            status, _, err = run("solve", os.path.join(d, "no.json"), "--flops", flop_file, "--time", "2", "--solver", "/bin/cat")
+            status, _, err = run("solve", os.path.join(d, "no.json"), "--flops", flop_file, "--time", "2", "--solver",
+                               shutil.which("cat") or "/bin/cat")   # (native Windows Python has no /bin)
             status2, _, err2 = run("solve", os.path.join(d, "no.json"), "--flops", flop_file, "--time", "2", "--solver", flop_file)
         finally:
             preflop.Solver.HELLO_SECONDS = 10

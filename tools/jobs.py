@@ -1418,6 +1418,7 @@ def run_job(q: Queue, job: dict, solver_exe: str, threads: int, log=print, progr
 def run(q: Queue, ids: list[str] | None, batch: str | None, limit: int | None, solver_exe: str,
         threads: int, log=print, progress=None, get_algorithm=None) -> dict:
     """Run queued jobs one at a time (all, the given ids, or one batch). Returns status counts."""
+    solver_exe = existing_solver(solver_exe)
     if not os.path.isfile(solver_exe):
         raise JobError(f"solver not found: {solver_exe}")
     q.lock()
@@ -1468,6 +1469,14 @@ def fmt_job(j: dict) -> str:
     elif j["status"] == "failed":
         extra = "  " + (j.get("error") or "")[:80]
     return f"{j['id']}  {j['status']:<7} {j['batch']:<20} {j['board']:<10} w={j['weight']:<6g}{extra}"
+
+
+def existing_solver(path: str) -> str:
+    """The solver at `path`, or on Windows at `path`.exe: `make test` passes ./solver, which Windows starts
+    as solver.exe, but no file is called that."""
+    if os.name == "nt" and not os.path.isfile(path) and os.path.isfile(path + ".exe"):
+        return path + ".exe"
+    return path
 
 
 def default_solver() -> str:
@@ -1549,6 +1558,8 @@ def main(argv: list[str] | None = None) -> int:
                     "matchups over the batch as CSV (PioViewer's handsEV.csv; at the root too, reading the saves)")
 
     args = ap.parse_args(argv)
+    if getattr(args, "solver", None):
+        args.solver = existing_solver(args.solver)
     q = Queue(args.queue)
     try:
         if args.cmd == "add":

@@ -273,6 +273,7 @@ uninstall:
 VERSION  := $(shell sed -n 's/.*SOLVER_VERSION "\(.*\)".*/\1/p' src/version.hpp)
 DISTNAME := $(BINNAME)-$(VERSION)-src
 
+# The checksum: shasum comes with Perl, which MSYS2 does not install by itself; sha256sum writes the same line.
 dist:
 	@test -n "$(VERSION)" || { echo "could not read SOLVER_VERSION from src/version.hpp"; exit 1; }
 	@git diff-index --quiet HEAD -- || echo "WARNING: uncommitted changes to tracked files are NOT in the tarball"
@@ -280,7 +281,8 @@ dist:
 	  test -z "$$u" || { echo "WARNING: untracked files are NOT in the tarball:"; echo "$$u" | sed 's/^/  /'; }
 	mkdir -p dist
 	git archive --format=tar.gz --prefix=$(DISTNAME)/ -o dist/$(DISTNAME).tar.gz HEAD
-	cd dist && shasum -a 256 $(DISTNAME).tar.gz > $(DISTNAME).tar.gz.sha256
+	cd dist && if command -v shasum >/dev/null; then shasum -a 256 $(DISTNAME).tar.gz; \
+	  else sha256sum $(DISTNAME).tar.gz; fi > $(DISTNAME).tar.gz.sha256
 	@echo "dist/$(DISTNAME).tar.gz"
 	@cat dist/$(DISTNAME).tar.gz.sha256
 

@@ -119,9 +119,12 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-python
+            git
 
+      # git: test_packaging's make dist archives HEAD (git archive), as the installer job's build stamps it
       - name: Toolchain
         run: |
+          git config --global --add safe.directory "$(pwd)"
           "$CXX" --version
           "$CXX" -dumpmachine
           python3 --version

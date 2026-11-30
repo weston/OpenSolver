@@ -389,7 +389,8 @@ class Solver:
     HELLO_SECONDS = 10  # for the first exchange: a program that is not the solver may never answer
 
     def __init__(self, exe: str):
-        if not os.path.exists(exe):
+        # (on Windows `make test`'s ./solver is solver.exe, which Popen starts by the bare name too)
+        if not os.path.exists(exe) and not (os.name == "nt" and os.path.exists(exe + ".exe")):
             raise PreflopError(f"no solver at {exe} (run `make`, or give --solver)")
         try:
             self.p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
@@ -551,6 +552,21 @@ def setup_lines(s: Settings, flops: list[tuple[str, float]], root: Node | None =
 
 
 def physical_memory_mb() -> int | None:
+    if os.name == "nt":   # no sysconf: the Build tab's "too big for this machine" check had no figure there
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32), ("total_phys", ctypes.c_uint64),
+                        ("avail_phys", ctypes.c_uint64), ("total_page", ctypes.c_uint64),
+                        ("avail_page", ctypes.c_uint64), ("total_virtual", ctypes.c_uint64),
+                        ("avail_virtual", ctypes.c_uint64), ("avail_extended", ctypes.c_uint64)]
+        status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+        try:
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return status.total_phys >> 20
+        except (OSError, AttributeError):
+            pass
+        return None
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
     except (ValueError, OSError, AttributeError):

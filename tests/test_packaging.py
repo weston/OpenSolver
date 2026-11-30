@@ -54,9 +54,11 @@ def test_dist():
         return
 
     # The checksum must actually verify, not merely exist.
-    r = subprocess.run(["shasum", "-a", "256", "-c", os.path.basename(sha)],
+    import shutil
+    tool = ["shasum", "-a", "256"] if shutil.which("shasum") else ["sha256sum"]   # (no Perl in MSYS2)
+    r = subprocess.run([*tool, "-c", os.path.basename(sha)],
                        cwd=os.path.join(ROOT, "dist"), capture_output=True, text=True)
-    check(r.returncode == 0, "checksum verifies with shasum -c")
+    check(r.returncode == 0, f"checksum verifies with {tool[0]} -c")
 
     with tarfile.open(tgz) as t:
         names = t.getnames()
@@ -103,10 +105,11 @@ def test_dist():
 
 def test_install():
     print("[make install / uninstall]")
+    exe = ".exe" if sys.platform == "win32" else ""   # MSYS2's install adds it to a .exe it copies
     with tempfile.TemporaryDirectory() as td:
         r = make("install", f"DESTDIR={td}")
         check(r.returncode == 0, "make install succeeds (staged)")
-        binary = os.path.join(td, "usr", "local", "bin", "opensolver")
+        binary = os.path.join(td, "usr", "local", "bin", "opensolver" + exe)
         check(os.path.exists(binary), "binary installed as opensolver")
         if os.path.exists(binary):
             check(os.access(binary, os.X_OK), "installed binary is executable")
@@ -127,7 +130,7 @@ def test_install():
     with tempfile.TemporaryDirectory() as td:
         r = make("install", f"DESTDIR={td}", "PREFIX=/opt/ws", "BINNAME=opensolver-alt")
         check(r.returncode == 0, "make install honours PREFIX and BINNAME")
-        check(os.path.exists(os.path.join(td, "opt", "ws", "bin", "opensolver-alt")),
+        check(os.path.exists(os.path.join(td, "opt", "ws", "bin", "opensolver-alt" + exe)),
               "renamed binary at the custom prefix")
         check(os.path.exists(os.path.join(td, "opt", "ws", "share", "doc", "opensolver-alt", "README.md")),
               "docs follow BINNAME")
@@ -152,8 +155,14 @@ def test_macos_app():
     does not start."""
     print("[macOS app: packaging/macos]")
     import ast
+    import shutil
     pk = os.path.join(ROOT, "packaging", "macos")
-    r = subprocess.run([os.path.join(pk, "build.sh"), "--files"], cwd=ROOT, capture_output=True, text=True)
+    # through sh, as test_windows_app runs its build.sh: Windows cannot start a script itself (WinError 193)
+    sh = shutil.which("sh")
+    if not sh:
+        print("  (no sh: build.sh --files is not run)")
+        return
+    r = subprocess.run([sh, os.path.join(pk, "build.sh"), "--files"], cwd=ROOT, capture_output=True, text=True)
     staged = r.stdout.splitlines()
     check(r.returncode == 0 and len(staged) > 20, f"build.sh --files lists the app's files ({len(staged)})")
     check(all(os.path.isfile(os.path.join(ROOT, f)) for f in staged), "each of them exists")
@@ -166,7 +175,7 @@ def test_macos_app():
     flop_files = [f"flops/{f}" for f in os.listdir(os.path.join(ROOT, "flops")) if f.endswith(".txt")]
     want += flop_files                                    # the Jobs tab's flop files (jobs_api.default_flops_dir)
     for directory, _, filenames in os.walk(os.path.join(viewer, "defaults")):
-        want += [os.path.relpath(os.path.join(directory, f), ROOT) for f in filenames]
+        want += [os.path.relpath(os.path.join(directory, f), ROOT).replace(os.sep, "/") for f in filenames]
     missing = sorted(set(want) - set(staged))
     check(not missing and len(flop_files) >= 5,
           f"every viewer module, every file of its page, the three tools and the flop files are in it {missing[:4]}")
@@ -174,12 +183,12 @@ def test_macos_app():
 
     # Imports of the staged Python: a module of this repo must be staged too, and one of the
     # standard library must not be among those build.sh takes out of the bundled Python.
-    build_sh = open(os.path.join(pk, "build.sh")).read()
+    build_sh = open(os.path.join(pk, "build.sh"), encoding="utf-8").read()
     trimmed = set(re.findall(r'"\$PYLIB/([a-z0-9_]+)"', build_sh)) - {"site-packages"}
     check({"tkinter", "test"} <= trimmed, f"the modules build.sh trims are read from it ({sorted(trimmed)})")
     lost, cut = [], []
     for f in (f for f in staged if f.endswith(".py")):
-        for node in ast.walk(ast.parse(open(os.path.join(ROOT, f)).read())):
+        for node in ast.walk(ast.parse(open(os.path.join(ROOT, f), encoding="utf-8").read())):
             names = ([a.name for a in node.names] if isinstance(node, ast.Import)
                      else [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else [])
             for top in (n.split(".")[0] for n in names):
@@ -195,7 +204,7 @@ def test_macos_app():
     static = {f.split("/")[-1] for f in staged if f.startswith("viewer/static/")}
     refs = set()
     for f in (f for f in staged if f.startswith("viewer/static/") and f.endswith((".js", ".html"))):
-        text = open(os.path.join(ROOT, f)).read()
+        text = open(os.path.join(ROOT, f), encoding="utf-8").read()
         refs |= {(f, m) for m in re.findall(r"""(?:from|import)\s*\(?\s*["']\./([\w.-]+)["']""", text)}
         if f.endswith(".html"):
             refs |= {(f, m.lstrip("/")) for m in re.findall(r"""(?:src|href)=["']/?([\w.-]+\.\w+)["']""", text)}

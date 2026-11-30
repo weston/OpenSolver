@@ -540,7 +540,7 @@ class PreflopBuildTest(unittest.TestCase):
     def test_13_frontend_modules_link(self):
         import re
         static = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-        src = {n: open(os.path.join(static, n)).read() for n in os.listdir(static) if n.endswith(".js")}
+        src = {n: open(os.path.join(static, n), encoding="utf-8").read() for n in os.listdir(static) if n.endswith(".js")}
         given = {name: set(re.findall(r"^export (?:async )?(?:function\*?|const|let|class) (\w+)", text, re.M))
                  | {n.split(" as ")[-1].strip() for names in re.findall(r"^export \{([^}]*)\}", text, re.M) for n in names.split(",") if n.strip()}
                  for name, text in src.items()}

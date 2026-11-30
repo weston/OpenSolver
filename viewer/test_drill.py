@@ -45,6 +45,7 @@ class DrillTest(unittest.TestCase):
         cls.http.server_close()
         vsrv.set_drill(None)
         drill.jobs.close_solver(cls.solver)
+        cls.service.sessions.db.close()   # Windows cannot delete an open database file
         cls.temp.cleanup()
 
     def setUp(self):

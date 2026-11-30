@@ -166,14 +166,30 @@ class Library:
         """
         self._check_name(name)
         section = self._section(kind)
-        target = os.path.realpath(os.path.join(section, name + EXT[kind]))
-        # Windows: while another save replaces the file, realpath can answer in the extended-length form
-        # (\\?\C:\...), the same path: without the prefix it compares with the section's
+        path = os.path.join(section, name + EXT[kind])
+        target = os.path.realpath(path)
+        # Windows: while another save replaces the file (os.replace), realpath of it can answer in another
+        # form of the same path (the extended-length \\?\C:\..., seen on Python 3.12, and some other on the
+        # CI runner's MSYS2 Python 3.14), which failed this check: a save beside another of the same name
+        # was refused. The form is compared without the prefix and case, and the moment is waited out.
+        for _ in range(50 if os.name == "nt" else 0):
+            if self._inside(target, section):
+                break
+            time.sleep(0.002)
+            target = os.path.realpath(path)
+        if not self._inside(target, section):
+            raise LibraryError("path escapes the library")
         if os.name == "nt" and target.startswith("\\\\?\\") and target[5:6] == ":":
             target = target[4:]
-        if target != section and not target.startswith(section + os.sep):
-            raise LibraryError("path escapes the library")
         return target
+
+    @staticmethod
+    def _inside(target, section):
+        if os.name == "nt":
+            if target.startswith("\\\\?\\") and target[5:6] == ":":
+                target = target[4:]
+            target, section = os.path.normcase(target), os.path.normcase(section)
+        return target == section or target.startswith(section + os.sep)
 
     def _existing_file(self, kind, name):
         path = self._resolve(kind, name)

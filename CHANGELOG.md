@@ -98,7 +98,7 @@ documentation; contains no PioSOLVER code.
   subtree re-solves, a saved-spot library, and a solve-queue job system. A Tree tab with no form of
   its own (a first launch) opens on the library's HUNL 3BP spot (#580).
   The Tree card is **Auto** by default: a small tree for the pot type (single-raised, or 3-bet and
-  4-bet, from the preflop line), Browse opening once the solve is within 1.5% of the pot while it
+  4-bet, from the preflop line's raises; ranges with no preflop line build Manual's tree), Browse opening once the solve is within 1.5% of the pot while it
   carries on to the target, and the sizes chosen in Browse with **Sizes**; **Manual** is the sizes
   table; Settings' **Auto trees** turns all of it off. Sizes works inside a re-solve too: below a node with custom sizes it
   re-solves from there with that re-solve's ranges, and **Restore previous sizes** goes back one level.

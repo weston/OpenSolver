@@ -222,14 +222,20 @@ function syncNext() {
 
 const sizesBody = () => $("sizes-body");
 
-/* The tree: Auto (the default; autotree.js) builds the Auto tree of the pot type, which a preflop line
- * sets and the card's switch changes, and keeps the card collapsed; Manual builds the sizes table. The
- * table is kept as it is while Auto is on ("tree-manual"), so switching back finds it again. With
- * Settings' Auto trees off there is no switch: the card is the table, as Manual. */
+/* The tree: Auto (the default; autotree.js) builds the Auto tree of the pot type the preflop line gives
+ * (its raises: single-raised or limped, else 3-bet or 4-bet), and keeps the card collapsed; Manual builds
+ * the sizes table. Ranges with no preflop line (Custom, changed by hand, a saved spot's) have no pot type,
+ * so their tree is Manual's until a line is picked again. The table is kept as it is while Auto is on
+ * ("tree-manual"), so switching back finds it again. With Settings' Auto trees off there is no switch:
+ * the card is the table, as Manual. */
 let treeMode = prefs.get("tree-mode", "auto") === "manual" ? "manual" : "auto";
-let potType = POT_TYPES[prefs.get("tree-pot", "srp")] ? prefs.get("tree-pot", "srp") : "srp";
+// the pot type of the preflop line's flop last put in the form, and whether the ranges are still the line's
+let potType = POT_TYPES[prefs.get("tree-pot", null)] ? prefs.get("tree-pot", null) : null;
+let fromLine = prefs.get("preflop-spot", null)?.active !== false;
 let flopBet = flopBetOf(prefs.get("tree-flop-bet", FLOP_BET)) || FLOP_BET;   // the c-bet: the one size Auto asks for
-const autoOn = () => autoTrees() && treeMode === "auto";
+let formReady = false;   // loadForm has run: a change of range source saves the form
+const autoReady = () => fromLine && !!potType;   // a pot type from the preflop line
+const autoOn = () => autoTrees() && treeMode === "auto" && autoReady();
 
 /** The sizes table and the settings under it, as the tree part of a form. */
 function manualTree() {
@@ -257,16 +263,21 @@ function readForm() {
 
 /** The Tree card for the mode: Auto collapsed to its pot type and a line of its sizes, Manual the table. */
 function syncTreeMode() {
-  $("tree-card").classList.toggle("auto", autoOn());
+  const auto = autoOn();
+  prefs.set("tree-auto-on", auto);   // Settings' autoTreeMode: Browse's early open and accent Sizes
+  $("tree-card").classList.toggle("auto", auto);
   $("tree-mode").classList.toggle("hidden", !autoTrees());
   for (const b of document.querySelectorAll("#tree-mode button")) {
-    b.classList.toggle("active", b.dataset.mode === treeMode);
-    b.setAttribute("aria-pressed", String(b.dataset.mode === treeMode));
+    const on = b.dataset.mode === (auto ? "auto" : "manual");
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+    if (b.dataset.mode === "auto") {
+      b.disabled = !autoReady();
+      b.title = autoReady() ? "A small tree that solves fast, for the preflop line's pot; the sizes from the turn on are found in Browse"
+        : "Auto needs the preflop line: its raises say what pot this is. Pick Preset in Ranges (or an action on the line).";
+    }
   }
-  for (const b of document.querySelectorAll("#tree-pot button")) {
-    b.classList.toggle("active", b.dataset.pot === potType);
-    b.setAttribute("aria-pressed", String(b.dataset.pot === potType));
-  }
+  if (potType) $("tree-pot").textContent = `${POT_TYPES[potType]}, from the preflop line`;
   const fb = $("tree-flop-bet");
   if (document.activeElement !== fb) { fb.value = flopBet; fb.classList.remove("invalid"); }
   const box = $("tree-auto-sizes");
@@ -280,7 +291,7 @@ function syncTreeMode() {
 }
 
 function setTreeMode(m) {
-  if (m === treeMode) return;
+  if (m === treeMode || (m === "auto" && !autoReady())) return;
   treeMode = m;
   prefs.set("tree-mode", m);
   syncTreeMode();
@@ -294,14 +305,6 @@ function setFlopBet(v) {
   if (!fb || fb === flopBet) return;
   flopBet = fb;
   prefs.set("tree-flop-bet", fb);
-  syncTreeMode();
-  saveForm();
-}
-
-function setPotType(pt) {
-  if (!POT_TYPES[pt] || pt === potType) return;
-  potType = pt;
-  prefs.set("tree-pot", pt);
   syncTreeMode();
   saveForm();
 }
@@ -357,8 +360,8 @@ async function openDefaultSpot() {
   let c = null;
   try { c = (await get(`/api/library/get?kind=config&name=${encodeURIComponent(DEFAULT_SPOT)}`)).content; } catch (e) { return; }
   if (!c || typeof c !== "object" || prefs.get("build", null)) return;  // gone, or the form was edited meanwhile
+  detachLine();  // the spot's own ranges, as any saved spot's: no preflop line, so a Manual tree
   applyForm(c);
-  if (!prefs.get("tree-pot", null)) { potType = "3bp"; prefs.set("tree-pot", potType); syncTreeMode(); }   // a 3-bet pot
   validateSizes();
   prefs.set("build", readForm());
   prefs.set("tree-manual", manualTree());
@@ -467,15 +470,9 @@ function openSpot() {
     onLoad: (c, name) => {
       detachLine();  // the spot's own ranges
       seatTitles();
-      // an Auto tree: Auto of its pot type; any other tree is Manual's (with Auto trees off, the table's)
-      const auto = autoTrees() ? autoMatch(c) : null;
-      const manual = manualTree();
+      // the spot's own ranges have no preflop line, so its tree is the table's (Manual), whatever it is
       applyForm(c);
-      if (auto) {
-        applyTree(manual); potType = auto; prefs.set("tree-pot", auto);
-        flopBet = flopBetOf(c.flop_bet) || FLOP_BET; prefs.set("tree-flop-bet", flopBet);
-      }
-      if (autoTrees()) { treeMode = auto ? "auto" : "manual"; prefs.set("tree-mode", treeMode); }
+      if (autoMatch(c)) { flopBet = flopBetOf(c.flop_bet) || FLOP_BET; prefs.set("tree-flop-bet", flopBet); }
       syncTreeMode();
       validateSizes();
       prefs.set("build", readForm());
@@ -497,6 +494,13 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 // are. Custom, a range changed by hand, or a saved spot's ranges grey the line out (the editors show,
 // nothing else moves) until Preset is chosen or an action picked.
 function showSource(source) {
+  const line = source === "preflop";
+  if (line !== fromLine) {   // the ranges are the line's again, or no longer: Auto has a pot type, or not
+    fromLine = line;
+    syncTreeMode();
+    if (!autoOn()) validateSizes();
+    if (formReady) saveForm();
+  }
   const seg = $("range-source");
   seg.classList.toggle("hidden", !source);
   for (const b of seg.querySelectorAll("button")) {
@@ -542,8 +546,9 @@ function applyPreflopSpot(o, set) {
   if (o.raises != null && POT_TYPES[potTypeOf(o.raises)]) {   // the Auto tree for this pot
     potType = potTypeOf(o.raises);
     prefs.set("tree-pot", potType);
-    syncTreeMode();
   }
+  fromLine = true;
+  syncTreeMode();
   checkNumber("f-pot");
   checkNumber("f-stack");
   checkNumber("f-bb");
@@ -858,7 +863,6 @@ export function initBuild({ built }) {
   if (acc) $("f-accuracy").value = acc;
 
   for (const b of document.querySelectorAll("#tree-mode button")) b.onclick = () => setTreeMode(b.dataset.mode);
-  for (const b of document.querySelectorAll("#tree-pot button")) b.onclick = () => setPotType(b.dataset.pot);
   $("tree-flop-bet").addEventListener("input", (e) => setFlopBet(e.target.value));
   $("tree-flop-bet").addEventListener("change", () => syncTreeMode());
   syncTreeMode();
@@ -877,6 +881,7 @@ export function initBuild({ built }) {
     $(id).addEventListener("input", () => { if ($(id).classList.contains("invalid")) checkNumber(id); });
   $("btn-stop").onclick = async () => { try { await post("/api/stop"); } catch (e) { fail(e); } };
   loadForm();
+  formReady = true;
   validateSizes();
   markDirty();
   syncResume();

@@ -338,12 +338,10 @@
           <div class="hint manual-only"><code>33</code> % pot · <code>2e</code> geometric over 2 streets · <code>3x</code> raise to 3× · <code>2bb</code> big blinds · <code>a</code> all-in</div>
         </div>
         <div class="tree-auto auto-only">
-          <div class="seg small" id="tree-pot" role="group" aria-label="Pot type">
-            <button type="button" data-pot="srp" title="High SPR: 75% and geometric bets on the turn and river">Single-raised pot</button><button type="button" data-pot="3bp" title="Low SPR: 25% and geometric bets on the turn and river">3-bet / 4-bet pot</button>
-          </div>
+          <span id="tree-pot" class="tree-pot" title="Single-raised and limped pots: 75% and geometric bets on the turn and river; 3-bet and 4-bet pots: 25% and geometric"></span>
           <label class="field tree-flop-bet"><span>Flop bet</span><div class="suffix"><input id="tree-flop-bet" type="number" min="1" max="1000" step="any" value="33" aria-describedby="tree-flop-bet-hint"><i>% pot</i></div></label>
           <div id="tree-auto-sizes" class="tree-auto-sizes"></div>
-          <p class="hint" id="tree-flop-bet-hint">The flop bet is the one size you choose: the c-bet, which both players bet on the flop. From the turn on, Browse finds the best size at each decision by itself (and the all-in), or the best 2, 3 or 4 with <b>Best</b> in the node head. Browse opens once the solve is within 1.5% of the pot, and the solve carries on to your target; <b>Sizes</b> re-solves from any decision with sizes of your own.</p>
+          <p class="hint" id="tree-flop-bet-hint">The pot type comes from the preflop line; with ranges of your own the tree is Manual. The flop bet is the one size you choose: the c-bet, which both players bet on the flop. From the turn on, Browse finds the best size at each decision by itself (and the all-in), or the best 2, 3 or 4 with <b>Best</b> in the node head. Browse opens once the solve is within 1.5% of the pot, and the solve carries on to your target; <b>Sizes</b> re-solves from any decision with sizes of your own.</p>
         </div>
         <div class="tree-form manual-only">
           <table class="sizes">

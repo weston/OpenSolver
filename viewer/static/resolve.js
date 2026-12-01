@@ -12,8 +12,8 @@ import { el } from "./cards.js";
 import { get, post, toast, fail, prefs, fmt, fmtEvPct, q } from "./api.js";
 import { study, sizesHere, variantChanged, variantText, nodeEv } from "./study.js";
 import { STREETS, renderSizes, readSizes, validateSizes, SIZE_RE, RAISE_RE, sizeParts, inBounds } from "./sizes.js";
-import { autoTreeMode } from "./settings.js";
-import { AUTO_BEST, autoBestLabel } from "./autotree.js";
+import { autoTrees } from "./settings.js";
+import { AUTO_BEST, autoBestLabel, autoMatch } from "./autotree.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -497,7 +497,7 @@ async function restore(root) {
 }
 
 /* ------------------------------------------------------------------ Auto trees: the best sizes by themselves */
-// With an Auto tree (Settings' Auto trees, the Tree card on Auto) a turn or river decision finds its own
+// In a tree built as an Auto tree (with Settings' Auto trees on) a turn or river decision finds its own
 // sizes: Find best runs there as soon as it is shown, for the player to act (bets, or raises facing a
 // bet), keeping the best N (the node head's "Best sizes", 1 by default) and the all-in, and shows them in
 // place. Below it the next decision does the same inside that re-solve (viewer/resolve.py layers), so a
@@ -545,12 +545,12 @@ async function autoBest(nodeId) {
   clearTimeout(A.timer);
   const gen = ++A.gen;
   const live = () => gen === A.gen && study.id === nodeId;
-  if (!autoTreeMode() || !nodeId) { syncBestSeg(false); return; }
+  if (!autoTrees() || !nodeId) { syncBestSeg(false); return; }
   let ctx;
   try { ctx = await get("/api/resolve/context?id=" + q(nodeId)); } catch (e) { if (live()) syncBestSeg(false); return; }   // no decision here
   if (!live()) return;
-  // a decision with a bet or raise to size: facing an all-in there is none
-  const eligible = AUTO_BEST.streets.includes(ctx.street) && !!sizesHere();
+  // in a tree built as an Auto tree, a decision with a bet or raise to size: facing an all-in there is none
+  const eligible = !!autoMatch(ctx.built) && AUTO_BEST.streets.includes(ctx.street) && !!sizesHere();
   syncBestSeg(eligible);
   if (!eligible || A.declined.has(nodeId)) return;
   const n = autoBestN();

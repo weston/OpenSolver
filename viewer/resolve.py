@@ -35,6 +35,12 @@ there is no gadget game grafting the opponent's counterfactual values, so the su
 equilibrium ignores that an adaptive opponent could have avoided X with bad hands.
 Same caveat as Pio's on-the-fly recalculations: fine for exploration, not a proof.
 
+Nested re-solves: a re-solve shown in place can itself be re-solved at a decision below its node.
+The ranges, pot and board then come from the shown re-solve, which stays shown above that node; each
+re-solve shown is a layer with a solver process of its own (ResolveManager.layers, outermost first),
+and the browse requests at an id are answered by the innermost layer whose node is at or above it.
+Restore drops a layer with every layer inside it.
+
 The HTTP endpoints registered under /api/resolve/* in server.py are documented in
 README.md ("Viewer: subgame re-solve"). Tests: viewer/test_resolve.py.
 """
@@ -88,6 +94,12 @@ def rewrite_ids(obj, src, dst):
 
 def prepend_main_path(main, data, root, sub_root):
     _, top = vsrv._api_main(main, None, "GET", "/api/path", {"id": [root]}, None)
+    splice_path(top, data, sub_root)
+
+
+def splice_path(top, data, sub_root):
+    """A subgame's /api/path (ids already moved to the outer tree's) after the outer tree's path to
+    its root (top), with the forced-check wrapper of an IP-decision subgame left out."""
     depth = len(sub_root.split(":")) - 2
     data["nodes"] = top["nodes"][:-1] + data["nodes"][depth:]
     data["eff_stack"] = top["eff_stack"]
@@ -338,7 +350,8 @@ class ResolveManager:
 
     def __init__(self, main_solver, solver_cls, exe):
         self.main = main_solver          # vsrv.Solver browsing the original tree
-        self.rsolver = solver_cls(exe)   # second process, for subgames
+        self.solver_cls, self.exe = solver_cls, exe
+        self.rsolver = solver_cls(exe)   # second process, for subgames: the jobs run here
         self.mu = threading.RLock()       # guards everything below
         self.abort = False
         self.busy = False
@@ -357,19 +370,32 @@ class ResolveManager:
         self.carried = None              # main-tree locks set on the last subgame (#200)
         self.tree_gen = 0                # bumped by main_tree_changed: older jobs' results are dropped (#357)
         self.job_tree_gen = 0
-        # The re-solve shown in place of the main tree from its node down (the Study view's
-        # "Sizes" panel): {root, sub_root, actor, street, sizes, label, ev, accuracy}, or None.
-        # GET browse requests for ids at or below root are answered from the subgame (overlay()).
-        self.applied = None
+        # The re-solves shown in place of the main tree from their nodes down (the Study view's
+        # "Sizes" panel), outermost first: {root, sub_root, actor, street, sizes, label, ev, accuracy,
+        # solver}. Each one's root is below the one before it, and its subgame was set up from that
+        # one's tree (nested re-solves); each keeps the solver process it was solved in. GET browse
+        # requests for ids at or below a root are answered by the innermost such layer (overlay()).
+        self.layers = []
         self.job_apply = None            # the running job's label when it should be applied
+        self.job_keep = []               # the layers the running job's subgame was set up inside
 
     # ---- jobs (run on a daemon thread) ----
 
-    def _launch(self, kind, node_id, job, apply=None):
+    def _launch(self, kind, node_id, job, apply=None, keep=()):
+        """Run job on the subgame solver. keep: the layers the job's subgame was set up inside (they
+        stay shown); every other layer goes, and the job never runs in a solver a kept layer holds."""
+        keep = list(keep)
         with self.mu:
             if self.busy:
                 raise vsrv.SolverError("a re-solve job is already running "
                                        "(POST /api/resolve/stop first)")
+            if self.layers[:len(keep)] != keep:
+                raise vsrv.SolverError("the re-solves shown changed meanwhile: try again")
+            if any(l["solver"] is self.rsolver for l in keep):
+                # a kept layer holds the subgame solver: run in the solver of one that goes, or a new one
+                spare = [l["solver"] for l in self.layers[len(keep):]]
+                self.rsolver = spare[0] if spare else self.solver_cls(self.exe)
+            self._drop_layers(len(keep))
             self.busy, self.kind, self.node = True, kind, node_id
             self.error, self.rows, self.best, self.ctx = None, [], None, None
             self.done, self.total, self.method = 0, 0, None
@@ -379,8 +405,7 @@ class ResolveManager:
             self.allin = False
             self.abort = False
             self.job_tree_gen = self.tree_gen
-            # the subgame solver's tree is about to be replaced: the shown re-solve goes with it
-            self.applied, self.job_apply = None, apply
+            self.job_apply, self.job_keep = apply, keep
         self.worker = threading.Thread(target=self._entry, args=(job,), daemon=True)
         self.worker.start()
 
@@ -392,15 +417,38 @@ class ResolveManager:
             self.tree_gen += 1
             self.result, self.tree_ok, self.node, self.ctx = None, False, None, None
             self.rows, self.best, self.error, self.carried = [], None, None, None
-            self.applied = None
+            self._drop_layers(0)
+            self.job_apply = None
 
-    def restore(self):
-        """Show the main tree again everywhere (the subgame stays browsable under /api/resolve).
-        A job running now is not shown when it finishes either: it read the ranges before this."""
+    def _drop_layers(self, n):
+        """Keep the n outermost layers (caller holds mu). The solvers of the others close, but the
+        subgame solver's own: its last tree stays browsable under /api/resolve."""
+        gone, self.layers = self.layers[n:], self.layers[:n]
+        for l in gone:
+            if l["solver"] is not self.rsolver:
+                from jobs_api import jobs
+                jobs.close_solver(l["solver"])
+        return gone
+
+    def solvers(self):
+        """Every solver process this manager has running (for shutdown)."""
         with self.mu:
-            was = self.applied
-            self.applied, self.job_apply = None, None
-        return {"ok": True, "restored": was["root"] if was else None}
+            out = [self.rsolver]
+            out += [l["solver"] for l in self.layers if l["solver"] is not self.rsolver]
+        return out
+
+    def restore(self, root=None):
+        """Stop showing the re-solve at root, and those inside it (None: all of them, the main tree
+        everywhere). A job running inside a dropped one is not shown when it finishes either: it read
+        the ranges from it (or, for the main tree, before a lock changed them)."""
+        with self.mu:
+            n = 0 if root is None else next((i for i, l in enumerate(self.layers) if l["root"] == root),
+                                            len(self.layers))
+            gone = self._drop_layers(n)
+            if root is None or len(self.job_keep) > n:
+                self.job_apply = None
+        return {"ok": True, "restored": gone[0]["root"] if gone else None,
+                "applied": _public(self.layers[-1]) if self.layers else None}
 
     def _entry(self, job):
         try:
@@ -481,19 +529,40 @@ class ResolveManager:
             self.tree_ok = True
             if self.job_apply is not None and not self.abort:
                 sizes = result.get("sizes")
-                self.applied = {"root": ctx["id"], "sub_root": ctx["subgame_root"], "actor": ctx["actor"],
-                                "street": ctx["street"], "sizes": sizes, "label": self.job_apply,
-                                "ev": result["ev"], "accuracy": acc}
+                self.layers.append({"root": ctx["id"], "sub_root": ctx["subgame_root"], "actor": ctx["actor"],
+                                    "street": ctx["street"], "sizes": sizes, "label": self.job_apply,
+                                    "ev": result["ev"], "accuracy": acc, "solver": self.rsolver})
+
+    def _source(self, node_id):
+        """Where a subgame at node_id is set up from: (solver, its id there, the layers it is inside).
+        Below a shown re-solve's node that is the innermost such re-solve (a nested one); at the node
+        itself it is the tree around it, as the re-solve there is being replaced."""
+        with self.mu:
+            keep = []
+            for l in self.layers:
+                if not node_id.startswith(l["root"] + ":"):
+                    break
+                keep.append(l)
+        if not keep:
+            return self.main, node_id, keep
+        p = keep[-1]
+        return p["solver"], p["sub_root"] + node_id[len(p["root"]):], keep
+
+    def _context(self, node_id, with_ranges=False):
+        solver, sid, keep = self._source(node_id)
+        ctx = read_context(solver, sid, with_ranges)
+        ctx["id"] = node_id   # the line from the main tree's root: _prev_aggressor reads it
+        return ctx, keep
 
     def _fresh_ctx(self, node_id):
         with self.mu:
             if self.busy:
                 raise vsrv.SolverError("a re-solve job is already running "
                                        "(POST /api/resolve/stop first)")
-        ctx = read_context(self.main, node_id, with_ranges=True)
+        ctx, keep = self._context(node_id, with_ranges=True)
         with self.mu:
             self.ctx = {k: v for k, v in ctx.items() if not k.startswith("range_")}
-        return ctx
+        return ctx, keep
 
     def subtree_locks(self, ctx):
         """The main tree's viewer locks (#200) at X or below it, with ids moved into the
@@ -521,7 +590,7 @@ class ResolveManager:
 
     def start_resolve(self, node_id, body):
         acc = _accuracy(body)
-        ctx = self._fresh_ctx(node_id)          # eager: bad nodes/sizes -> 400, not a job error
+        ctx, keep = self._fresh_ctx(node_id)    # eager: bad nodes/sizes -> 400, not a job error
         # "sizes": the acting player's sizes at the node itself (bets, raises when it faces a bet,
         # donk leads); every other size comes from the sizing fields as before
         override = None
@@ -545,7 +614,7 @@ class ResolveManager:
                 extra["sizes"] = override[1].split(",")
             self._finish(ctx, acc, lines, extra or None)
 
-        self._launch("resolve", node_id, job, label if body.get("apply") else None)
+        self._launch("resolve", node_id, job, label if body.get("apply") else None, keep)
 
     def start_search(self, node_id, body):
         candidates = _field_sizes({"candidates": body.get("candidates", "")},
@@ -570,7 +639,7 @@ class ResolveManager:
         if not (1 <= n <= len(candidates)):
             raise vsrv.SolverError("need 1 <= n <= number of candidates")
         acc = _accuracy(body)
-        ctx = self._fresh_ctx(node_id)
+        ctx, keep = self._fresh_ctx(node_id)
         s_idx = STREET_INDEX[ctx["street"]] if body.get("street") is None \
             else _street(body["street"])
         if s_idx < STREET_INDEX[ctx["street"]]:
@@ -621,7 +690,7 @@ class ResolveManager:
                                            "sizes": sizes(best["sizes"]).split(",")})
 
         label = "best " + str(n) + (" + all-in" if allin else "")
-        self._launch("search", node_id, job, label if body.get("apply") else None)
+        self._launch("search", node_id, job, label if body.get("apply") else None, keep)
 
     # ---- HTTP ----
 
@@ -631,7 +700,8 @@ class ResolveManager:
                     "error": self.error, "done": self.done, "total": self.total,
                     "method": self.method, "allin": self.allin, "rows": [dict(r) for r in self.rows],
                     "best": self.best, "context": self.ctx, "result": self.result,
-                    "tree": self.tree_ok, "applied": dict(self.applied) if self.applied else None,
+                    "tree": self.tree_ok, "applied": _public(self.layers[-1]) if self.layers else None,
+                    "layers": [_public(l) for l in self.layers],
                     "solve": self.rsolver.state()}
 
     # ---- the re-solve shown in place (overlay) ----
@@ -643,21 +713,33 @@ class ResolveManager:
         if path not in OVERLAY_PATHS or "id" not in query:
             return None
         with self.mu:
-            a = dict(self.applied) if self.applied else None
-            if not a or self.busy or not self.tree_ok:
-                return None
+            layers = list(self.layers)
+        mid = str(query["id"][0])
+        i = next((i for i in range(len(layers) - 1, -1, -1)
+                  if mid == layers[i]["root"] or mid.startswith(layers[i]["root"] + ":")), None)
+        if i is None:
+            return None
+        return self._serve(layers, i, path, query)
+
+    def _serve(self, layers, i, path, query):
+        """A browse request answered by layers[i], ids translated both ways; a path goes on up through
+        the layers around it to the main tree's root."""
+        a = layers[i]
         mid = str(query["id"][0])
         x, sroot = a["root"], a["sub_root"]
-        if not (mid == x or mid.startswith(x + ":")):
-            return None
         q = dict(query)
         q["id"] = [sroot + mid[len(x):]]
-        status, data = vsrv._api_main(self.rsolver, None, "GET", path, q, None)
+        status, data = vsrv._api_main(a["solver"], None, "GET", path, q, None)
         if status == 200 and isinstance(data, dict):
             rewrite_ids(data, sroot, x)
             if path == "/api/path":
-                prepend_main_path(self.main, data, x, sroot)
-            data["variant"] = a
+                if i == 0:
+                    prepend_main_path(self.main, data, x, sroot)
+                else:
+                    _, top = self._serve(layers, i - 1, "/api/path", {"id": [x]})
+                    splice_path(top, data, sroot)
+            data["variant"] = _public(a)
+            data["variants"] = [_public(l) for l in layers[:i + 1]]   # every re-solve shown at this id
         return status, data
 
     def api(self, method, path, query, body):
@@ -665,7 +747,7 @@ class ResolveManager:
         if sub == "/context":
             if method != "GET":
                 raise vsrv.SolverError("GET required")
-            ctx = read_context(self.main, vsrv.node_id_arg(query))
+            ctx, _ = self._context(vsrv.node_id_arg(query))   # inside a shown re-solve: from it
             # the sizes the main tree was built with (None for a loaded file): the Sizes panel
             # starts the later streets from them
             ctx["built"] = getattr(self.main, "built_sizes", None)
@@ -693,8 +775,14 @@ class ResolveManager:
         if sub == "/stop":
             return 200, self.stop()
         if sub == "/restore":
-            return 200, self.restore()
+            root = b.get("root")
+            return 200, self.restore(None if root is None else vsrv.node_id_arg({"id": [str(root)]}))
         return 404, {"error": "unknown endpoint"}
+
+
+def _public(layer):
+    """A shown re-solve as the API reports it: everything but its solver."""
+    return {k: v for k, v in layer.items() if k != "solver"}
 
 
 def _street(name):

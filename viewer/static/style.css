@@ -1539,3 +1539,9 @@ button.pf-card-head { padding: 0; border: 0; background: transparent; }
 .tree-auto-sizes { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-2); }
 .tree-auto-sizes b { color: var(--text); font-weight: 600; margin-right: 2px; }
 .tree-auto .hint { flex-basis: 100%; margin: 0; }
+
+/* Auto trees: how many sizes Browse finds at a turn or river decision (resolve.js autoBest) */
+.auto-best { align-items: center; }
+.auto-best .seg-label { padding: 0 6px 0 8px; color: var(--text-3); font-size: 12px; }
+.auto-best button { padding: 0 9px; }
+.tree-flop-bet input { width: 72px; }

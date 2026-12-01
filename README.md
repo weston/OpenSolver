@@ -746,16 +746,29 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
   - **Tree: Auto / Manual.** *Auto* (the default) collapses the Tree card: the tree is a small one that
     solves fast and plays like the real game (`viewer/static/autotree.js`), one for single-raised and
     limped pots (high SPR) and one for 3-bet and 4-bet pots (low SPR), picked from the preflop line's
-    raises or by hand on the card. Both players: flop bet 33%, raise 50%, cap 4; turn bet 75% and `2e`,
+    raises or by hand on the card. Both players: flop bet 33% (the card's **Flop bet**, the c-bet: the
+    one size Auto asks for), raise 50%, cap 4; turn bet 75% and `2e`,
     raise `2e` (IP 50%), cap 3; river bet 75%, `2e` and all-in, raise 50%, `2e` and all-in, cap 3; no
     donk bets, all-ins on, the last raise all-in, similar sizes merged within 5% of the pot. The 3-bet
     pot tree has 25% for every 75%. With Auto, Build & solve opens Browse once the solve is within 1.5%
     of the pot (fast preview), and the solve carries on to the target; in Browse the **Sizes** button
     names the sizes played at the decision and is the accent button, to re-solve from there with the
-    sizes you want to study. *Manual* is the sizes table below, kept as you left it while Auto is on.
-    A saved spot whose tree is an Auto tree opens in Auto, any other in Manual.
+    sizes you want to study. From the turn on Browse finds the sizes by itself: at each turn and river
+    decision, as soon as it is shown (once the main solve has finished), Find best runs for the player
+    to act, over bets of 25, 33, 50, 75, 100 and 150% (raises of 50, 75, 100 and 150% facing a bet),
+    and the best one is shown in place with the all-in beside it; **Best** 1–4 in the node head keeps
+    that many. The next decision down searches inside that result (a nested re-solve), so a line down
+    the turn and river is played with the best sizes at each decision. A turn search takes a second or
+    a few (HUNL 3BP on an M4, 0.5% of the pot: 1.3 s for the best one). Sizes chosen by hand at a node,
+    and a node restored by hand, are left alone. On the flop, partly solved trees rank the sizes
+    nearly right (AhKd3c, OOP's c-bet in the 3-bet pot: at 4% of the pot the top two came out 75 then
+    100%, at 2% and below 100 then 75%, 0.08% of the pot apart at 0.25%), but each size is a whole-tree
+    solve (15 s at 4% on the M4, more in a single-raised pot), so the flop bet is the card's.
+    *Manual* is the sizes table below, kept as you left it while Auto is on.
+    A saved spot whose tree is an Auto tree (with any one flop bet) opens in Auto, any other in Manual.
     All of this is Settings' **Auto trees** (on by default): off, the Tree card is the sizes table
-    with no switch, solves run to their target before Browse opens, and Sizes is a plain button.
+    with no switch, solves run to their target before Browse opens, Sizes is a plain button, and
+    Browse finds no sizes by itself.
   - pot, stack, and bet/raise sizes per street **for OOP and IP separately**, plus OOP donk sizes
     (expanded with `tools/tree_builder.py`: `33` % pot, `2e` geometric over 2 streets, `3x` raise
     to 3×, `a` all-in), a per-street raise cap and all-in rules. API fields: `{street}_bet`,
@@ -975,7 +988,9 @@ its HTTP API without a solver.
 ### Viewer: subgame re-solve and size search
 
 The server runs a **second solver process** (`viewer/resolve.py`) so a subtree can be
-re-solved with different bet sizes without touching the tree being browsed. At any
+re-solved with different bet sizes without touching the tree being browsed. Re-solves and size
+searches run on the compute device set in Settings (under Auto, the pick for the subgame's size, as
+for a drill hand or a queued job); a subgame too large for the GPU solves on the CPU. At any
 decision node X it reads both players' ranges (`show_range`), the chips already in the
 middle (`show_node`'s pot line, passed verbatim to `set_pot`), the board, and the original
 stack (`show_effective_stack`), then builds a fresh tree rooted exactly at X from edited

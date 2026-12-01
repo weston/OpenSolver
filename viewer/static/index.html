@@ -63,6 +63,9 @@
           <div class="node-actions">
             <button id="btn-resolve" class="btn small hidden" title="Solve from here with other sizes, or find the best ones">Sizes…</button>
             <button id="btn-restore" class="btn small hidden" title="Show the original solve again">Restore original</button>
+            <div id="auto-best" class="seg small auto-best hidden" role="group" aria-label="How many sizes to find here" title="Auto trees: the best sizes here are found by themselves, with the all-in; how many to keep">
+              <span class="seg-label">Best</span><button type="button" data-n="1">1</button><button type="button" data-n="2">2</button><button type="button" data-n="3">3</button><button type="button" data-n="4">4</button>
+            </div>
             <button id="btn-further" class="btn small hidden" title="Continue solving the tree from this node down (changes its strategies in memory)">Solve further…</button>
             <button id="btn-lock" class="btn small hidden" title="Set this player's strategy here by hand and lock it">Lock…</button>
             <button id="btn-drill" class="btn small hidden">Drill here</button>
@@ -338,8 +341,9 @@
           <div class="seg small" id="tree-pot" role="group" aria-label="Pot type">
             <button type="button" data-pot="srp" title="High SPR: 75% and geometric bets on the turn and river">Single-raised pot</button><button type="button" data-pot="3bp" title="Low SPR: 25% and geometric bets on the turn and river">3-bet / 4-bet pot</button>
           </div>
+          <label class="field tree-flop-bet"><span>Flop bet</span><div class="suffix"><input id="tree-flop-bet" type="number" min="1" max="1000" step="any" value="33" aria-describedby="tree-flop-bet-hint"><i>% pot</i></div></label>
           <div id="tree-auto-sizes" class="tree-auto-sizes"></div>
-          <p class="hint">Browse opens once the solve is within 1.5% of the pot, and the solve carries on to your target. At any decision, <b>Sizes</b> re-solves from there with the sizes you want to study.</p>
+          <p class="hint" id="tree-flop-bet-hint">The flop bet is the one size you choose: the c-bet, which both players bet on the flop. From the turn on, Browse finds the best size at each decision by itself (and the all-in), or the best 2, 3 or 4 with <b>Best</b> in the node head. Browse opens once the solve is within 1.5% of the pot, and the solve carries on to your target; <b>Sizes</b> re-solves from any decision with sizes of your own.</p>
         </div>
         <div class="tree-form manual-only">
           <table class="sizes">

@@ -1,7 +1,8 @@
 // Sizes panel (#117, made seamless; steps #630): at a decision, solve from here with other sizes, or find
 // the best N of a list of candidates. The result is shown in place: the tree being browsed answers from
 // the re-solve at and below that node (viewer/resolve.py overlay), with the same ids, tabs and line,
-// until "Restore original". Nothing is saved; the main tree itself is untouched.
+// until "Restore original". Sizes again below that node re-solves from there inside it (nested; "Restore
+// previous sizes" goes back one level). Nothing is saved; the main tree itself is untouched.
 //
 // The panel goes through three steps, each with its buttons in a footer whose primary one is on the right:
 // choose (Close · Solve / Find best), solving (Stop), and the result (Restore original | Other sizes · Done).
@@ -19,7 +20,8 @@ const R = {
   ctx: null,       // /api/resolve/context there
   timer: null,     // status poll while a job runs
   job: null,       // {kind, node, before} of the job this page started
-  shown: null,     // the applied re-solve ({root, sizes, ...}) last seen in /api/resolve/status
+  shown: null,     // the applied re-solve ({root, sizes, ...}) last seen in /api/resolve/status (the innermost)
+  layers: [],      // every re-solve shown, outermost first (a re-solve inside a shown one nests)
   pollSeq: 0,      // only the latest status request counts (one sent before a Start says "idle")
   mode: prefs.get("rs-mode", "sizes") === "search" ? "search" : "sizes",   // the panel's tab
   result: null,    // the job that finished at this node while the panel was open: {kind, applied, before}
@@ -200,14 +202,15 @@ function drawActions(st, phase) {
   foot.textContent = "";
   const left = el("div", "rs-actions-left"), right = el("div", "rs-actions-right");
   foot.append(left, right);
-  const here = R.shown && R.shown.root === R.id;
+  const here = R.layers.some((l) => l.root === R.id);
   if (phase === "busy") {
     right.appendChild(button("btn danger", mine(st) ? "Stop" : `Stop the solve at ${st.node}`, stop, "rs-stop"));
     return;
   }
   if (here) {
-    const r = button("btn ghost", "Restore original", restore, "rs-restore");
-    r.title = "Show the original solve again";
+    const inner = R.layers.findIndex((l) => l.root === R.id) > 0;
+    const r = button("btn ghost", inner ? "Restore previous sizes" : "Restore original", () => restore(R.id), "rs-restore");
+    r.title = inner ? "Show the sizes this re-solve was made inside again" : "Show the original solve again";
     left.appendChild(r);
   }
   if (phase === "result") {
@@ -269,15 +272,16 @@ function body() {
 
 async function start(kind, extra) {
   const b = Object.assign(body(), extra);
-  const prev = R.shown;
+  // the re-solves this one is not inside (the one at this node, and any elsewhere) go
+  const gone = R.layers.find((l) => !R.id.startsWith(l.root + ":"));
   const before = nodeEv(R.ctx.actor);   // what this node shows now, for the result's "was"
   try {
     await post(kind === "search" ? "/api/resolve/search" : "/api/resolve/start", b);
   } catch (e) { fail(e); return; }
   R.job = { kind, node: R.id, before };
   R.result = null;
-  // the subgame solver's tree is being replaced: until the new one is ready, the original shows
-  if (prev) { R.shown = null; variantChanged(prev.root); }
+  // until the new one is ready, the tree around it shows
+  if (gone) { R.layers = R.layers.slice(0, R.layers.indexOf(gone)); R.shown = R.layers.at(-1) || null; variantChanged(gone.root); }
   watch();
 }
 
@@ -320,7 +324,7 @@ async function poll() {
   // a job running from before a reload (or another tab): show its result when it ends, too
   if (st.busy && !R.job) R.job = { kind: st.kind, node: st.node, before: null };
   const before = R.shown;
-  if (!st.busy) R.shown = st.applied || null;   // before drawing: the table marks the row shown
+  if (!st.busy) { R.shown = st.applied || null; R.layers = st.layers || (st.applied ? [st.applied] : []); }   // before drawing: the table marks the row shown
   R.st = st;
   drawBusy(st);
   if (st.busy) { sync(); R.timer = setTimeout(poll, 600); return; }
@@ -343,7 +347,7 @@ async function poll() {
     variantChanged(st.applied.root);
     if (!R.result) {
       const what = job.kind === "search" ? `the best sizes found, ${variantText(st.applied)},` : variantText(st.applied);
-      toast(`Now showing ${what} from ${st.applied.root}. Restore original any time.`);
+      toast(`Now showing ${what} from ${st.applied.root}. ${(st.layers || []).length > 1 ? "Restore previous sizes" : "Restore original"} any time.`);
     }
   } else if (before) {
     variantChanged(before.root);
@@ -413,7 +417,8 @@ function searchTable(st, pot) {
     .sort((a, b) => b.ev - a.ev);
   const top = rows.length ? rows[0].ev : 0;
   const extra = st.allin ? ["a"] : [];
-  const shown = R.shown && R.shown.root === R.id ? JSON.stringify(R.shown.sizes) : null;
+  const at = R.layers.find((l) => l.root === R.id);
+  const shown = at ? JSON.stringify(at.sizes) : null;
   const t = el("table", "rs-table");
   t.innerHTML = `<tr><th>Sizes</th><th>${R.ctx.actor} EV</th><th>vs best</th><th></th></tr>`;
   for (const r of rows) {
@@ -477,17 +482,19 @@ export function closeSizes() {
   R.result = null;
 }
 
-async function restore() {
+/** Stop showing the re-solve at root (and any inside it): the one around it, or the original, shows. */
+async function restore(root) {
   let r;
-  try { r = await post("/api/resolve/restore"); } catch (e) { fail(e); return; }
-  R.shown = null;
+  try { r = await post("/api/resolve/restore", { root }); } catch (e) { fail(e); return; }
+  R.shown = r.applied || null;
+  R.layers = R.layers.filter((l) => !(l.root === root || l.root.startsWith(root + ":")));
   closeSizes();
   if (r.restored) variantChanged(r.restored);
-  toast("Original solve restored.");
+  toast(r.applied ? `Back to ${variantText(r.applied)} from ${r.applied.root}.` : "Original solve restored.");
 }
 
 export function initResolve() {
-  $("btn-restore").onclick = restore;
+  $("btn-restore").onclick = () => { if (study.variant) restore(study.variant.root); };
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("rs-pop").classList.contains("hidden")) { e.stopPropagation(); closeSizes(); }
   }, true);

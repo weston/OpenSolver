@@ -845,9 +845,14 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
   - **Find the best:** keeps the best N of a candidate list for the acting player (**and always
     all-in** offers the all-in beside every subset). The table ranks them by that player's EV, the
     best is shown in place, and **Show** on any row solves and shows that one instead.
+  - **Inside a re-solve:** Sizes at a decision below a node with custom sizes re-solves from there
+    with the ranges, pot and board of the re-solve shown, which stays shown above it (each level in a
+    solver process of its own). Sizes at a node that already has custom sizes replaces them, and with
+    them every re-solve inside.
   - **Restore original** (in the panel, and beside Sizes… in the node head) goes back to the original
-    solve everywhere. Locking, unlocking, Solve further or a new tree also restore it, since the
-    re-solve used the old ranges.
+    solve, with every re-solve inside; inside another re-solve the button is **Restore previous
+    sizes** and goes back to that one's. Locking, unlocking, Solve further or a new tree restore the
+    original everywhere, since the re-solves used the old ranges.
   - *Accuracy and the other sizes* holds the re-solve's accuracy and the sizes the subtree uses after
     this decision: the tree's own sizes as built (the Build form's for a tree loaded from a file).
   - This is unsafe re-solving, like Pio's: the opponent's range stays fixed at the node, and nothing
@@ -1000,7 +1005,7 @@ Endpoints (all JSON; ids refer to the main tree, subgame browsing uses subgame i
 | `GET /api/resolve/status` | — | `{busy, kind ("resolve"/"search"), node, error, done, total, method, rows (each `{sizes, ev, ev_oop, ev_ip}`, the acting player's EV first), best, context, result (root EVs, node count, line count, accuracy, calc_results text), tree, solve}` — poll this for progress; `solve` is the subgame solver's own status |
 | `GET /api/resolve/node`, `/strategy`, `/range`, `/ev`, `/calc_results` | same as the main-tree endpoints | browse the (re-)solved subgame. After a search these show the table's **best** subset |
 | `POST /api/resolve/stop` | — | cancels the running job (restarts the subgame solver); no-op when idle |
-| `POST /api/resolve/restore` | — | stops showing the applied re-solve in place (`{restored: <its node id> or null}`) |
+| `POST /api/resolve/restore` | `{root?}` | stops showing the re-solve at `root` and those inside it, or all of them without `root` (`{restored: <the node id> or null, applied: <the re-solve still shown innermost> or null}`) |
 
 **Shown in place.** `/api/resolve/start` takes `sizes` (the acting player's sizes at X itself: its
 bets, its raises when X faces a bet, or its donk leads) and `apply: true`; `/api/resolve/search`
@@ -1009,8 +1014,11 @@ takes `apply: true` too. Once such a job finishes, the main browse endpoints (`/
 X and every id below it from the subgame, under main-tree ids (bet tokens are absolute chips, so
 only the prefix moves), with `"variant": {root, actor, sizes, ...}` in the payload. `/api/path`
 joins the main tree's line down to X with the subgame's below it. `applied` in `/api/resolve/status`
-says what is shown. Starting another job, `/api/resolve/restore`, a lock change, Solve further or a
-new main tree end it. `/api/resolve/context` also returns `built`, the sizes the main tree was built
+says what is shown, and `layers` every re-solve shown, outermost first. A job at a node Y below X is
+set up from the re-solve shown (its ranges, pot and board at Y) and, applied, is shown inside it: each
+id is answered by the innermost re-solve at or above it, the payload's `variants` lists them all, and
+each keeps a solver process of its own. A job at X or elsewhere ends the re-solve at X with those
+inside it, as do `/api/resolve/restore`, a lock change, Solve further or a new main tree (all of them). `/api/resolve/context` also returns `built`, the sizes the main tree was built
 with (null for a loaded file).
 
 Each search candidate is solved to the requested (loose) accuracy; the comparison table

@@ -2099,7 +2099,7 @@ def main(argv=None):
             if _bench:
                 _bench.close()
         finally:
-            for s in ([solver] + ([_resolver.rsolver] if _resolver else []) + ([_refiner.rsolver] if _refiner else [])):
+            for s in ([solver] + (_resolver.solvers() if _resolver else []) + ([_refiner.rsolver] if _refiner else [])):
                 try:
                     s.proc.kill()
                 except Exception:

@@ -410,7 +410,7 @@ class ResolveIntegrationTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.http.shutdown()
         cls.http.server_close()
-        for s in (cls.main, cls.mgr.rsolver):
+        for s in [cls.main] + cls.mgr.solvers():
             kill_solver(s)
 
     @classmethod
@@ -881,6 +881,59 @@ class ResolveIntegrationTest(unittest.TestCase):
         self.assertIsNone(self.wait_job()["applied"])
         st, d = self.req("/api/resolve/start", "POST", dict(SIZING, id="r:0", sizes="", apply=True))
         self.assertEqual(st, 400, d)
+
+    def test_28_resolve_inside_a_shown_resolve(self):
+        # Sizes again below a node with custom sizes: set up from the shown re-solve, shown inside it
+        def solve(node, sizes):
+            st, d = self.req("/api/resolve/start", "POST", dict(SIZING, id=node, sizes=sizes, apply=True, accuracy=1.0))
+            self.assertEqual(st, 200, d)
+            done = self.wait_job()
+            self.assertIsNone(done["error"], done["error"])
+            return done
+        kids = lambda node: sorted(c["id"] for c in self.req("/api/strategy?id=" + node)[1]["children"])
+        solve("r:0", "30,45")
+        done = solve("r:0:c", "50")   # IP after OOP's check, in the 30/45 tree
+        self.assertEqual([l["root"] for l in done["layers"]], ["r:0", "r:0:c"])
+        self.assertEqual(done["applied"]["root"], "r:0:c")
+        outer, inner = self.mgr.layers
+        self.assertIsNot(outer["solver"], inner["solver"])
+        # its ranges are the 30/45 tree's at the node, not the main tree's
+        for who in ("OOP", "IP"):
+            here = outer["solver"].cmd(f"show_range {who} r:0:c")
+            self.assertEqual(inner["solver"].cmd(f"show_range {who} r:0"), here)
+        self.assertNotEqual(self.main.cmd("show_range OOP r:0:c"), outer["solver"].cmd("show_range OOP r:0:c"))
+        # each id is answered by the innermost re-solve at or above it
+        self.assertEqual(kids("r:0"), ["r:0:b12", "r:0:b18", "r:0:c"])
+        self.assertEqual(kids("r:0:c"), ["r:0:c:b20", "r:0:c:c"])
+        st, d = self.req("/api/strategy?id=r:0:c")
+        self.assertEqual((d["variant"]["root"], [v["root"] for v in d["variants"]]), ("r:0:c", ["r:0", "r:0:c"]))
+        st, d = self.req("/api/path?id=r:0:c:b20")
+        self.assertEqual(st, 200, d)
+        self.assertEqual([n["id"] for n in d["nodes"]], ["r:0", "r:0:c", "r:0:c:b20"])
+        self.assertEqual(d["nodes"][-1]["pot"][1], 20)
+        # the context there is the 30/45 tree's too
+        st, ctx = self.req("/api/resolve/context?id=r:0:b12")
+        self.assertEqual((st, ctx["pot"]["oop"]), (200, 12), ctx)
+        # other sizes at the inner node replace the inner re-solve only
+        solve("r:0:c", "75")
+        self.assertEqual(kids("r:0:c"), ["r:0:c:b30", "r:0:c:c"])
+        self.assertEqual(len(self.mgr.layers), 2)
+        self.assertIs(self.mgr.layers[0], outer)
+        # restoring the inner one shows the outer one there again
+        st, d = self.req("/api/resolve/restore", "POST", {"root": "r:0:c"})
+        self.assertEqual((st, d["restored"], d["applied"]["root"]), (200, "r:0:c", "r:0"), d)
+        self.assertEqual(kids("r:0:c"), ["r:0:c:b24", "r:0:c:c"])
+        self.assertEqual(self.req("/api/strategy?id=r:0:c")[1]["variant"]["root"], "r:0")
+        # sizes at the outer node replace both
+        solve("r:0:c", "50")
+        done = solve("r:0", "30")
+        self.assertEqual([l["root"] for l in done["layers"]], ["r:0"])
+        self.assertEqual(kids("r:0:c"), ["r:0:c:b24", "r:0:c:c"])
+        # restore with no node: the main tree everywhere, and one subgame solver left
+        st, d = self.req("/api/resolve/restore", "POST", {})
+        self.assertEqual((st, d["restored"], d["applied"]), (200, "r:0", None), d)
+        self.assertEqual(len(self.mgr.solvers()), 1)
+        self.assertNotIn("variant", self.req("/api/strategy?id=r:0")[1])
 
     def test_37_new_main_tree_drops_the_resolve(self):
         # #357: a re-solve of the old main tree must not survive a rebuild (or load) of it

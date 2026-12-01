@@ -46,7 +46,8 @@ const S = {
   seq: 0,            // navigation sequence, drops stale responses
   loaded: false,
   base: "/api",
-  variant: null,     // the re-solve shown from its node down when this node is at or below it
+  variant: null,     // the re-solve shown from its node down when this node is at or below it (the innermost)
+  variants: [],      // every re-solve shown at this node, outermost first (Sizes again inside one nests)
                      // ({root, actor, sizes, label, ...}; viewer/resolve.py overlay), else null
   // the grid's heights scaled so the heaviest class fills its box (#630): at a node few hands reach,
   // every box is otherwise a sliver
@@ -205,7 +206,7 @@ export async function gotoNode(id) {
     }
     if (seq !== S.seq) return;
     Object.assign(S, { id, path: p.nodes, history: p.history || [], eff: p.eff_stack || 0, cur, dec, decId, range: null, ev: {}, loaded: true,
-                       variant: p.variant || null });
+                       variant: p.variant || null, variants: p.variants || (p.variant ? [p.variant] : []) });
     if (S.pinned && !Object.prototype.hasOwnProperty.call(H.byClass, S.pinned)) S.pinned = null;
     if (S.handCombos) {
       const blocked = blockedBy(boardOf(dec?.node || node));
@@ -471,7 +472,7 @@ function renderPath() {
     if (cards.length >= 4) m.appendChild(cardEl(cards[cards.length - 1], "sm"));
     box.appendChild(m);
   };
-  const vroot = S.variant ? S.variant.root : null;
+  const vroots = new Map(S.variants.map((v) => [v.root, v]));
   const past = S.history.slice(0, -1);
   const trail = [...past, ...P];
   for (let i = 0; i < trail.length - 1; i++) {
@@ -488,7 +489,7 @@ function renderPath() {
     if (!historical) {
       b.title = "Go to this decision";
       if (lockOf(n)) { b.classList.add("locked"); b.title += ` (${actorOf(n)}'s strategy here is locked)`; }
-      if (n.id === vroot) { b.classList.add("custom"); b.title += ` (custom sizes from here: ${variantText(S.variant)})`; }
+      if (vroots.has(n.id)) { b.classList.add("custom"); b.title += ` (custom sizes from here: ${variantText(vroots.get(n.id))})`; }
       b.onclick = () => gotoNode(n.id);
     }
     box.appendChild(b);
@@ -583,12 +584,12 @@ function renderTitle() {
   } else {
     t.append(el("span", "badge neutral", n.type));
   }
-  // Sizes: at any decision of the main tree, and at the node custom sizes start from (to change
-  // them again); not below it, where the strategies are the re-solve's
+  // Sizes: at any decision; at the node custom sizes start from it changes them again, and below it
+  // it re-solves from there inside them (viewer/resolve.py layers)
   const dec = isDec(n) && S.cur && S.cur.freq;
   const v = S.variant;
   const rs = $("btn-resolve");
-  rs.classList.toggle("hidden", !(dec && (!v || v.root === S.id)));
+  rs.classList.toggle("hidden", !dec);
   // shown but off on the preflop street, so the row is the same as after the flop: a re-solve is a
   // postflop tree made from the node's board, pot and ranges
   rs.disabled = !boardOf(n).length;
@@ -610,6 +611,8 @@ function renderTitle() {
   const vt = $("variant-tag");
   vt.classList.toggle("hidden", !v);
   $("btn-restore").classList.toggle("hidden", !v);
+  // inside another re-solve, Restore goes back to that one's sizes here
+  $("btn-restore").textContent = S.variants.length > 1 ? "Restore previous sizes" : "Restore original";
   if (v) {
     vt.textContent = v.root === S.id ? "Custom sizes" : "Custom sizes above";
     vt.title = `${variantText(v)}, re-solved at ${v.root}` + (v.root === S.id ? "" : " (click to go there)") +
@@ -1892,11 +1895,12 @@ export const study = {
   get id() { return S.id; },
   get pot() { return S.path.length ? potOf(S.path[S.path.length - 1]) : 0; },
   get inSubgame() { return !!S.variant; },
+  get variant() { return S.variant; },
   refresh() { invalidate(); return gotoNode(S.loaded ? S.id : "r:0"); },
   reset(node = "r:0", combo = null) {
     S.pinned = null; S.handCombos = null;
     $("side-hand").replaceChildren();
     if (combo) { S.player = null; applyUrlState({ hand: combo, side: "hand", mode: "strategy" }); }
-    invalidate(); S.variant = null; return gotoNode(node);
+    invalidate(); S.variant = null; S.variants = []; return gotoNode(node);
   },
 };

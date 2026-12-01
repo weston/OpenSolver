@@ -1,6 +1,6 @@
 // Unit test for the Tree tab's Auto trees (viewer/static/autotree.js).
 // usage: node viewer/test_autotree_js.mjs
-import { autoSizes, autoTree, autoMatch, potTypeOf, describeAuto, PREVIEW_PCT } from "./static/autotree.js";
+import { autoSizes, autoTree, autoMatch, potTypeOf, describeAuto, PREVIEW_PCT, FLOP_BET, flopBetOf, AUTO_BEST, autoBestLabel } from "./static/autotree.js";
 import { SIZE_RE, RAISE_RE, sizeParts, inBounds } from "./static/sizes.js";
 
 let fails = 0;
@@ -46,6 +46,23 @@ check(autoMatch(form("srp", { pio_extra: ["#MergeSimilarBets#True", "#MergeSimil
 check(autoMatch(form("srp", { pio_extra: ["#MergeSimilarBets#True", "#MergeSimilarBetsThreshold#5", "#CapEnabled#True"] })) === null,
   "other PioViewer settings: no match");
 check(autoMatch(null) === null && autoMatch({}) === null, "nothing: no match");
+
+// the flop bet is the one size Auto asks for: both players bet it, and a spot with any one flop bet matches
+check(FLOP_BET === "33" && autoSizes("srp").flop_bet === "33", "the flop bet starts at 33");
+const fifty = autoSizes("3bp", "50");
+check(fifty.flop_bet === "50" && fifty.flop_bet_ip === "50" && fifty.turn_bet === "25,2e", "flop bet 50: both players, the rest as before");
+check(autoMatch(form("3bp", autoSizes("3bp", "50"))) === "3bp", "a spot with another flop bet is still an Auto tree");
+check(autoMatch(form("srp", { flop_bet: "50", flop_bet_ip: "33" })) === null, "players betting different flop sizes: no match");
+check(autoMatch(form("srp", { flop_bet: "33,75", flop_bet_ip: "33,75" })) === null, "two flop bets: no match");
+check(flopBetOf(" 40 ") === "40" && flopBetOf("12.5") === "12.5" && flopBetOf("040") === "40", "a flop bet is one size");
+check([null, undefined, "", "0", "-5", "33,75", "a", "2e", "abc"].every((v) => flopBetOf(v) === null), "and nothing else");
+check(describeAuto("srp", "50")[0].bet === "50%", "the card's line shows it");
+
+// Browse finds the sizes from the turn on: bets and raises the size search (and the table) accept
+check(AUTO_BEST.streets.join() === "turn,river" && AUTO_BEST.counts.join() === "1,2,3,4", "turn and river, the best 1 to 4");
+check(AUTO_BEST.bets.every((x) => SIZE_RE.test(x) && inBounds(x)) && AUTO_BEST.raises.every((x) => RAISE_RE.test(x) && inBounds(x)),
+  "every candidate is a valid size");
+check(autoBestLabel(2) === "best 2 + all-in", "the label viewer/resolve.py gives such a search");
 
 const rows = describeAuto("3bp");
 check(rows.length === 3 && rows[1].bet === "25%, 2e" && rows[1].raise === "2e (IP 50%)" && rows[2].bet === "25%, 2e, all-in",

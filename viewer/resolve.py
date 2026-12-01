@@ -485,7 +485,7 @@ class ResolveManager:
                     pass
         return {"ok": True, "was_busy": busy}
 
-    def _build_and_solve(self, ctx, body, acc, bet_override=None, locks=None, lines=None, seconds=None):
+    def _build_and_solve(self, ctx, body, acc, bet_override=None, locks=None, lines=None, seconds=None, device=False):
         """Configure rsolver for the subgame at ctx, build, set the carried locks, solve to
         acc; return lines. self.carried reports the locks ({applied, skipped}, main ids)."""
         tb = _tree_builder()
@@ -495,10 +495,19 @@ class ResolveManager:
         if not lines:
             raise vsrv.SolverError("config produced no lines (check bet/raise sizes)")
         commands = ["set_isomorphism 1 1", "set_union_hands off", "set_collapse_checkdowns off"]
-        self._solve_configured(ctx, commands + tb.format_lines(lines) + ["build_tree"], acc, locks, seconds)
+        if device:
+            # the compute device set for the main solver, and under Auto the pick for this subgame's size
+            # (server.side_algorithm, as for a drill hand or a queued job): it needs the lines in first
+            self._setup(ctx, commands + tb.format_lines(lines))
+            algorithm = vsrv.side_algorithm(self.main, self.rsolver, ctx["board"], None)
+            if algorithm:
+                self.rsolver.cmd("set_algorithm " + algorithm)
+            self._solve_built(["build_tree"], acc, locks, seconds)
+        else:
+            self._solve_configured(ctx, commands + tb.format_lines(lines) + ["build_tree"], acc, locks, seconds)
         return lines
 
-    def _solve_configured(self, ctx, tree_commands, acc, locks=None, seconds=None):
+    def _setup(self, ctx, tree_commands):
         pot = ctx["pot"]
         cmds = ["stop", "wait_for_solver",
                 "set_range OOP " + ctx["range_oop"],
@@ -508,6 +517,13 @@ class ResolveManager:
                 f"set_pot {pot['oop']} {pot['ip']} {pot['dead']}",
                 "clear_lines"]
         self.rsolver.cmds(cmds + tree_commands)
+
+    def _solve_configured(self, ctx, tree_commands, acc, locks=None, seconds=None):
+        self._setup(ctx, tree_commands)
+        self._solve_built([], acc, locks, seconds)
+
+    def _solve_built(self, build, acc, locks=None, seconds=None):
+        self.rsolver.cmds(build)
         self.carried = self._apply_locks(locks)
         self.rsolver.cmds([f"set_accuracy {acc:g}", f"go {seconds:g} seconds" if seconds else "go"])
         self.rsolver.cmd("wait_for_solver", timeout=SOLVE_TIMEOUT)
@@ -606,7 +622,7 @@ class ResolveManager:
         def job():
             with self.mu:
                 self.total = 1
-            lines = self._build_and_solve(ctx, body, acc, override, locks=locks)
+            lines = self._build_and_solve(ctx, body, acc, override, locks=locks, device=True)
             with self.mu:
                 self.done = 1
             extra = {"locks": self.carried} if self.carried else {}
@@ -657,7 +673,7 @@ class ResolveManager:
             ev_pairs = {}
 
             def score(sub):
-                self._build_and_solve(ctx, body, acc, (s_idx, sizes(sub)))
+                self._build_and_solve(ctx, body, acc, (s_idx, sizes(sub)), device=True)
                 evs = parse_evs(self.rsolver.cmd("calc_results"))
                 ev_pairs[sub] = evs
                 row = {"sizes": list(sub), "ev": evs[ctx["actor"]],
@@ -681,7 +697,7 @@ class ResolveManager:
             best["ev_oop"], best["ev_ip"] = best_pair["OOP"], best_pair["IP"]
             with self.mu:
                 self.rows, self.best = rows, best
-            lines = self._build_and_solve(ctx, body, acc, (s_idx, sizes(best["sizes"])))
+            lines = self._build_and_solve(ctx, body, acc, (s_idx, sizes(best["sizes"])), device=True)
             with self.mu:
                 self.done += 1
             self._finish(ctx, acc, lines, {"search": {"street": STREET_NAME[s_idx],

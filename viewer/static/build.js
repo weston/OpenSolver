@@ -12,7 +12,7 @@ import { STREETS, renderSizes, readSizes, validateSizes as validateSizeTable } f
 import { chipsToBb100 } from "./preflop.js";
 import { CHIPS } from "./preflop_spots.js";
 import { mountSpotPicker, detachLine, attachLine } from "./spotpicker.js";
-import { POT_TYPES, PREVIEW_PCT, potTypeOf, autoTree, autoMatch, describeAuto } from "./autotree.js";
+import { POT_TYPES, PREVIEW_PCT, FLOP_BET, flopBetOf, potTypeOf, autoTree, autoMatch, describeAuto } from "./autotree.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -228,6 +228,7 @@ const sizesBody = () => $("sizes-body");
  * Settings' Auto trees off there is no switch: the card is the table, as Manual. */
 let treeMode = prefs.get("tree-mode", "auto") === "manual" ? "manual" : "auto";
 let potType = POT_TYPES[prefs.get("tree-pot", "srp")] ? prefs.get("tree-pot", "srp") : "srp";
+let flopBet = flopBetOf(prefs.get("tree-flop-bet", FLOP_BET)) || FLOP_BET;   // the c-bet: the one size Auto asks for
 const autoOn = () => autoTrees() && treeMode === "auto";
 
 /** The sizes table and the settings under it, as the tree part of a form. */
@@ -251,7 +252,7 @@ function readForm() {
     pot: Number($("f-pot").value), stack: Number($("f-stack").value), big_blind: Number($("f-bb").value),
     allin_threshold: Number($("f-allin-threshold").value), add_allin_limit: Number($("f-allin-limit").value),
   };
-  return Object.assign(f, autoOn() ? autoTree(potType) : manualTree());
+  return Object.assign(f, autoOn() ? autoTree(potType, flopBet) : manualTree());
 }
 
 /** The Tree card for the mode: Auto collapsed to its pot type and a line of its sizes, Manual the table. */
@@ -266,9 +267,11 @@ function syncTreeMode() {
     b.classList.toggle("active", b.dataset.pot === potType);
     b.setAttribute("aria-pressed", String(b.dataset.pot === potType));
   }
+  const fb = $("tree-flop-bet");
+  if (document.activeElement !== fb) { fb.value = flopBet; fb.classList.remove("invalid"); }
   const box = $("tree-auto-sizes");
   box.textContent = "";
-  for (const r of describeAuto(potType)) {
+  for (const r of describeAuto(potType, flopBet)) {
     const d = el("span", "ta-street");
     d.append(el("b", null, r.street[0].toUpperCase() + r.street.slice(1)), ` bet ${r.bet} · raise ${r.raise}`);
     d.title = `Up to ${r.cap} bets and raises on the ${r.street}, the last one all-in`;
@@ -282,6 +285,16 @@ function setTreeMode(m) {
   prefs.set("tree-mode", m);
   syncTreeMode();
   if (m === "manual") validateSizes();
+  saveForm();
+}
+
+function setFlopBet(v) {
+  const fb = flopBetOf(v);
+  $("tree-flop-bet").classList.toggle("invalid", !fb);
+  if (!fb || fb === flopBet) return;
+  flopBet = fb;
+  prefs.set("tree-flop-bet", fb);
+  syncTreeMode();
   saveForm();
 }
 
@@ -458,7 +471,10 @@ function openSpot() {
       const auto = autoTrees() ? autoMatch(c) : null;
       const manual = manualTree();
       applyForm(c);
-      if (auto) { applyTree(manual); potType = auto; prefs.set("tree-pot", auto); }
+      if (auto) {
+        applyTree(manual); potType = auto; prefs.set("tree-pot", auto);
+        flopBet = flopBetOf(c.flop_bet) || FLOP_BET; prefs.set("tree-flop-bet", flopBet);
+      }
       if (autoTrees()) { treeMode = auto ? "auto" : "manual"; prefs.set("tree-mode", treeMode); }
       syncTreeMode();
       validateSizes();
@@ -843,6 +859,8 @@ export function initBuild({ built }) {
 
   for (const b of document.querySelectorAll("#tree-mode button")) b.onclick = () => setTreeMode(b.dataset.mode);
   for (const b of document.querySelectorAll("#tree-pot button")) b.onclick = () => setPotType(b.dataset.pot);
+  $("tree-flop-bet").addEventListener("input", (e) => setFlopBet(e.target.value));
+  $("tree-flop-bet").addEventListener("change", () => syncTreeMode());
   syncTreeMode();
   window.addEventListener("auto-trees", () => { syncTreeMode(); if (!autoOn()) validateSizes(); saveForm(); });
   $("spot-open").onclick = openSpot;

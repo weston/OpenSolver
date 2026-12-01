@@ -9,9 +9,11 @@
 // Find best has no result step: the panel closes on the best sizes, and a toast names them.
 
 import { el } from "./cards.js";
-import { get, post, toast, fail, prefs, fmt, fmtEvPct } from "./api.js";
+import { get, post, toast, fail, prefs, fmt, fmtEvPct, q } from "./api.js";
 import { study, sizesHere, variantChanged, variantText, nodeEv } from "./study.js";
 import { STREETS, renderSizes, readSizes, validateSizes, SIZE_RE, RAISE_RE, sizeParts, inBounds } from "./sizes.js";
+import { autoTreeMode } from "./settings.js";
+import { AUTO_BEST, autoBestLabel } from "./autotree.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -322,7 +324,7 @@ async function poll() {
   try { st = await get("/api/resolve/status"); } catch (e) { return; }
   if (seq !== R.pollSeq) return;
   // a job running from before a reload (or another tab): show its result when it ends, too
-  if (st.busy && !R.job) R.job = { kind: st.kind, node: st.node, before: null };
+  if (st.busy && !R.job) R.job = { kind: st.kind, node: st.node, before: null, auto: st.node === A.node };
   const before = R.shown;
   if (!st.busy) { R.shown = st.applied || null; R.layers = st.layers || (st.applied ? [st.applied] : []); }   // before drawing: the table marks the row shown
   R.st = st;
@@ -345,7 +347,7 @@ async function poll() {
   if (st.error) { toast(st.error, "err"); return; }
   if (st.applied) {
     variantChanged(st.applied.root);
-    if (!R.result) {
+    if (!R.result && !job.auto) {
       const what = job.kind === "search" ? `the best sizes found, ${variantText(st.applied)},` : variantText(st.applied);
       toast(`Now showing ${what} from ${st.applied.root}. ${(st.layers || []).length > 1 ? "Restore previous sizes" : "Restore original"} any time.`);
     }
@@ -486,6 +488,7 @@ export function closeSizes() {
 async function restore(root) {
   let r;
   try { r = await post("/api/resolve/restore", { root }); } catch (e) { fail(e); return; }
+  A.declined.add(root);   // the best sizes found by themselves are not looked for again here
   R.shown = r.applied || null;
   R.layers = R.layers.filter((l) => !(l.root === root || l.root.startsWith(root + ":")));
   closeSizes();
@@ -493,7 +496,105 @@ async function restore(root) {
   toast(r.applied ? `Back to ${variantText(r.applied)} from ${r.applied.root}.` : "Original solve restored.");
 }
 
+/* ------------------------------------------------------------------ Auto trees: the best sizes by themselves */
+// With an Auto tree (Settings' Auto trees, the Tree card on Auto) a turn or river decision finds its own
+// sizes: Find best runs there as soon as it is shown, for the player to act (bets, or raises facing a
+// bet), keeping the best N (the node head's "Best sizes", 1 by default) and the all-in, and shows them in
+// place. Below it the next decision does the same inside that re-solve (viewer/resolve.py layers), so a
+// line down the turn and river is played with the best sizes at every decision. The flop keeps the
+// Auto tree's. Custom sizes chosen with Sizes at a node are left alone, as is a node restored by hand.
+
+const A = {
+  node: null,            // the decision this page started a search at by itself
+  declined: new Set(),   // nodes whose found sizes were restored by hand: not looked for again
+  timer: null,
+  gen: 0,
+};
+
+export function autoBestN() {
+  const n = Number(prefs.get("auto-best-n", 1));
+  return AUTO_BEST.counts.includes(n) ? n : 1;
+}
+
+function syncBestSeg(show) {
+  const seg = $("auto-best");
+  if (!seg) return;
+  seg.classList.toggle("hidden", !show);
+  for (const b of seg.querySelectorAll("button")) {
+    const on = Number(b.dataset.n) === autoBestN();
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+  }
+}
+
+/** The sizing fields of the tree as built (the later streets of the search's subgames). */
+function builtSizing(ctx) {
+  const base = ctx.built || prefs.get("build", {}) || {};
+  const out = {};
+  for (const [k, v] of Object.entries(base)) if (/^(flop|turn|river)_/.test(k)) out[k] = v;
+  return Object.assign(out, {
+    allin_threshold: base.allin_threshold ?? 67, big_blind: base.big_blind ?? 100,
+    cap_allin: base.cap_allin !== false, add_allin_limit: base.add_allin_limit ?? 300,
+  });
+}
+
+const later = (nodeId, gen) => { clearTimeout(A.timer); A.timer = setTimeout(() => { if (gen === A.gen) autoBest(nodeId); }, 1500); };
+
+/** Find the best sizes at the decision shown, if it is one an Auto tree looks for them at. */
+async function autoBest(nodeId) {
+  clearTimeout(A.timer);
+  const gen = ++A.gen;
+  const live = () => gen === A.gen && study.id === nodeId;
+  if (!autoTreeMode() || !nodeId) { syncBestSeg(false); return; }
+  let ctx;
+  try { ctx = await get("/api/resolve/context?id=" + q(nodeId)); } catch (e) { if (live()) syncBestSeg(false); return; }   // no decision here
+  if (!live()) return;
+  // a decision with a bet or raise to size: facing an all-in there is none
+  const eligible = AUTO_BEST.streets.includes(ctx.street) && !!sizesHere();
+  syncBestSeg(eligible);
+  if (!eligible || A.declined.has(nodeId)) return;
+  const n = autoBestN();
+  let st, pg;
+  try { [st, pg] = await Promise.all([get("/api/resolve/status"), get("/api/progress")]); } catch (e) { return; }
+  if (!live()) return;
+  if (pg.solving) { later(nodeId, gen); return; }   // the main solve first: its ranges are still moving
+  const here = (st.layers || []).find((l) => l.root === nodeId);
+  if (here && (here.label === autoBestLabel(n) || !/^best \d/.test(here.label || ""))) return;   // found, or chosen by hand
+  if (st.busy) {
+    if (st.node === nodeId) return;
+    const mineAuto = st.node === A.node;
+    // a search above this node ends by showing its node again (the tree below it changes): let it
+    if (mineAuto && nodeId.startsWith(st.node + ":")) return;
+    if (!mineAuto) { later(nodeId, gen); return; }   // the Sizes panel's own job: after it
+    try { await post("/api/resolve/stop"); } catch (e) { return; }
+    for (;;) {
+      try { st = await get("/api/resolve/status"); } catch (e) { return; }
+      if (!st.busy) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (!live()) return;
+  }
+  const pot = ctx.pot.oop + ctx.pot.ip + ctx.pot.dead;
+  const b = Object.assign(builtSizing(ctx), {
+    id: nodeId, apply: true, street: ctx.street, n, allin: true,
+    candidates: (ctx.facing ? AUTO_BEST.raises : AUTO_BEST.bets).join(","),
+    accuracy: (Number(prefs.get("rs-accuracy", "0.5")) / 100) * pot,
+  });
+  try { await post("/api/resolve/search", b); } catch (e) { if (live()) toast(e.message || String(e), "err"); return; }
+  A.node = nodeId;
+  R.job = { kind: "search", node: nodeId, before: null, auto: true };
+  watch();
+}
+
 export function initResolve() {
+  const seg = $("auto-best");
+  for (const b of seg.querySelectorAll("button")) {
+    b.onclick = () => {
+      prefs.set("auto-best-n", Number(b.dataset.n));
+      A.declined.delete(study.id);
+      autoBest(study.id);
+    };
+  }
   $("btn-restore").onclick = () => { if (study.variant) restore(study.variant.root); };
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("rs-pop").classList.contains("hidden")) { e.stopPropagation(); closeSizes(); }
@@ -501,6 +602,7 @@ export function initResolve() {
   // the panel belongs to one node: moving away closes it
   document.addEventListener("study-node", (e) => {
     if (R.id && e.detail !== R.id) closeSizes();
+    autoBest(e.detail);
   });
   // a job may be running, or a re-solve applied, from before a reload
   poll();

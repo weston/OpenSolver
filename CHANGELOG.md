@@ -101,7 +101,11 @@ documentation; contains no PioSOLVER code.
   4-bet, from the preflop line), Browse opening once the solve is within 1.5% of the pot while it
   carries on to the target, and the sizes chosen in Browse with **Sizes**; **Manual** is the sizes
   table; Settings' **Auto trees** turns all of it off. Sizes works inside a re-solve too: below a node with custom sizes it
-  re-solves from there with that re-solve's ranges, and **Restore previous sizes** goes back one level. M4 (16 GB), Ks7d2c from the heads-up 100bb ranges, Medium, 0.3% of pot: 3-bet pot (990k nodes,
+  re-solves from there with that re-solve's ranges, and **Restore previous sizes** goes back one level.
+  With an Auto tree, Browse finds the sizes from the turn on by itself: each turn and river decision
+  runs Find best for the player to act and shows the best size and the all-in (**Best** 1–4 in the
+  node head keeps more), nested down the line; the flop bet is the Tree card's **Flop bet**. HUNL 3BP
+  on an M4: the best turn size in 1.3 s. Re-solves now use the Settings compute device. M4 (16 GB), Ks7d2c from the heads-up 100bb ranges, Medium, 0.3% of pot: 3-bet pot (990k nodes,
   GPU) Browse at 18 s, solved at 24 s; single-raised pot (1.8M nodes, 12 GB, CPU: too big for the GPU
   here) Browse at 252 s, solved at 390 s.
   Browse scales the matrix's box heights so the heaviest class fills its box, by default, so a node few

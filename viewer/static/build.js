@@ -222,13 +222,13 @@ function syncNext() {
 
 const sizesBody = () => $("sizes-body");
 
-/* The tree: Auto (the default; autotree.js) builds the Auto tree of the pot type the preflop line gives
- * (its raises: single-raised or limped, else 3-bet or 4-bet), and keeps the card collapsed; Manual builds
- * the sizes table. Ranges with no preflop line (Custom, changed by hand, a saved spot's) have no pot type,
+/* The tree: Manual (the default) builds the sizes table; Auto (autotree.js) builds the Auto tree of the pot type the preflop line gives
+ * (its raises: single-raised or limped, else 3-bet or 4-bet), and keeps the card collapsed. Ranges with no preflop line (Custom, changed by hand, a saved spot's) have no pot type,
  * so their tree is Manual's until a line is picked again. The table is kept as it is while Auto is on
  * ("tree-manual"), so switching back finds it again. With Settings' Auto trees off there is no switch:
- * the card is the table, as Manual. */
-let treeMode = prefs.get("tree-mode", "auto") === "manual" ? "manual" : "auto";
+ * the card is the table, as Manual. The choice is kept as "tree-build": "tree-mode" was saved while Auto
+ * was the default, so it is left behind and every tree starts Manual once. */
+let treeMode = prefs.get("tree-build", "manual") === "auto" ? "auto" : "manual";
 // the pot type of the preflop line's flop last put in the form, and whether the ranges are still the line's
 let potType = POT_TYPES[prefs.get("tree-pot", null)] ? prefs.get("tree-pot", null) : null;
 let fromLine = prefs.get("preflop-spot", null)?.active !== false;
@@ -293,7 +293,7 @@ function syncTreeMode() {
 function setTreeMode(m) {
   if (m === treeMode || (m === "auto" && !autoReady())) return;
   treeMode = m;
-  prefs.set("tree-mode", m);
+  prefs.set("tree-build", m);
   syncTreeMode();
   if (m === "manual") validateSizes();
   saveForm();

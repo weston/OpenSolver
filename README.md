@@ -746,8 +746,11 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
   - **Tree: Auto / Manual.** *Auto* (the default) collapses the Tree card: the tree is a small one that
     solves fast and plays like the real game (`viewer/static/autotree.js`), one for single-raised and
     limped pots (high SPR) and one for 3-bet and 4-bet pots (low SPR), picked from the preflop line's
-    raises or by hand on the card. Both players: flop bet 33% (the card's **Flop bet**, the c-bet: the
-    one size Auto asks for), raise 50%, cap 4; turn bet 75% and `2e`,
+    raises (0 or 1: single-raised or limped; 2 or more: 3-bet or 4-bet). Ranges with no preflop line
+    (Custom, changed by hand, a saved spot's, the first launch's HUNL 3BP spot) have no pot type, so
+    their tree is Manual, and Auto comes back with the line (Preset, or an action picked on it). Both
+    players: flop bet 33% (the card's **Flop bet**, the c-bet: the one size Auto asks for), raise 50%,
+    cap 4; turn bet 75% and `2e`,
     raise `2e` (IP 50%), cap 3; river bet 75%, `2e` and all-in, raise 50%, `2e` and all-in, cap 3; no
     donk bets, all-ins on, the last raise all-in, similar sizes merged within 5% of the pot. The 3-bet
     pot tree has 25% for every 75%. With Auto, Build & solve opens Browse once the solve is within 1.5%
@@ -765,7 +768,8 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
     100%, at 2% and below 100 then 75%, 0.08% of the pot apart at 0.25%), but each size is a whole-tree
     solve (15 s at 4% on the M4, more in a single-raised pot), so the flop bet is the card's.
     *Manual* is the sizes table below, kept as you left it while Auto is on.
-    A saved spot whose tree is an Auto tree (with any one flop bet) opens in Auto, any other in Manual.
+    A saved spot opens in Manual (its ranges have no preflop line), keeping an Auto tree's flop bet.
+    Browse finds sizes by itself in a tree built as an Auto tree.
     All of this is Settings' **Auto trees** (on by default): off, the Tree card is the sizes table
     with no switch, solves run to their target before Browse opens, Sizes is a plain button, and
     Browse finds no sizes by itself.

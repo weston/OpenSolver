@@ -1545,3 +1545,4 @@ button.pf-card-head { padding: 0; border: 0; background: transparent; }
 .auto-best .seg-label { padding: 0 6px 0 8px; color: var(--text-3); font-size: 12px; }
 .auto-best button { padding: 0 9px; }
 .tree-flop-bet input { width: 72px; }
+.tree-pot { font-weight: 600; font-size: 13px; }

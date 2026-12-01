@@ -212,9 +212,10 @@ export function autoTrees() {
   return prefs.get("auto-trees", true) !== false;
 }
 
-/** An Auto tree is what Build builds: the setting on and the Tree card on Auto. */
+/** An Auto tree is what Build builds: the setting on and the Tree card on Auto, with the preflop line's
+ *  pot type (build.js keeps "tree-auto-on"). */
 export function autoTreeMode() {
-  return autoTrees() && prefs.get("tree-mode", "auto") !== "manual";
+  return autoTrees() && prefs.get("tree-auto-on", true) !== false;
 }
 
 export function flopStability() {

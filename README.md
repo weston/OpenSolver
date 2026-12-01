@@ -743,7 +743,7 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
     The text box under each grid stays in sync both ways, in the solver's range syntax
     (`AA,AKs:0.5,AsKs,22+,A5s-A2s`).
   - a card-button board picker;
-  - **Tree: Auto / Manual.** *Auto* (the default) collapses the Tree card: the tree is a small one that
+  - **Tree: Auto / Manual.** *Manual* (the default) is the sizes table below. *Auto* collapses the Tree card: the tree is a small one that
     solves fast and plays like the real game (`viewer/static/autotree.js`), one for single-raised and
     limped pots (high SPR) and one for 3-bet and 4-bet pots (low SPR), picked from the preflop line's
     raises (0 or 1: single-raised or limped; 2 or more: 3-bet or 4-bet). Ranges with no preflop line
@@ -767,7 +767,7 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
     nearly right (AhKd3c, OOP's c-bet in the 3-bet pot: at 4% of the pot the top two came out 75 then
     100%, at 2% and below 100 then 75%, 0.08% of the pot apart at 0.25%), but each size is a whole-tree
     solve (15 s at 4% on the M4, more in a single-raised pot), so the flop bet is the card's.
-    *Manual* is the sizes table below, kept as you left it while Auto is on.
+    Manual's table is kept as you left it while Auto is on.
     A saved spot opens in Manual (its ranges have no preflop line), keeping an Auto tree's flop bet.
     Browse finds sizes by itself in a tree built as an Auto tree.
     All of this is Settings' **Auto trees** (on by default): off, the Tree card is the sizes table

@@ -1795,6 +1795,35 @@ static bool report_after_slow_interval() {
   return ok;
 }
 
+// ZeroAlloc: a tree-sized array is zero, keeps its contents through growth, and on macOS spans whole pages it
+// can say the size of (the Apple hybrid binds the tree's rows to the GPU without a copy only then)
+static bool zero_alloc_large_arrays() {
+  bool ok = true;
+  auto check = [&](bool cond, const char* what) {
+    if (!cond) {
+      std::printf("[zero alloc] %s FAILED\n", what);
+      ok = false;
+    }
+  };
+  const size_t n = (size_t(32) << 20) / sizeof(float) + 1000;  // past the 32 MiB a block is mapped from
+  ZVec<float> big(n);
+  check(big[0] == 0 && big[n / 2] == 0 && big[n - 1] == 0, "zero");
+  big[0] = 1, big[n - 1] = 2;
+#ifdef __APPLE__
+  const size_t page = getpagesize();
+  check(uintptr_t(big.data()) % page == 0, "page-aligned");
+  check(ZeroAlloc<float>::block_bytes(big.data(), big.capacity()) >= n * sizeof(float), "block bytes");
+  ZVec<float> small(1000);
+  check(ZeroAlloc<float>::block_bytes(small.data(), small.capacity()) == malloc_size(small.data()), "small block");
+#endif
+  big.push_back(3);  // grows into a new block
+  check(big[0] == 1 && big[n - 1] == 2 && big[n] == 3 && big[n / 2] == 0, "growth");
+  ZVec<float>().swap(big);
+  check(big.empty(), "freed");
+  if (ok) std::puts("[zero alloc] OK");
+  return ok;
+}
+
 static bool smart_river_spr() {
   ActionTreeParams params;
   params.dead = 100;
@@ -1845,6 +1874,7 @@ int main(int argc, char** argv) {
   fails += !auto_report_schedule();
   fails += !report_after_slow_interval();
   fails += !smart_river_spr();
+  fails += !zero_alloc_large_arrays();
   // #71 convergence experiments still converge: predictive regret matching (PCFR+-style,
   // matching input R + last instantaneous regret) and a delayed strategy average.
   {

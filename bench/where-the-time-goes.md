@@ -886,6 +886,32 @@ per-hand loop moves ~1.1-1.3 GB a pass (the owner's 5-6 rows read and written, t
 near the M4's memory bandwidth. So batching a board's showdown scans (the PC's next idea for SRP's
 `terminal` work) would not pay on Metal. (On a 16 GB Mac the Smart SRP is a 16-bit tree, so it solves on the CPU.)
 
+## HUNL SRP Medium on a 16 GB Mac: memory, not compute (2026-12-03)
+
+Apple M4 (10 threads, 16 GB), `bench/run.py --trees hunl_srp_medium` to 0.3% of pot: the viewer's default SRP
+tree, 10.6 GB float32, on the CPU (past the GPU's working set). Another process holding memory was a script
+keeping incompressible bytes touched.
+
+| storage | nothing else held | 1.5 GB held | 3 GB held | peak RSS |
+|---|---|---|---|---|
+| float32 (`small_strats auto` picks it) | 134 s, 200 it | 301 s | 436 s | 10.7 GB |
+| 16-bit (`small_strats on`) | 130 s, 210 it | 129 s | | 5.7 GB |
+
+- **The solve is at the edge of this Mac's memory.** With float32 rows, 1.5 GB used elsewhere (a browser) doubles
+  it; the first run of the day, with ~9 GB free, took 272.7 s. 16-bit rows are level when memory is plentiful and
+  do not notice the pressure. `small_strats auto` on ARM keeps float32 wherever it fits 90% of the memory free
+  at the build, so it takes the float32 rows here.
+- **16-bit is not free on smaller CPU trees** (nothing else held, `v4_large`): HUNL 3BP Medium 16.98 -> 18.16 s,
+  threebet_mono 4.85 -> 5.66 s (170 -> 180 it), flop_srp_4 0.87 -> 0.92 s, deep 1.32 s both.
+- **Kept: large arrays mapped from the OS on macOS (`ZeroAlloc`).** `prune_rare` frees its rough tree's rows
+  (4 GB touched) as the flop tree's fill; through `free`, macOS kept those pages counted in the footprint
+  ("Malloc Large (empty)" in `vmmap`) until pressure reclaimed them, so the footprint peaked at 16.2 GB in
+  iterations 1-5 and `available_memory_bytes()` read ~3.6 GB low. Mapped and unmapped: peak 12.0 GB, 10 steps
+  28.8 -> 21.2 s (system time 42 -> 17 s) back to back. Whole solves are unchanged within noise (nothing held
+  134.3 / 130.6 s, 1.5 GB held 301 / 307 s, 3 GB held 436 / 442 s, the same iterations and exploitability):
+  once the tree itself does not fit, the steady paging dominates. HUNL 3BP Medium (Apple hybrid) unchanged:
+  8.93-9.00 s both, 125 it, the same exploitability; the hybrid binds mapped rows as it bound malloc's.
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

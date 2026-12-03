@@ -14,6 +14,11 @@
 #include <unordered_set>
 #include <set>
 #include <vector>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include "action_tree.hpp"
 #include "cards.hpp"
@@ -201,18 +206,54 @@ struct ShowdownBoard {
 
 // Allocator for big zero-initialised arrays: calloc memory and no per-element construction, so the OS
 // hands out untouched zero pages lazily. A lazily loaded tree only commits RAM for what gets read.
+//
+// On macOS the large arrays are mapped from the OS directly, and unmapped when freed. Freed through
+// malloc, macOS keeps a large block's pages and counts them in the process's footprint until memory
+// pressure reclaims them. A Smart tree with prune_rare frees its rough tree's rows (4 GB touched on HUNL
+// SRP) as the flop tree's (10.6 GB) fill: on a 16 GB Mac the footprint went to 14.6 GB and the system
+// compressed and swapped the new rows while the old ones were still counted. (glibc maps and unmaps
+// blocks this large itself.)
 template <class T>
 struct ZeroAlloc {
   using value_type = T;
   ZeroAlloc() = default;
   template <class U>
   ZeroAlloc(const ZeroAlloc<U>&) {}
+#ifdef __APPLE__
+  // as glibc's largest default threshold for mmap (32 MiB): only the tree-sized arrays
+  static constexpr size_t kMapBytes = size_t(32) << 20;
+#endif
   T* allocate(size_t n) {
+#ifdef __APPLE__
+    if (n >= kMapBytes / sizeof(T)) {
+      void* p = mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+      if (p == MAP_FAILED) throw std::bad_alloc();
+      return static_cast<T*>(p);
+    }
+#endif
     void* p = std::calloc(n ? n : 1, sizeof(T));
     if (!p) throw std::bad_alloc();
     return static_cast<T*>(p);
   }
-  void deallocate(T* p, size_t) { std::free(p); }
+#ifdef __APPLE__
+  // The bytes the block of an array of capacity n at p spans, for binding it to the GPU without a copy
+  // (malloc_size knows only malloc's blocks).
+  static size_t block_bytes(const T* p, size_t n) {
+    if (!p) return 0;
+    if (n < kMapBytes / sizeof(T)) return malloc_size(p);
+    const size_t page = static_cast<size_t>(getpagesize());
+    return (n * sizeof(T) + page - 1) / page * page;
+  }
+#endif
+  void deallocate(T* p, size_t n) {
+#ifdef __APPLE__
+    if (n >= kMapBytes / sizeof(T)) {
+      munmap(p, n * sizeof(T));
+      return;
+    }
+#endif
+    std::free(p);
+  }
   template <class U>
   void construct(U*) noexcept {}  // value-init: calloc memory is already zero
   template <class U, class... A>

@@ -145,7 +145,7 @@ struct MetalRows {
     const size_t page = getpagesize();
     const size_t bytes = (rows.size() * sizeof(float) + page - 1) & ~(page - 1);
     if (!bytes || uintptr_t(rows.data()) % page || bytes > metal.dev.maxBufferLength ||
-        malloc_size(rows.data()) < bytes)
+        ZeroAlloc<float>::block_bytes(rows.data(), rows.capacity()) < bytes)
       return nil;
     return [metal.dev newBufferWithBytesNoCopy:rows.data()
                                         length:bytes

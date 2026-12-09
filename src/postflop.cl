@@ -239,6 +239,17 @@ FN float compatible_fold_reach(L const float* totals, L const float* reach, ucha
 FOLD_FNS(2, float2, F2S(0.f))
 
 // ----- the tree passes ----------------------------------------------------------------------------
+// The solve's state into this build's 16-bit words where its schedule turns them on (gpu_solve.cpp submit): on the
+// device, rounded as the host's bfloat_regret_word and fp16_sum_word round, instead of through the tree.
+KERNEL void regrets_to_words(G const float* in, G RegretWord* out, const uint count) {
+  const uint i = GLOBAL_X;
+  if (i < count) out[i] = store_regret(in[i]);
+}
+KERNEL void sums_to_words(G const float* in, G SumWord* out, const uint count) {
+  const uint i = GLOBAL_X;
+  if (i < count) out[i] = store_sum(SUM_SCALE * in[i]);
+}
+
 KERNEL void propagate_reach(TRAVERSAL_ARGS) {
   const uint k = GROUP_X, tid = TID, width = WIDTH;
   const uint task = ids[id_offset + k], player = task & 1;

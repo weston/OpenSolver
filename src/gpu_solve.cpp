@@ -250,23 +250,82 @@ class Solve final : public MetalSolve {
   // The tree is current; the device gets it.
   void upload_state(const GameTree& g) {
     ProfileScope ps(b, "copy to the GPU");
-    if (compact_regrets) {
-      regret_words.resize(state_floats);
-      transfer_state(g.regrets.data(), regret_words.data(), state_floats,
-                     [](float x) { return bfloat_regret_word(std::bit_cast<uint32_t>(x)); });
-      b.write(regrets.buf, 0, regret_words.data(), state_floats * sizeof(uint16_t), true);
-    } else {
-      b.write(regrets.buf, 0, g.regrets.data(), state_floats * sizeof(float), false);
-    }
-    if (compact_sums) {
-      sum_words.resize(state_floats);
-      transfer_state(g.strat.data(), sum_words.data(), state_floats, [](float x) { return fp16_sum_word(x); });
-      b.write(sums.buf, 0, sum_words.data(), state_floats * sizeof(uint16_t), true);
-    } else {
-      b.write(sums.buf, 0, g.strat.data(), state_floats * sizeof(float), false);
-    }
+    write_nonzero(regrets.buf, g.regrets.data(), compact_regrets ? 1 : 0);
+    write_nonzero(sums.buf, g.strat.data(), compact_sums ? 2 : 0);
     staged_regrets = staged_sums = false;
     device_behind = false;
+  }
+
+  // Rows to the device (float32, or as words: 1 bfloat16 regrets, 2 fp16 sums), where they are not zero: a solve
+  // starts from zeros but for the equity prior's rows (#606), and a zero converts to the zero word, so the device
+  // fills its buffer with zeros and gets only the blocks that hold something (RX 9060 XT, HUNL 3BP: 1.2 GB of
+  // zeros, 177 ms). The blocks are found in parallel; 1 MB of floats each, so a write moves enough to run at speed.
+  void write_nonzero(Buf buf, const float* x, int words) {
+    constexpr size_t block = size_t(1) << 18;
+    const size_t blocks = (state_floats + block - 1) / block, size = words ? sizeof(uint16_t) : sizeof(float);
+    std::vector<uint8_t> used(blocks, 0);
+    std::function<void(int)> scan = [&](int i) {
+      const size_t lo = size_t(i) * block, hi = std::min(state_floats, lo + block);
+      for (size_t k = lo; k < hi; ++k)
+        if (x[k] != 0.f) {
+          used[size_t(i)] = 1;
+          return;
+        }
+    };
+    pool().parallel_for(int(blocks), scan);
+    if (!std::all_of(used.begin(), used.end(), [](uint8_t u) { return u; })) b.zero(buf, state_floats * size);
+    std::vector<uint16_t> converted;
+    for (size_t i = 0; i < blocks;) {
+      if (!used[i]) {
+        ++i;
+        continue;
+      }
+      size_t j = i;
+      while (j < blocks && used[j]) ++j;
+      const size_t lo = i * block, hi = std::min(state_floats, j * block);
+      if (!words) {
+        b.write(buf, lo * size, x + lo, (hi - lo) * size, false);
+      } else {
+        converted.resize(hi - lo);
+        if (words == 1)
+          transfer_state(x + lo, converted.data(), hi - lo,
+                         [](float v) { return bfloat_regret_word(std::bit_cast<uint32_t>(v)); });
+        else
+          transfer_state(x + lo, converted.data(), hi - lo, [](float v) { return fp16_sum_word(v); });
+        b.write(buf, lo * size, converted.data(), (hi - lo) * size, true);
+      }
+      i = j;
+    }
+  }
+
+  // The schedule turns 16-bit words on (bfloat16 regrets, fp16 sums; at iteration 9 of an accuracy solve): the
+  // device converts its float32 rows itself, one array at a time, instead of copying the state to the tree and
+  // the words back (RX 9060 XT, HUNL 3BP: 315 ms, ~4% of the solve). The same words: the kernels round as the
+  // host does. It needs room for one array's words beside the state it holds, under the budget the solve was
+  // admitted with (Solve()); without it, or for words back to float32, the state goes through the tree.
+  bool words_on_device(const GameTree& g, bool compact, bool half_sums) {
+    if ((compact_regrets && !compact) || (compact_sums && !half_sums)) return false;
+    const uint64_t held = uint64_t(state_floats) * ((compact_regrets ? 2 : 4) + (compact_sums ? 2 : 4));
+    if (plan.workspace_bytes(g) + held + state_floats * sizeof(uint16_t) > b.memory / 10 * 9) return false;
+    const Variant target = half_sums ? (compact ? kBfloatRegretsHalfSums : kFloatRegretsHalfSums)
+                                     : (compact ? kBfloatRegrets : kFloatState);
+    ProfileScope ps(b, "words on the GPU");
+    auto convert = [&](DeviceBuffer& rows, const char* name) {
+      DeviceBuffer words;
+      words.create(b, state_floats * sizeof(uint16_t));
+      const size_t groups = (state_floats + width - 1) / width;
+      b.launch(b.kernel(target, name), name, groups, 1, width, 0,
+               {arg(rows.buf), arg(words.buf), value(uint32_t(state_floats))});
+      b.finish();
+      std::swap(rows.buf, words.buf);
+      std::swap(rows.bytes, words.bytes);
+    };
+    if (compact && !compact_regrets) convert(regrets, "regrets_to_words");
+    if (half_sums && !compact_sums) convert(sums, "sums_to_words");
+    compact_regrets = compact;
+    compact_sums = half_sums;
+    staged_regrets = staged_sums = false;
+    return true;
   }
 
   // The accepted state's words into staging (without a prepared iteration, the device holds it).
@@ -405,13 +464,15 @@ class Solve final : public MetalSolve {
     refresh_reach |= first_submission;
     const bool compact = s.uses_bfloat_regrets(t), half_sums = s.uses_fp16_sums(t);
     if (!allocated || compact != compact_regrets || half_sums != compact_sums) {
-      if (allocated) publish(g);
-      regrets.reset();
-      sums.reset();
-      compact_regrets = compact;
-      compact_sums = half_sums;
-      allocate_state();
-      device_behind = true;
+      if (!(allocated && !device_behind && words_on_device(g, compact, half_sums))) {
+        if (allocated) publish(g);
+        regrets.reset();
+        sums.reset();
+        compact_regrets = compact;
+        compact_sums = half_sums;
+        allocate_state();
+        device_behind = true;
+      }
       refresh_reach = true;
     }
     if (device_behind) upload_state(g);

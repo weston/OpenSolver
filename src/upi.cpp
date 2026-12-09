@@ -523,7 +523,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
   auto release_hybrid = [&] {
     if (!hybrid) return;
     const auto t0 = std::chrono::steady_clock::now();
-    hybrid->publish(*tree_);
+    hybrid->publish_last(*tree_);
     debug_publish += seconds_since(t0);
     solver_->subtrees = nullptr;
     pause_requests_.sync_regrets = {};
@@ -610,8 +610,6 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
           }
         }
       }
-      // before the hybrid binds the tree's rows: the prior is written into them (#606 on every device)
-      if (done == 0) solver_->apply_equity_prior(!sub && !stable_flop && steps == 0 && seconds == 0);
       if (done == 0 && hybrid_wanted) {
         const char* fallback = nullptr;
         if (sub || tree_->cfg.preflop) fallback = "subtree and preflop iterations use CPU";
@@ -624,6 +622,16 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
                              [](const AllinRunouts& ar) { return ar.e2.empty() && ar.e2b.empty(); }))
           fallback = "all-in outcome tables unavailable";
         std::string why = fallback ? fallback : make_hybrid(share);
+        // A fresh float32 tree the GPU cannot take beside the CPU (its rows past the working set, or no room for the
+        // GPU's share): with small_strats auto, 16-bit rows, whose GPU share the device holds in its own words and the
+        // tree gives back meanwhile (#713). HUNL SRP Medium on a 16 GB M4, to 0.3% of pot: float32 on the CPU 134-138
+        // s at a 10.7-12.2 GB peak (301 s with 1.5 GB used elsewhere); 16-bit on both 58.2 s at 7.9 GB (58.8 s).
+#if defined(__APPLE__) && defined(__aarch64__)
+        if (!why.empty() && !fallback && fresh_storage(true)) {
+          why = make_hybrid(share);
+          if (!why.empty()) fresh_storage(false);  // not on both either: the CPU's float32 rows, as before
+        }
+#endif
         if (why.empty()) {
           char buf[96];
           std::snprintf(buf, sizeof buf, "SOLVER: device hybrid (GPU %.0f%%)\n", 100 * share);
@@ -636,6 +644,11 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
         hybrid->upload(*tree_);  // a command between iterations may have changed the tree
         hybrid_generation = pause_requests_.generation;
       }
+      // The equity prior into the tree's rows (#606 on every device), after the hybrid is made: a fresh float32 tree it
+      // cannot take is made 16-bit first (#713), so the prior is not written into rows that go. A device with its own
+      // copy of the rows takes them again; the others read them at their first pass.
+      if (done == 0 && solver_->apply_equity_prior(!sub && !stable_flop && steps == 0 && seconds == 0) && hybrid)
+        hybrid->upload(*tree_);
       cached_root_stats_.reset();
       if (sub) {
         solver_->iterate_subtree(sub->root, static_cast<int>(done + 1), sub->r0.data(), sub->r1.data());
@@ -915,6 +928,25 @@ static bool flop_ip_opens_betting(const GameTree& tree) {
 constexpr double kRareLine = 0.005;
 constexpr int kRareSteps = 15;
 constexpr size_t kRareMinNodes = 1000000;
+
+// A solve about to start on both devices whose float32 tree they cannot take (#713): its storage made 16-bit
+// (compressed) where small_strats is auto and the rows hold nothing yet (the equity prior is seeded after), or back to
+// float32 when the 16-bit tree is not taken either. The 16-bit rows' layout is the build's (select_rows). False: left
+// as it was.
+bool Upi::fresh_storage(bool compressed) {
+  GameTree& t = *tree_;
+  if (small_strats_ != "auto" || t.compressed == compressed || t.iterations || t.lazy || t.cfg.preflop || predictive_ ||
+      !t.preds.empty() || !t.combo_lock.empty() || !t.incentives.empty() ||
+      std::any_of(t.nodes.begin(), t.nodes.end(), [](const GNode& n) { return n.flags != 0; }))
+    return false;
+  if (compressed && t.memory_bytes_for(true, predictive_) > (available_memory_bytes() + t.memory_bytes()) * 9 / 10)
+    return false;
+  t.compressed = compressed;
+  t.select_rows(false);
+  t.allocate_strategy_storage();
+  cached_root_stats_.reset();
+  return true;
+}
 
 std::string Upi::cmd_build_tree(const Args& a) {
   bool auto_flop_order = false, sqrt_opening = false, prune_rare = false, any_size = false;

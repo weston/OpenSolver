@@ -2696,6 +2696,7 @@ void Solver::reset_strategy_sums() {
     for (int ni = lo; ni < hi; ++ni) {
       const GNode& n = g_.nodes[ni];
       if (n.kind != ANodeKind::Decision || GameTree::shares_row(n) || (n.flags & GF_LOCKED)) continue;
+      if (subtrees && subtrees->holds_rows(static_cast<uint32_t>(ni))) continue;  // the device restarts its own
       const int A = n.num_children, H = g_.num_hands(n.player);
       ArenaScope sc;
       float* S = g_.strat_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * H) : nullptr);

@@ -3201,10 +3201,13 @@ def check_hybrid(exe):
     print("[hybrid]")
 
     def solve(gos, algorithm="v4_hybrid", share="0.5", storage="off", board="Ah3cQd",
-              lines=("0 30 90", "0 0 0 0 10", "0 0 0 0 30", "0 0 0 0 65"), limit=None):
+              lines=("0 30 90", "0 0 0 0 10", "0 0 0 0 30", "0 0 0 0 65"), limit=None, float_refused=False):
         env = dict(os.environ)
         env.pop("WSOLVER_HYBRID", None)
         env.pop("WSOLVER_METAL_INDEX_LIMIT", None)
+        env.pop("WSOLVER_HYBRID_FLOAT_REFUSED", None)
+        if float_refused:
+            env["WSOLVER_HYBRID_FLOAT_REFUSED"] = "1"  # as a float32 tree past the GPU's working set (#713)
         if share:
             env["WSOLVER_HYBRID"] = share   # a fixed share: the same split in every solve
         if limit:
@@ -3246,15 +3249,29 @@ def check_hybrid(exe):
     check(not any("hybrid" in d for d in cpu["devices"]) and abs(one["measured"] - cpu["measured"]) <= 0.1 * cpu["measured"],
           f"it converges like the CPU ({one['measured']:.4f} vs {cpu['measured']:.4f} after 20 iterations)")
     sixteen = solve(["go 20 steps"], storage="on")
+    check(any(d.startswith("SOLVER: device hybrid") for d in sixteen["devices"]) and
+          abs(sixteen["reports"][-1] - sixteen["measured"]) <= 1e-3 * max(1.0, sixteen["measured"]),
+          f"on 16-bit rows too ({sixteen['reports'][-1]} vs {sixteen['measured']})")
     if platform.system() == "Darwin" and platform.machine() == "arm64":
-        # Metal's device updates the tree's own float32 rows in place (#589); small_strats auto keeps float32
-        # wherever it fits there, so a 16-bit tree solves on the CPU, and says why.
-        check(sixteen["devices"][:1] == ["SOLVER: device cpu (16-bit storage: the GPU's turn subtrees need float32 rows)"],
-              f"16-bit rows solve on the CPU on Apple Silicon ({sixteen['devices']})")
-    else:
-        check(any(d.startswith("SOLVER: device hybrid") for d in sixteen["devices"]) and
-              abs(sixteen["reports"][-1] - sixteen["measured"]) <= 1e-3 * max(1.0, sixteen["measured"]),
-              f"on 16-bit rows too ({sixteen['reports'][-1]} vs {sixteen['measured']})")
+        # Metal's share of a 16-bit tree (#713) is solved in its words throughout, from the tree's rows decoded node by
+        # node, and written back into them (re-quantized: 10 + 10 steps are close to 20, not the same)
+        sixteen_two = solve(["go 10 steps", "go 10 steps"], storage="on")
+        check(all(d.startswith("SOLVER: device hybrid") for d in sixteen_two["devices"]) and
+              abs(sixteen_two["measured"] - sixteen["measured"]) <= 0.1 * sixteen["measured"] and
+              abs(sixteen["measured"] - cpu["measured"]) <= 0.1 * cpu["measured"],
+              f"16-bit rows on both: 10 + 10 steps go on from the tree's rows, and it converges like the CPU "
+              f"({sixteen_two['measured']:.4f}, {sixteen['measured']:.4f} vs {cpu['measured']:.4f})")
+        # A fresh float32 tree both cannot take, under small_strats auto: made 16-bit for them, as a tree built so
+        switched = solve(["go 20 steps"], storage="auto", float_refused=True)
+        check(switched["devices"] == ["SOLVER: device hybrid (GPU 50%)"] and switched["strategy"] == sixteen["strategy"],
+              f"a float32 tree the hybrid cannot take becomes 16-bit under small_strats auto, and solves as one built "
+              f"16-bit ({switched['devices']})")
+        # ... and back to float32 when the 16-bit one is not taken either (the index limit below holds for both)
+        refused = solve(["go 4 steps"], storage="auto", limit="1000")
+        refused_off = solve(["go 4 steps"], storage="off", limit="1000")
+        check(refused["devices"] == ["SOLVER: device cpu (tree exceeds Metal index limits)"] and
+              refused["strategy"] == refused_off["strategy"],
+              f"neither taken: the CPU on float32 rows, as before ({refused['devices']})")
     if platform.system() == "Darwin" and platform.machine() == "arm64":
         # Metal's 32-bit offsets (#636), put lower with WSOLVER_METAL_INDEX_LIMIT so that this tree meets them: 35,730
         # nodes x a stride of 64 is 2,286,720, its rows 875,423 floats; the hybrid's values and reaches at 50% are under

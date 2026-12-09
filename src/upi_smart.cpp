@@ -131,7 +131,14 @@ int Upi::rough_solve_on_gpu(int steps) {
   const char* fixed = std::getenv("WSOLVER_HYBRID");
   const bool whole = gpu_algorithm(algorithm), hybrid = !whole && (hybrid_algorithm(algorithm) || fixed);
   GameTree& g = *tree_;
-  if ((!whole && !hybrid) || (whole && g.compressed) || solver_->predictive || !g.preds.empty() ||
+  // On Apple Silicon a 16-bit tree's rough solve stays on the CPU: on both (#713) HUNL SRP Medium's build took as long
+  // on a 16 GB M4 (10.75 s against 10.65) at a peak of 10.7 GB against 4.7 (the rough tree's words and workspace).
+#if defined(__APPLE__) && defined(__aarch64__)
+  const bool cpu_rough = g.compressed;
+#else
+  const bool cpu_rough = whole && g.compressed;
+#endif
+  if ((!whole && !hybrid) || cpu_rough || solver_->predictive || !g.preds.empty() ||
       g.payoff().icm.enabled ||
       std::any_of(g.allins.begin(), g.allins.end(), [](const AllinRunouts& ar) { return ar.e2.empty() && ar.e2b.empty(); }))
     return 0;
@@ -171,7 +178,7 @@ int Upi::rough_solve_on_gpu(int steps) {
     } catch (const std::exception&) {
     }
     try {
-      device->publish(g);
+      device->publish_last(g);
     } catch (const std::exception&) {
       done = 0;
     }

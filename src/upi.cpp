@@ -523,7 +523,11 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
   auto release_hybrid = [&] {
     if (!hybrid) return;
     const auto t0 = std::chrono::steady_clock::now();
-    hybrid->publish_last(*tree_);
+    try {
+      hybrid->publish_last(*tree_);
+    } catch (const std::exception& e) {  // out of memory converting: the device's destructor tries again
+      out_raw(std::string("SOLVER: the GPU's rows could not be published (") + e.what() + ")\n");
+    }
     debug_publish += seconds_since(t0);
     solver_->subtrees = nullptr;
     pause_requests_.sync_regrets = {};
@@ -805,7 +809,8 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
         // rounding the strategy sums to nearest; they are rounded stochastically now (#272, game.hpp),
         // and this stays as a safety net. Under small_strats auto, a whole-tree solve whose last three reports set no new best while above
         // its target switches to float32 if that fits, once, and carries on from the same state.
-        if (!sub && tree_->compressed && small_strats_ == "auto" && accuracy > 0) {
+        // (not under a hybrid device: its GPU share is in its own words, and a 16-bit tree is why it holds it, #713)
+        if (!sub && !hybrid && tree_->compressed && small_strats_ == "auto" && accuracy > 0) {
           if (st.exploitability < best_e) {
             best_e = st.exploitability;
             stalled = 0;
@@ -943,7 +948,13 @@ bool Upi::fresh_storage(bool compressed) {
     return false;
   t.compressed = compressed;
   t.select_rows(false);
-  t.allocate_strategy_storage();
+  try {
+    t.allocate_strategy_storage();
+  } catch (const std::bad_alloc&) {  // nothing was in the rows: the old storage, fresh
+    t.compressed = !compressed;
+    t.allocate_strategy_storage();
+    return false;
+  }
   cached_root_stats_.reset();
   return true;
 }

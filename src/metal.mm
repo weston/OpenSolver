@@ -1280,8 +1280,11 @@ class MetalSubtrees final : public SubtreeDevice {
     }
   }
   ~MetalSubtrees() override {
-    finish();
-    if (released) to_tree();  // the words are the GPU's rows: back into the tree before they go
+    try {
+      finish();
+      if (released) to_tree();  // the words are the GPU's rows: back into the tree before they go
+    } catch (...) {
+    }
   }
 
   double share_taken(double) const override { return rows_share; }
@@ -1419,21 +1422,13 @@ class MetalSubtrees final : public SubtreeDevice {
     // block by block: its rows into the tree, then its words' pages back to the system (the device goes next)
     const auto* r = static_cast<const uint16_t*>(half_r.contents);
     const auto* q = static_cast<const uint16_t*>(half_s.contents);
-    by_blocks(
-        [&](const GNode& n, size_t at) {
-          thread_local std::vector<float> tmp;
-          const size_t count = size_t(n.num_children) * g.num_hands(n.player);
-          tmp.resize(count);
-          for (size_t i = 0; i < count; ++i) tmp[i] = std::bit_cast<float>(bfloat_regret_bits(r[at + i]));
-          g.regrets_commit(n, tmp.data());
-          for (size_t i = 0; i < count; ++i) tmp[i] = fp16_sum_value(q[at + i]);
-          g.strat_commit(n, tmp.data());
-        },
-        [&](uint32_t b) {
-          const Block& block = layout[b];
-          give_back_pages(half_r.contents, block.device * sizeof(uint16_t), (block.device + block.count) * sizeof(uint16_t));
-          give_back_pages(half_s.contents, block.device * sizeof(uint16_t), (block.device + block.count) * sizeof(uint16_t));
-        });
+    by_blocks([&](const GNode& n, size_t at) { commit_words(n, r + at, q + at); },
+              [&](uint32_t b) {
+                const Block& block = layout[b];
+                give_back_pages(half_r.contents, block.device * sizeof(uint16_t), (block.device + block.count) * sizeof(uint16_t));
+                give_back_pages(half_s.contents, block.device * sizeof(uint16_t), (block.device + block.count) * sizeof(uint16_t));
+              },
+              word_blocks);
     released = false;
     device_newer = false;
   }
@@ -1449,7 +1444,7 @@ class MetalSubtrees final : public SubtreeDevice {
     } else if (copied) {
       copy_up();
     }
-    if (compact) to_compact();
+    if (compact && !released) to_compact();  // rows given back: the words hold them, and nothing wrote the tree's
   }
 
  private:
@@ -1492,8 +1487,10 @@ class MetalSubtrees final : public SubtreeDevice {
           std::fill_n(r + b.device, b.count, uint16_t(0));
           std::fill_n(q + b.device, b.count, uint16_t(0));
         }
-      // a block's rows are given back as soon as they are read: the GPU's share is never in both at once
+      // a block's rows are given back as soon as they are read: the GPU's share is never in both at once. Should a
+      // conversion fail part way, the words are written back for the blocks converted (word_blocks) only.
       const bool give = can_give_back();
+      word_blocks = 0;
       by_blocks(
           [&](const GNode& n, size_t at) {
             thread_local std::vector<float> tmp;
@@ -1505,11 +1502,13 @@ class MetalSubtrees final : public SubtreeDevice {
             for (size_t k = 0; k < count; ++k) q[at + k] = fp16_sum_word(y[k]);
           },
           [&](uint32_t b) {
+            ++word_blocks;
             if (!give) return;
+            released = true;
             give_back_pages(g.regrets_q.data(), block_q[b].first * sizeof(uint16_t), block_q[b].second * sizeof(uint16_t));
             give_back_pages(g.strat_q.data(), block_q[b].first * sizeof(uint16_t), block_q[b].second * sizeof(uint16_t));
           });
-      released = give;
+      word_blocks = SIZE_MAX;
       return;
     }
     for (const auto& b : layout) {
@@ -1522,18 +1521,7 @@ class MetalSubtrees final : public SubtreeDevice {
     const auto* r = static_cast<const uint16_t*>(half_r.contents);
     const auto* q = static_cast<const uint16_t*>(half_s.contents);
     if (g.compressed) {
-      std::function<void(int)> fn = [&](int i) {
-        const auto [ni, at] = rows16[size_t(i)];
-        const GNode& n = g.nodes[ni];
-        thread_local std::vector<float> tmp;
-        const size_t count = size_t(n.num_children) * g.num_hands(n.player);
-        tmp.resize(count);
-        for (size_t k = 0; k < count; ++k) tmp[k] = std::bit_cast<float>(bfloat_regret_bits(r[at + k]));
-        g.regrets_commit(n, tmp.data());
-        for (size_t k = 0; k < count; ++k) tmp[k] = fp16_sum_value(q[at + k]);
-        g.strat_commit(n, tmp.data());
-      };
-      pool().parallel_for(int(rows16.size()), fn);
+      by_blocks([&](const GNode& n, size_t at) { commit_words(n, r + at, q + at); }, [](uint32_t) {}, word_blocks);
       released = false;
       return;
     }
@@ -1649,6 +1637,7 @@ class MetalSubtrees final : public SubtreeDevice {
   // ... and the ranges of the tree's 16-bit rows they are (each turn subtree's, filled depth first), in words
   vector<std::pair<size_t, size_t>> q_ranges;
   size_t released_q = 0;  // the words of those ranges given back while the GPU holds them (whole pages)
+  size_t word_blocks = SIZE_MAX;  // the blocks (by_blocks order) whose words hold their rows: all but mid-conversion
   vector<uint8_t> holds;  // by node: one of rows16's
   bool released = false;  // they are given back now: the tree's rows of the GPU's share are the words'
   void list_rows16() {
@@ -1685,6 +1674,16 @@ class MetalSubtrees final : public SubtreeDevice {
   // pages go back to the system (mapped again as untouched zeros), and to_tree writes them when the device
   // publishes. SRP Medium on a 16 GB M4: the share's ~0.45-0.75 of the tree's 5.3 GB of rows. Only arrays mapped
   // from the system (ZeroAlloc's large blocks) are remapped.
+  // One decision's words into the tree's 16-bit rows, stored as the CPU's walks store them.
+  void commit_words(const GNode& n, const uint16_t* r, const uint16_t* q) {
+    thread_local std::vector<float> tmp;
+    const size_t count = size_t(n.num_children) * g.num_hands(n.player);
+    tmp.resize(count);
+    for (size_t k = 0; k < count; ++k) tmp[k] = std::bit_cast<float>(bfloat_regret_bits(r[k]));
+    g.regrets_commit(n, tmp.data());
+    for (size_t k = 0; k < count; ++k) tmp[k] = fp16_sum_value(q[k]);
+    g.strat_commit(n, tmp.data());
+  }
   // A 16-bit tree's words in memory mapped here, so that the last publish can give each block's back as it is written
   // into the tree's rows (publish_last).
   id<MTLBuffer> mapped_words() {
@@ -1702,17 +1701,17 @@ class MetalSubtrees final : public SubtreeDevice {
     }
     return b;
   }
-  static void give_back_pages(void* base, size_t lo_bytes, size_t hi_bytes) {
+  // Whole pages inside [lo, hi) of a mapped array, remapped as untouched zeros. Best effort: where the remap fails the
+  // pages keep what they hold (XNU restores the old mapping when a fixed one cannot be made), and nothing is lost.
+  static void give_back_pages(void* base, size_t lo_bytes, size_t hi_bytes) noexcept {
     const uintptr_t page = uintptr_t(getpagesize());
     const uintptr_t a = (uintptr_t(base) + lo_bytes + page - 1) & ~(page - 1), b = (uintptr_t(base) + hi_bytes) & ~(page - 1);
-    if (b > a && mmap(reinterpret_cast<void*>(a), b - a, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) ==
-                     MAP_FAILED)
-      throw std::runtime_error("cannot give back memory");
+    if (b > a) (void)mmap(reinterpret_cast<void*>(a), b - a, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
   }
   // fn(node, its words' offset) over rows16 one block at a time (in parallel within it), then done(block)
   template <class Fn, class Done>
-  void by_blocks(Fn fn, Done done) {
-    for (size_t lo = 0; lo < by_block.size();) {
+  void by_blocks(Fn fn, Done done, size_t blocks = SIZE_MAX) {
+    for (size_t lo = 0, k = 0; lo < by_block.size() && k < blocks; ++k) {
       size_t hi = lo;
       const uint32_t b = rows16_block[by_block[lo]];
       while (hi < by_block.size() && rows16_block[by_block[hi]] == b) ++hi;

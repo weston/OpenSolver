@@ -199,7 +199,9 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
 - **Profiling.** `WSOLVER_GPU_PROFILE=1` in the solver's environment (CUDA and OpenCL; a developer
   switch, in no user document) prints the plan's shape, each kernel's GPU time, and the wall time of
   setup, kernel compiles and every state copy to stderr at exit. It waits for every command, so read
-  the shares, not the total.
+  the shares, not the total. On Metal (`v4_gpu`) it replays the plan one command at a time, each in a
+  command buffer of its own, and prints each kernel's GPU time by tree level. Profile the solve users
+  run, a plain `go` with a target: `go N steps` has no bfloat16 regrets, fp16 sums or sampled average.
 - **Where OpenCL time went (RX 9060 XT vs 32 Zen 5 threads, 2026-11-26).** A full copy of regrets and
   sums to the tree after each iteration was 40% of GPU time, so the state stays on the device and is
   copied when the CPU reads it (`publish_for_cpu`: reports, a TreePause, the end). The river kernels

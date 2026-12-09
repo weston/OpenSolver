@@ -245,7 +245,7 @@ struct ZeroAlloc {
     return (n * sizeof(T) + page - 1) / page * page;
   }
 #endif
-  void deallocate(T* p, size_t n) {
+  void deallocate(T* p, [[maybe_unused]] size_t n) {
 #ifdef __APPLE__
     if (n >= kMapBytes / sizeof(T)) {
       munmap(p, n * sizeof(T));

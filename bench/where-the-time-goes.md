@@ -912,6 +912,37 @@ keeping incompressible bytes touched.
   once the tree itself does not fit, the steady paging dominates. HUNL 3BP Medium (Apple hybrid) unchanged:
   8.93-9.00 s both, 125 it, the same exploitability; the hybrid binds mapped rows as it bound malloc's.
 
+## A discrete GPU's state transfers (2026-12-09)
+
+Ryzen 9 9950X + RX 9060 XT (16 GB, OpenCL, Windows 11), `set_algorithm v4_gpu`, the bench's Medium presets to 0.3% of
+pot with the viewer's `set_info_freq auto`. With `WSOLVER_GPU_PROFILE=1` each copy, timed alone (HUNL 3BP Medium,
+1.2 GB float32 state, 6-7 reports a solve):
+
+| step | before | after |
+|---|---|---|
+| first upload (float32 regrets, fp16 sums: all zeros at the start) | 163-190 ms | 105-112 ms (the scan for nonzero blocks) |
+| the 16-bit switch at iteration 9: state to the tree, converted, words back | 136 + 179 ms | 7 ms on the device (+68 ms compile, as before) |
+| a report's copy of the words (610 MB) | 42-50 ms | unchanged |
+| the last copy to the tree | 97 ms | unchanged |
+
+Whole solves, three of each alternating (results identical: lossless dumps equal but for their timing bytes):
+HUNL 3BP Medium 5.86 / 5.89 / 5.98 -> **5.56 / 5.54 / 5.56 s**; HUNL SRP Medium (5.5 GB float32 state, 194
+iterations) 41.62 / 41.64 / 41.72 -> **40.79 / 40.97 / 41.00 s**, where the switch went from 724 + 1109 ms to 213 ms.
+
+- **The switch converts on the device** (`regrets_to_words`, `sums_to_words` in postflop.cl; `Solve::words_on_device`),
+  rounding as `bfloat_regret_word` and `fp16_sum_word`, one array at a time, where its words fit beside the state the
+  GPU holds under the solve's own budget (90% of the card). SRP's first try counted both arrays as float32 and did not
+  fit; its sums are fp16 from the start.
+- **Zero blocks are not uploaded** (`write_nonzero`): the device fills the buffer with zeros and gets the 1 MB blocks
+  that hold something; at the start of a solve there were none on either tree.
+- **Ruled out: page-locked staging for the reports' copies.** 3BP's 610 MB went 50 -> 30 ms, SRP's 5.5 GB 188 -> 155
+  ms, but locking SRP's 5.5 GB took ~420 ms at the first report, more than its 8 reports saved, and it keeps GBs of
+  the user's memory locked through the solve.
+- **The reports' CPU side** (`root_stats_from_packed`, 32 threads) takes ~55 ms against a ~46 ms GPU iteration on
+  3BP, so overlapping the copy with the next iteration would save ~10 ms a report; not done.
+- The default on this PC (`v4_hybrid`) is slower than the GPU alone on both trees (3BP 6.30 s, SRP 48.4 s); the
+  viewer's Auto device picks from its benchmark (#673), so this is no user's default there.
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

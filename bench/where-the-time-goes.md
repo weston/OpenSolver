@@ -912,6 +912,42 @@ keeping incompressible bytes touched.
   once the tree itself does not fit, the steady paging dominates. HUNL 3BP Medium (Apple hybrid) unchanged:
   8.93-9.00 s both, 125 it, the same exploitability; the hybrid binds mapped rows as it bound malloc's.
 
+## Metal on the M4 under the accuracy solve: kernel by kernel (2026-12-09)
+
+Apple M4 (10 GPU cores, 16 GB), `v4_gpu`, HUNL 3BP Medium to 0.3% of pot (126 iterations, a plain `go`: bfloat16
+regrets and fp16 sums from iteration 9, the sampled average), `WSOLVER_GPU_PROFILE=1` (each command timed alone):
+
+| kernel | share |
+|---|---|
+| `river_two_bets` | 36.5% |
+| `river_betting_round` | 25.0% |
+| `river_bet_check` | 7.7% |
+| `update_values` (level 6: the turn deals' 48 rivers 6.5%, levels 0-4 together 0.6%) | 13.3% |
+| `river_call_fold` | 6.2% |
+| `allin` | 6.1% |
+| `propagate_reach` | 3.6% |
+| `terminal` | 1.4% |
+
+**What `river_two_bets` spends**, each part left out of the kernel in turn (126 iterations, 3.03 s): the regret and
+sum update per hand 41%; all stores 20% (the sums' read and write 13%, the regret stores 8%); the prefix scans 14%;
+the showdown's prefix reads 10%; the opponent's regret reads 9%; the reach reads 4%. Nothing dominates. (`go N steps`
+profiles float32 state and a dense average every iteration, where the stores were 46%: profile the plain `go`.)
+
+**Measured and ruled out** (bit-identical unless said; GPU time over the same 126 iterations):
+- *Each regret read once* (the update taking the rows the strategy was matched on, where the compiler re-reads them
+  because the output may alias): 2.98-3.02 s against 2.95-3.01. The second read hits the cache.
+- *The card spans' prefix scans spread over the SIMD groups* (32 entries a step with `simd_prefix_inclusive_sum`,
+  instead of a lane a card; not bit-identical): `river_bet_check` +8-11%, `terminal` +12-14%, `river_two_bets` level.
+  The other threadgroups already hide the serial scan's latency.
+- *No barriers between the seven river kernels* (they write disjoint rows): GPU time 7.64 s either way.
+- *Two solves at once* (threebet_mono, `v4_gpu`): 6.1-6.3 s against 3.8 s alone, 1.2x the throughput: little
+  idle GPU left. With the viewer's `set_info_freq auto` the GPU is busy ~92% of the solve (gaps 0.45 s of 8.05 s).
+
+**The default (Apple hybrid, GPU 75%) waits on the GPU on the M4**: per pass the CPU's turns take 18.9 ms and then wait
+8.3 ms (250 passes; the flop walk and the device's reaches ~0.2 ms). Fixed shares to 0.3% of pot (`WSOLVER_HYBRID`):
+0.75 7.68 / 7.69 s (125 it), **0.70 7.44 / 7.47 s** (123 it), 0.66 7.51 / 7.52 s. The M1 Ultra measured 0.74-0.75 best
+(#589), and the share changes the rounding (#631), so the default is unchanged.
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

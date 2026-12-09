@@ -15,6 +15,8 @@
 #include <stdexcept>
 #include <mutex>
 #include <vector>
+#include <map>
+#include <string>
 #include <unordered_map>
 #include "solver.hpp"
 #include "parallel.hpp"
@@ -121,6 +123,24 @@ struct Metal {
     wait(cmd);
   }
 };
+// WSOLVER_GPU_PROFILE=1 (as gpu_backend.hpp's for OpenCL and CUDA): each command of the plan replayed in a
+// command buffer of its own and timed on the GPU, summed by kernel and level, on stderr at exit. Waiting after
+// every command makes the solve slower: only the shares mean anything, not the total.
+struct MetalProfile {
+  bool on = std::getenv("WSOLVER_GPU_PROFILE") != nullptr;
+  std::map<std::string, std::pair<double, long>> spent;  // GPU seconds, calls
+  ~MetalProfile() {
+    double total = 0;
+    for (const auto& entry : spent) total += entry.second.first;
+    for (const auto& [what, sn] : spent)
+      std::fprintf(stderr, "GPU profile: %-34s %9.1f ms %5.1f%% %6ld calls\n", what.c_str(), sn.first * 1e3,
+                   100 * sn.first / std::max(total, 1e-12), sn.second);
+  }
+};
+MetalProfile& metal_profile() {
+  static MetalProfile p;
+  return p;
+}
 Metal& metal() {
   static Metal result;
   return result;
@@ -328,6 +348,7 @@ class PostflopSolve final : public MetalSolve {
   struct Replay {
     id<MTLIndirectCommandBuffer> commands;
     NSUInteger count = 0;
+    vector<std::string> labels;  // each command's kernel and level, for WSOLVER_GPU_PROFILE
   };
   struct {
     Replay plans[3][2][2][2][2];  // average mode, regret slot, strategy slot, updating player, refreshed reach
@@ -848,8 +869,10 @@ class PostflopSolve final : public MetalSolve {
         nodes, node_ids,      params[p],           r[0], r[1], v, regrets.output, strategy_sums.output, cards, nil, nil,
         nil,   regrets.input, strategy_sums.input, nil};
     if (pass_mode) buffers[6] = buffers[12] = strategy_sums.input;
+    std::string level;  // the profile's label: the tree level of a propagate_reach or update_values command
     auto dispatch = [&](id<MTLComputePipelineState> pipe, Range span, size_t scratch = 0, unsigned y = 1) {
       if (!span.count) return;
+      plan.labels.push_back(std::string(pipe.label.UTF8String) + level);
       auto c = [plan.commands indirectComputeCommandAtIndex:plan.count++];
       id<MTLComputePipelineState> selected = pipe;
       const bool policy = early_replay && pipe != terminals && pipe != allins;
@@ -880,11 +903,13 @@ class PostflopSolve final : public MetalSolve {
                   threadsPerThreadgroup:MTLSizeMake(std::min<NSUInteger>(pipe.maxTotalThreadsPerThreadgroup, width), 1,
                                                     1)];
     };
-    for (const auto& reach : reach_levels) {
-      Range span = reach[1 - p];
-      if (refresh_reach) span = {reach[0].start, reach[0].count + reach[1].count};
+    for (size_t i = 0; i < reach_levels.size(); ++i) {
+      Range span = reach_levels[i][1 - p];
+      if (refresh_reach) span = {reach_levels[i][0].start, reach_levels[i][0].count + reach_levels[i][1].count};
+      level = " " + std::to_string(i);
       dispatch(propagate_reach, span);
     }
+    level.clear();
     buffers[9] = boards[p];
     buffers[10] = indices[p];
     buffers[11] = heroes[p];
@@ -916,7 +941,10 @@ class PostflopSolve final : public MetalSolve {
     dispatch(allins, allin_range, 0, (g.num_hands(p) + 3) / 4);
     buffers[9] = iso;
     buffers[10] = perms[p];
-    for (auto it = levels.rbegin(); it != levels.rend(); ++it) dispatch(update_values, *it);
+    for (size_t i = levels.size(); i-- > 0;) {
+      level = " " + std::to_string(i);
+      dispatch(update_values, levels[i]);
+    }
     return plan;
   }
 
@@ -1022,8 +1050,26 @@ class PostflopSolve final : public MetalSolve {
         [enc useResources:write
                     count:sizeof(write) / sizeof(write[0])
                     usage:MTLResourceUsageRead | MTLResourceUsageWrite];
-        [enc executeCommandsInBuffer:plan.commands withRange:NSMakeRange(0, plan.count)];
-        [enc endEncoding];
+        if (metal_profile().on) {
+          [enc endEncoding];
+          m.finish(cmd);
+          for (NSUInteger i = 0; i < plan.count; ++i) {
+            auto one = m.command();
+            auto e = m.encoder(one);
+            [e useResources:read count:sizeof(read) / sizeof(read[0]) usage:MTLResourceUsageRead];
+            [e useResources:write count:sizeof(write) / sizeof(write[0]) usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+            [e executeCommandsInBuffer:plan.commands withRange:NSMakeRange(i, 1)];
+            [e endEncoding];
+            m.finish(one);
+            auto& entry = metal_profile().spent[plan.labels[i]];
+            entry.first += one.GPUEndTime - one.GPUStartTime;
+            ++entry.second;
+          }
+          cmd = m.command();
+        } else {
+          [enc executeCommandsInBuffer:plan.commands withRange:NSMakeRange(0, plan.count)];
+          [enc endEncoding];
+        }
         if (phase == 0 && symmetrize) {
           m.finish(cmd);
           symmetrize_output(s, p);

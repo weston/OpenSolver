@@ -1,4 +1,5 @@
 // Engine smoke test: exploitability must fall toward 0 on river / turn / flop trees.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include "../src/range.hpp"
 #include "../src/reach_digits.hpp"
 #include "../src/solver.hpp"
+#include "../src/state_transfer.hpp"
 #include "../src/gpu.hpp"
 #include "../src/upi.hpp"
 
@@ -1824,6 +1826,44 @@ static bool zero_alloc_large_arrays() {
   return ok;
 }
 
+// fp16_sums_fit reads only the pages that may hold data (state_transfer.hpp): the same answers, and a fresh array's
+// untouched pages stay untouched (on macOS a read would make them resident).
+static bool fp16_fit_untouched_pages() {
+  bool ok = true;
+  auto check = [&](bool cond, const char* what) {
+    if (!cond) {
+      std::printf("[fp16 fit] %s FAILED\n", what);
+      ok = false;
+    }
+  };
+  const size_t n = (size_t(64) << 20) / sizeof(float);  // mapped from the system (ZeroAlloc's large blocks)
+  ZVec<float> sums(n);
+  check(fp16_sums_fit(sums.data(), n), "zeros fit");
+#ifdef __APPLE__
+  size_t page = 0;
+  auto with_data = [&] {
+    const std::vector<char> flags = pages_with_data(sums.data(), n * sizeof(float), page);
+    return size_t(std::count(flags.begin(), flags.end(), char(1)));
+  };
+  check(with_data() == 0, "the check leaves a fresh array untouched");
+#endif
+  sums[n / 2] = 2000.f;
+  check(!fp16_sums_fit(sums.data(), n), "a sum past fp16's range found");
+#ifdef __APPLE__
+  check(with_data() == 1, "one page touched");
+#endif
+  sums[n / 2] = 1024.f;
+  sums[3] = 5.f;
+  check(fp16_sums_fit(sums.data(), n), "sums in range fit");
+  sums[n - 1] = -1.f;
+  check(!fp16_sums_fit(sums.data(), n), "a negative sum found in the last page");
+  sums[n - 1] = 0.f;
+  sums[n / 3] = std::numeric_limits<float>::quiet_NaN();
+  check(!fp16_sums_fit(sums.data(), n), "a NaN found");
+  if (ok) std::puts("[fp16 fit] OK");
+  return ok;
+}
+
 static bool smart_river_spr() {
   ActionTreeParams params;
   params.dead = 100;
@@ -1875,6 +1915,7 @@ int main(int argc, char** argv) {
   fails += !report_after_slow_interval();
   fails += !smart_river_spr();
   fails += !zero_alloc_large_arrays();
+  fails += !fp16_fit_untouched_pages();
   // #71 convergence experiments still converge: predictive regret matching (PCFR+-style,
   // matching input R + last instantaneous regret) and a delayed strategy average.
   {

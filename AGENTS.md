@@ -244,9 +244,24 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
     changes the rounding, so a timed one made a solve's results depend on timing (test_upi.py's
     union_hands check compares two solves exactly).
     `algorithm_` stays `v4_metal`, so `show_settings` (which the viewer reads to see that the solver
-    prefers the GPU) and the build-time choices (`gpu_tables`) are unchanged.
+    prefers the GPU) and the build-time choices (`gpu_tables`) are unchanged. A chosen `v4_hybrid` keeps
+    `kHybridShare` there too (`start_solver`'s `timed` is for discrete GPUs only): timed, a 16 GB M4 rebuilt HUNL
+    SRP Medium's 16-bit share smaller at iteration 20, it was refused, and the rest ran on the CPU.
+  - **The fit of a 16-bit share** (`MetalSubtrees`' `half_need`) counts only the tree's row pages not resident
+    (`untouched_bytes`, mincore: fresh zeros, and pages macOS compressed after a solve), less the resident ones it
+    gives back. Counting every row refused each device made over a tree solved before: a `go` after a stop went
+    on the CPU alone. A float32 tree whose untouched rows and the workspace exceed the free memory is refused like
+    one past the working set (a fresh one is then made 16-bit): at a 65% share SRP Medium's 1.8 GB of workspace let it
+    through the working set on a 16 GB M4, and it solved paging. Reading never-touched pages makes them resident
+    on macOS, so `fp16_sums_fit` (state_transfer.hpp) skips the ones `pages_with_data` says hold nothing: it made a
+    fresh SRP tree's 5.5 GB of float32 sums resident at every solve's start, which the checks then took as used.
+- **The GPU alone's refusals go to both** (`solver_thread_main`'s `gpu_refused`): a whole flop tree `v4_gpu`
+  cannot take (`make_gpu_solve` throws: its memory, index limits; or 16-bit rows) is made a hybrid at
+  `kHybridShare`, not timed, before the CPU alone, which keeps the GPU's reason first
+  (`device cpu (<GPU's>; on both: <hybrid's>)`). Any other tree goes to the CPU as before.
 - **Discrete GPU memory.** The tree must fit the card: `small_strats auto` keeps float32 under
-  `v4_gpu` only when it should (a 16-bit tree solves on the CPU). Discrete GPUs are not the default
+  `v4_gpu` only when it should (a 16-bit tree is not the GPU alone's: a flop tree's solves on both, any other
+  on the CPU). Discrete GPUs are not the default
   device (`gpu_preferred`), Metal is.
 
 ## Layout

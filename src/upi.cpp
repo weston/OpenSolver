@@ -428,8 +428,11 @@ void Upi::start_solver(double seconds, long long steps, std::shared_ptr<SubtreeJ
   // copied here, on the command thread: the new thread reading end_string_ raced set_end_string (#364)
   std::string endl_str = end_string_.empty() ? "END" : end_string_;
   const bool gpu = gpu_algorithm(algorithm), hybrid = hybrid_algorithm(algorithm);
-  // the default's hybrid has a share of its own, not one timed (#631): see solver_thread_main
-  const bool timed = hybrid && !algorithm_default_;
+  // the default's hybrid has a share of its own, not one timed (#631): see solver_thread_main. So has Apple Silicon's
+  // when chosen (the viewer's CPU and GPU together, and Auto's pick of them): its timing reads true only from above
+  // (#589) and changes the rounding from run to run (#631), and on a 16 GB M4 it moved HUNL SRP Medium's 16-bit share
+  // from 75% to 68% at iteration 20 for a rebuild that did not fit, the rest on the CPU (95 s against 47.5 s).
+  const bool timed = hybrid && !algorithm_default_ && !metal_available();
   solve_gpu_ = gpu;
   solver_thread_ = std::thread([this, seconds, steps, gpu, hybrid, timed, stable_flop, sub = std::move(sub),
                                 endl_str = std::move(endl_str)] {
@@ -509,7 +512,10 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
   std::unique_ptr<SubtreeDevice> hybrid;
   uint64_t hybrid_generation = 0;
   const char* const fixed_share = std::getenv("WSOLVER_HYBRID");
-  const bool hybrid_wanted = !gpu && (hybrid_solve || fixed_share);
+  bool hybrid_wanted = !gpu && (hybrid_solve || fixed_share);
+  // A whole flop tree the GPU alone cannot take (its memory; 16-bit rows) goes to the CPU and the GPU together, as
+  // v4_hybrid solves it, before the CPU alone: why the GPU alone did not take it, where it went there.
+  std::string gpu_refused;
   const bool timed_share = hybrid_timed && !fixed_share;
   double share = fixed_share ? std::clamp(std::atof(fixed_share), 0.0, 1.0) : timed_share ? hybrid_share_ : kHybridShare;
   double hybrid_setup_seconds = 0;
@@ -600,9 +606,15 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
         else if (!metal && std::any_of(tree_->allins.begin(), tree_->allins.end(),
                                       [](const AllinRunouts& ar) { return ar.e2.empty() && ar.e2b.empty(); }))
           fallback = "all-in outcome tables unavailable";
+        // the GPU's memory, or 16-bit rows (HUNL SRP Medium on a 16 GB M4 under the viewer's GPU: 177 s on the CPU,
+        // 60 s on both; a discrete GPU's tree past its memory, which the build makes 16-bit for the CPU)
+        const bool flop_tree = done == 0 && !sub && !tree_->cfg.preflop && !tree_->nodes.empty() && tree_->nodes[0].board_len == 3;
         if (fallback) {
           release_metal();
-          out_raw(std::string("SOLVER: device cpu (") + fallback + ")\n");
+          if (flop_tree && tree_->compressed && !solver_->predictive && tree_->preds.empty() && !tree_->payoff().icm.enabled)
+            gpu_refused = fallback;
+          else
+            out_raw(std::string("SOLVER: device cpu (") + fallback + ")\n");
         } else if (!metal) {
           try {
             metal = make_gpu_solve(*tree_, available_memory_bytes() * 9 / 10);
@@ -610,9 +622,11 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
             metal_payoff_version = tree_->payoff_version;
             out_raw("SOLVER: device gpu\n");
           } catch (const std::exception& e) {
-            out_raw(std::string("SOLVER: device cpu (") + e.what() + ")\n");
+            if (flop_tree) gpu_refused = e.what();
+            else out_raw(std::string("SOLVER: device cpu (") + e.what() + ")\n");
           }
         }
+        hybrid_wanted = hybrid_wanted || !gpu_refused.empty();
       }
       if (done == 0 && hybrid_wanted) {
         const char* fallback = nullptr;
@@ -639,7 +653,13 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
         if (why.empty()) {
           char buf[96];
           std::snprintf(buf, sizeof buf, "SOLVER: device hybrid (GPU %.0f%%)\n", 100 * share);
-          out_raw(buf);
+          out_raw(gpu_refused.empty() ? std::string(buf) : std::string(buf, std::strlen(buf) - 2) +
+                                                               "; the GPU alone: " + gpu_refused + ")\n");
+          // a discrete GPU's share keeps float32 words (v4_hybrid's choice there); Metal's is the GPU solve's
+          if (!gpu_refused.empty() && !metal_available()) solver_->set_bfloat_regrets(false);
+        } else if (!gpu_refused.empty()) {
+          // as before: the GPU's reason first, its rounding kept
+          out_raw("SOLVER: device cpu (" + gpu_refused + "; on both: " + why + ")\n");
         } else {
           solver_->set_bfloat_regrets(false);  // the CPU alone keeps its float32 rows, as it would have (#589)
           out_raw("SOLVER: device cpu (" + why + ")\n");
@@ -707,9 +727,13 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
             const double before = share;
             release_hybrid();
             const std::string why = make_hybrid(best);
+            // where none of the new shares fits now, the one that did (the CPU alone only where that fails too)
+            const bool kept = !why.empty() && make_hybrid(before).empty();
             char buf[160];
             if (why.empty())
               std::snprintf(buf, sizeof buf, "SOLVER: device hybrid (GPU %.0f%%, from %.0f%%)\n", 100 * share, 100 * before);
+            else if (kept)
+              std::snprintf(buf, sizeof buf, "SOLVER: device hybrid (GPU %.0f%%)\n", 100 * share);
             else {
               solver_->set_bfloat_regrets(false);
               std::snprintf(buf, sizeof buf, "SOLVER: device cpu (%s)\n", why.c_str());

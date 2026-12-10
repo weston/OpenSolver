@@ -3291,7 +3291,8 @@ def check_hybrid(exe):
               low_two["strategy"] == low["strategy"] and
               abs(low["reports"][-1] - low["measured"]) <= 1e-4 * max(1.0, low["measured"]) and
               abs(low["measured"] - cpu["measured"]) <= 0.1 * cpu["measured"] and
-              whole_low["devices"] == ["SOLVER: device cpu (tree exceeds Metal index limits)"],
+              len(whole_low["devices"]) == 1 and
+              whole_low["devices"][0].startswith("SOLVER: device cpu (tree exceeds Metal index limits"),
               f"rows past the index limit: the subtrees before it on the GPU, about the share asked for of the rows "
               f"({low['devices']}); 10 + 10 steps are 20, the report is the tree's, it converges like the CPU "
               f"({low['measured']:.4f} vs {cpu['measured']:.4f}); the whole tree on the CPU ({whole_low['devices']})")
@@ -3316,6 +3317,18 @@ def check_hybrid(exe):
     turn = solve(["go 4 steps"], board="Ah3cQd7s", lines=("0 30 90", "0 0 30"))
     check(turn["devices"][:1] == ["SOLVER: device cpu (only flop trees solve on both)"],
           f"a turn tree solves on the CPU ({turn['devices']})")
+    # A flop tree the GPU alone cannot take (here its 16-bit rows; on a 16 GB M4, HUNL SRP Medium's memory) solves on
+    # both as v4_hybrid would, not on the CPU alone; any other tree on the CPU, as before. 10 steps: before a timed share.
+    gpu16 = solve(["go 10 steps"], algorithm="v4_gpu", share=None, storage="on")
+    hybrid16 = solve(["go 10 steps"], share=None, storage="on")
+    turn16 = solve(["go 4 steps"], algorithm="v4_gpu", share=None, storage="on", board="Ah3cQd7s", lines=("0 30 90", "0 0 30"))
+    check(len(gpu16["devices"]) == 1 and gpu16["devices"][0].startswith("SOLVER: device hybrid (GPU ") and
+          "; the GPU alone: 16-bit storage requires CPU" in gpu16["devices"][0] and
+          gpu16["strategy"] == hybrid16["strategy"] and
+          turn16["devices"] == ["SOLVER: device cpu (16-bit storage requires CPU: the tree is too large for the GPU, "
+                                "or small_strats is on)"],
+          f"the GPU algorithm's 16-bit flop tree solves on both, as v4_hybrid's; a 16-bit turn tree on the CPU "
+          f"({gpu16['devices']}, {turn16['devices']})")
     if platform.system() == "Darwin" and platform.machine() == "arm64":
         # Apple Silicon's default (#589): a flop tree on both, any other tree on the GPU; set_algorithm, even
         # v4_metal, then applies to every tree
@@ -3336,6 +3349,12 @@ def check_hybrid(exe):
               again["strategy"] == once["strategy"] and again["measured"] == once["measured"],
               f"the default's share is neither timed nor carried over: the same tree solves the same "
               f"({again['devices']}, {again['measured']} vs {once['measured']})")
+        # set_algorithm v4_hybrid (the viewer's CPU and GPU together, Auto's pick of them) keeps the share too: timed
+        # at iteration 20 on a 16 GB M4, HUNL SRP Medium's 16-bit share was rebuilt smaller, refused, and went on the CPU
+        chosen_30 = solve(["go 30 steps"], share=None)
+        check(chosen_30["devices"] == once["devices"] and chosen_30["strategy"] == once["strategy"] and
+              chosen_30["measured"] == once["measured"],
+              f"chosen, the hybrid's share is the default's, not timed ({chosen_30['devices']})")
         # A 0.3% target on a Smart tree: the GPU's share holds bfloat16 regrets and fp16 sums (packed, its plan's
         # offsets remapped), its reports read them, and the tree gets them back when the solve ends.
         env = dict(os.environ, WSOLVER_HYBRID="0.5", WSOLVER_HYBRID_DEBUG="1")

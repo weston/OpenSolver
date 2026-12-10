@@ -59,6 +59,8 @@ function autoChoice(st) {
         : c.speedup != null && c.speedup < 1 ? `, about ${(1 / c.speedup).toFixed(2)}× faster` : "";
       text = `For this tree${size} Auto chose the ${deviceName(c.device)}${by}: ${c.why}.`;
       if (c.device === "gpu" && st.active_device === "cpu") text += " It does not fit the GPU's memory, so it solves on the CPU.";
+      // a flop tree the GPU cannot take alone solves on both (the solver's device message says why)
+      if (c.device === "gpu" && st.active_device === "hybrid") text += " It does not fit the GPU alone, so the CPU takes part of it.";
     } else text = "Auto picks the device when you build a tree.";
   }
   line.textContent = text;

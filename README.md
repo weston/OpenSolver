@@ -1088,10 +1088,12 @@ the algorithm's first name, is still accepted.
 - CUDA and OpenCL are loaded at run time: building needs no SDK, and a machine without the driver
   just has no `v4_gpu`. The kernels are compiled for the device the first time it is used.
 - Large Medium flop solves use bfloat16 regrets and fp16 strategy sums on the GPU as on the CPU
-  (`small_strats` is separate: 16-bit *storage* solves on the CPU).
+  (`small_strats` is separate: 16-bit *storage* is not the GPU alone's; a flop tree with it solves on the CPU
+  and GPU together, below, any other tree on the CPU).
 - A discrete GPU holds the regrets and strategy sums in its own memory and copies them to the tree
   when the CPU needs them (an exploitability report, a command between iterations, the end), so the
-  tree has to fit in GPU memory (`SOLVER: device cpu (GPU memory too small for this tree)` otherwise).
+  tree has to fit in GPU memory. A flop tree that does not solves on the CPU and GPU together, below
+  (`SOLVER: device hybrid (GPU 50%; the GPU alone: <why>)`), any other on the CPU (`SOLVER: device cpu (<why>)`).
 - **Speed depends on the machine.** Metal beat 18 CPU cores on an M5 Pro (25bb fixture to 0.2% of
   pot: 40 s vs 55 s). On a Radeon RX 9060 XT against 32 Zen 5 threads, OpenCL is not faster yet
   (seconds to 0.2% of pot, CPU vs GPU, `bench/run.py --threads 32`, 2026-11-27: flop_3bet 0.12 vs **0.09**, flop_srp_2 0.20 vs 0.41, flop_srp_4 0.34 vs 0.67, deep 0.61 vs 0.79, threebet_mono 3.31 vs 4.12, 25bb fixture 41.6 vs 48.4 with float32 state on the GPU; a new process also compiles the kernels once, about 0.3 s), so a discrete GPU is not the default device: try both on your own trees, the
@@ -1103,7 +1105,10 @@ the algorithm's first name, is still accepted.
   meet at the flop. A report measures each device's subtrees where they are, so the GPU's rows go to
   the tree only between solves and for commands run during one. The GPU's share of the turn cards
   starts at half (or where the last solve in the same process settled), as much of it as fits 80% of
-  the GPU's memory, and is set once from iterations 19 and 20, timed one device after the other. The tree keeps
+  the GPU's memory, and is set once from iterations 19 and 20, timed one device after the other (a
+  rebuilt share that does not fit keeps the one it had). A flop tree `set_algorithm v4_gpu` cannot take alone
+  (its memory, or 16-bit rows) solves this way too, at half, not timed: HUNL 3BP with `small_strats on` on the
+  machine below, 7.0 s on the CPU -> 4.3 s. The tree keeps
   the CPU's storage (16-bit where `small_strats auto` picks it); the GPU holds its share in float32, so
   a tree larger than the GPU solves with a smaller share. A turn or river tree, a subtree solve, locks,
   ICM and predictive CFR solve on the CPU (`SOLVER: device cpu (<why>)`).
@@ -1115,16 +1120,23 @@ the algorithm's first name, is still accepted.
   | HUNL 3BP (1.3 GB) | 7.1 s | 7.5 s | **4.4 s** |
   | HUNL SRP (9.1 GB) | 95 s | does not fit | **62 s** (GPU 44%) |
 
+  Re-measured 2026-12-09 (16 threads, the solve's own time): HUNL 3BP 6.1 / 4.9 / **3.6 s**, HUNL SRP
+  40.3 / 34.9 / **22.9 s** (it fits the GPU alone now). Time these without `WSOLVER_GPU_PROFILE`, which waits on
+  every command and so keeps the two devices from overlapping (SRP 50.8 s on both with it).
+
   **On Apple Silicon** (#589) memory is shared, so the GPU solves its share in the tree's own float32 rows,
   in place: nothing is copied, and the solve takes about the CPU solve's memory, where the GPU alone keeps
-  a second copy of the whole state. A 16-bit tree (`small_strats on`, or float32 does not fit) solves on
-  the CPU. Metal's records hold 32-bit offsets, checked against what the GPU holds (#636): its turn
+  a second copy of the whole state. A 16-bit tree (`small_strats on`, or float32 does not fit) solves there in
+  the GPU's 16-bit words, the tree's rows of its share given back meanwhile (#713). Metal's records hold 32-bit offsets, checked against what the GPU holds (#636): its turn
   subtrees' rows must end within 2^32 floats, so in a tree larger than that (about 17 GB per array) the
   subtrees past it stay on the CPU and the GPU takes more of the others, keeping about its share.
-  Under `set_algorithm v4_hybrid` the share starts at three quarters and is set once from
-  iterations 19-22, with both devices at work. **It is the default there for flop trees:** a solver given no
+  Under `set_algorithm v4_hybrid` the share is three quarters, the default's (until 2026-12-09 it was timed
+  from iterations 19-22: on a 16 GB M4 the smaller share it chose for HUNL SRP Medium's 16-bit tree did not
+  fit, and the solve went on on the CPU alone, 95 s against 47 s). **It is the default there for flop trees:** a solver given no
   `set_algorithm` solves a whole flop tree on the CPU and GPU together and any other tree on the GPU alone;
-  `set_algorithm v4_metal` (or `v4_gpu`) keeps every tree on the GPU, and `show_settings` reports `v4_metal`
+  `set_algorithm v4_metal` (or `v4_gpu`, the viewer's GPU device on a Mac) keeps every tree on the GPU alone but a
+  flop tree it cannot take, which goes to both (HUNL SRP Medium on a 16 GB M4: 177 s on the CPU -> 59 s), and
+  `show_settings` reports `v4_metal`
   either way. The default keeps the share at three quarters, not timed, so the same tree solves to the same
   result every time: the share changes the rounding (#631). On an M1 Ultra (20 threads, 64-core GPU), the viewer's Smart trees to 0.3% of pot (2026-11-27;
   memory is the peak footprint):
@@ -1151,7 +1163,7 @@ the algorithm's first name, is still accepted.
   (`~/.wsolver/device_profile.json`) and used only with that GPU. Until then Auto uses the CPU. On the
   RX 9060 XT above, the CPU was faster at every size the card holds, so Auto picks the CPU there.
 - The CPU still runs everything the GPU does not: preflop trees, `go_partial`, node locks and other
-  node edits, 16-bit storage, predictive CFR, ICM. The solve says which device it is using
+  node edits, 16-bit storage (a flop tree's on both instead), predictive CFR, ICM. The solve says which device it is using
   (`SOLVER: device gpu`, or `SOLVER: device cpu (<reason>)`).
 
 ## Interface conventions (as implemented)

@@ -226,7 +226,13 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
   - **On Apple Silicon (#589)** the device is metal.mm's `MetalSubtrees`: the tree's own float32 arrays are
     bound with `newBufferWithBytesNoCopy` (`MetalRows::shared`) and updated in place, at the tree's
     offsets (no `DeviceLayout`); arrays too small to be page-aligned are copied at the same offsets and
-    their subtrees' ranges copied back. 16-bit trees solve on the CPU. postflop.metal's report modes are
+    their subtrees' ranges copied back. A 16-bit tree (#713) has no float32 rows to bind: the GPU's share is
+    solved in its bfloat16/fp16 words throughout, filled from the tree's rows node by node (`regrets_ro`) and
+    written back (`regrets_commit`) when it publishes; meanwhile the tree's rows of the share go back to the
+    system (`release_rows`, whole pages of ZeroAlloc's mapped arrays), so the share is never held twice. A
+    fresh float32 tree the hybrid refuses (past the GPU's working set) is made 16-bit at the solve's start under
+    `small_strats auto` (`Upi::fresh_storage`), and back to float32 if the 16-bit one is refused too.
+    `WSOLVER_HYBRID_FLOAT_REFUSED=1` (tests) makes it refuse every float32 tree. postflop.metal's report modes are
     function constant 2 (`pass_mode`), so `v4_gpu` compiles as before. The share starts at 0.75 and is
     measured over iterations 19-22 with both at work (`SubtreeDevice::times_passes`, the GPU time of its
     command buffers): the Apple GPU lowers its clocks while it waits on the CPU, so timed alone early

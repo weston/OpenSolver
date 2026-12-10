@@ -213,6 +213,10 @@ class PriorSolver {
         if (other < i) continue;
         const int p = node.player, hands = game.num_hands(p);
         const auto board = game.dec_board[node.aux];
+        // a 16-bit tree's rows are seeded through a float32 copy, stored as the CPU's walks store them (#713)
+        thread_local std::vector<float> rows16;
+        if (game.compressed) rows16.assign(game.node_size(node), 0.f);
+        float* const base = game.compressed ? rows16.data() : game.regrets.data() + node.storage;
         const auto& strengths =
             node.board_len == 5 ? model.rivers[model.river_index.at(board)] : model.earlier.at(board);
         const float weight = 5.f * strengths.mass[1 - p];
@@ -220,7 +224,7 @@ class PriorSolver {
           const auto& learned = rows[node.anode].regrets[a];
           Row prior;
           for (int h = 0; h < bands; ++h) prior[h] = learned[h] * weight;
-          float* target = game.regrets.data() + node.storage + static_cast<size_t>(a) * hands;
+          float* target = base + static_cast<size_t>(a) * hands;
           auto interpolate = [&](float strength) {
             const float x = std::clamp(strength * bands - .5f, 0.f, static_cast<float>(bands - 1));
             const int lo = static_cast<int>(x), hi = std::min(lo + 1, bands - 1);
@@ -236,9 +240,13 @@ class PriorSolver {
             for (int h = 0; h < hands; ++h) target[h] = interpolate(strengths.hands[p][h]);
           }
         }
-        if (other != UINT32_MAX)
+        if (game.compressed) {
+          game.regrets_commit(node, base);
+          if (other != UINT32_MAX) game.regrets_commit(game.nodes[other], base);
+        } else if (other != UINT32_MAX) {
           std::copy_n(game.regrets.data() + node.storage, game.node_size(node),
                       game.regrets.data() + game.nodes[other].storage);
+        }
       }
     });
   }
@@ -344,8 +352,7 @@ class PriorSolver {
 void Solver::prepare_equity_prior() {
   equity_prior_pending_ = false;
   const auto& cfg = g_.cfg;
-  if (cfg.board.size() != 3 || cfg.river_sizing != RiverSizing::Smart || g_.compressed ||
-      g_.nodes[0].num_children != 1) return;
+  if (cfg.board.size() != 3 || cfg.river_sizing != RiverSizing::Smart || g_.nodes[0].num_children != 1) return;
   const int pot = cfg.start_pot();
   const auto remaining_stack = static_cast<int64_t>(cfg.eff_stack) - std::max(cfg.pot[0], cfg.pot[1]);
   if (pot <= 0 || remaining_stack < 12LL * pot) return;
@@ -359,12 +366,13 @@ void Solver::prepare_equity_prior() {
 
 // Any device: the seeded regrets are the tree's own, which the CPU, the GPU and the hybrid all start from.
 // bfloat_regrets() is the GPU's form of the same 0.3% target (#606), which the tests elect directly.
-void Solver::apply_equity_prior(bool accuracy_solve) {
+bool Solver::apply_equity_prior(bool accuracy_solve) {
   if (!std::exchange(equity_prior_pending_, false) || !accuracy_solve || g_.iterations ||
-      !(bfloat_regrets() || prior_target_) || !uses_sampled_averaging() || g_.payoff().rake_frac != 0) return;
+      !(bfloat_regrets() || prior_target_) || !uses_sampled_averaging() || g_.payoff().rake_frac != 0) return false;
   StrengthModel model(g_);
   PriorSolver solver(g_, model);
   solver.train();
   solver.seed();
+  return true;
 }
 }  // namespace pio

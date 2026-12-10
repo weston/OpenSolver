@@ -135,6 +135,9 @@ class SubtreeDevice {
     return ++made;
   }();
   virtual int root(uint32_t node) const = 0;  // the node's index among the device's roots, or -1
+  // The device holds this decision's rows, and the tree's copy is not read until it publishes (a 16-bit tree's
+  // share on Apple Silicon, #713): the CPU leaves them alone (reset_strategy_sums).
+  virtual bool holds_rows(uint32_t) const { return false; }
   virtual float* reach(int player, int root) = 0;  // where the host writes that reach for the next pass
   virtual void launch(Solver& s, int t, int phase, int p) = 0;  // p's pass, from the reaches written
   // A report (Solver::root_stats): each player's EV and best response against the average strategy, from
@@ -144,6 +147,9 @@ class SubtreeDevice {
   virtual const float* values(int root) = 0;  // p's values there (waits for the pass)
   virtual void finish() = 0;                  // waits for the pass
   virtual void publish(GameTree& g) = 0;      // the device's rows into the tree, where it is behind
+  // publish, for a device about to be released: it may free its own memory first (a 16-bit tree's words go back
+  // into rows it gave back, #713)
+  virtual void publish_last(GameTree& g) { publish(g); }
   virtual void upload(const GameTree& g) = 0;  // the tree's rows to the device
   // A device that times its own passes (#589: Metal, from its command buffers) has the share measured with both
   // sides at work, over a few iterations; pass_seconds is its time for the passes since the last call. Otherwise
@@ -180,7 +186,7 @@ class Solver {
     sqrt_weights_ = opening_ == FlopOpening::SquareRoot && uses_flop_ip_first() && g_.iterations < 8;
   }
   void prepare_equity_prior();
-  void apply_equity_prior(bool accuracy_solve);
+  bool apply_equity_prior(bool accuracy_solve);  // true: the tree's rows took it now
   void cancel_flop_opening() {
     equity_prior_pending_ = false;
     if (opening_ == FlopOpening::SquareRoot) set_flop_opening(FlopOpening::Edited);

@@ -912,6 +912,45 @@ keeping incompressible bytes touched.
   once the tree itself does not fit, the steady paging dominates. HUNL 3BP Medium (Apple hybrid) unchanged:
   8.93-9.00 s both, 125 it, the same exploitability; the hybrid binds mapped rows as it bound malloc's.
 
+## HUNL SRP Medium on a 16 GB Mac: both devices on a 16-bit tree (#713)
+
+Apple M4 (10 cores, 16 GB), the bench's `hunl_srp_medium` (the viewer's default SRP tree: 10.6 GB float32, 5.5 GB
+of 16-bit rows) to 0.3% of pot with `set_info_freq auto`, default settings (no `set_algorithm`, `small_strats auto`):
+
+| | main | #713 |
+|---|---|---|
+| device | CPU (float32 past the GPU's working set) | CPU and GPU (75%), 16-bit tree |
+| nothing else held | 134-138 s, 200 it, peak 10.7-12.2 GB | **58.2 / 58.6 s**, 194 it, peak 7.9 GB |
+| 1.5 GB held elsewhere | 301 s | **58.8 s** |
+| 3 GB held elsewhere | 436 s | **63.7 s** |
+
+(Another process keeping incompressible bytes touched stood for a browser.) The same exploitability (1.460).
+
+- **The Apple hybrid on 16-bit trees.** Since #646 its GPU share is solved in packed bfloat16 / fp16 words; a 16-bit
+  tree's share is now in them throughout, decoded from the tree's rows node by node and written back into them
+  (re-quantized) when the device publishes. Without giving anything back, the 45% share fitted (75.3 s, peak 11.2 GB).
+- **The tree's rows of the GPU's share go back to the system while the words hold them** (whole pages remapped as
+  untouched zeros; 4.05 of the 5.52 GB at 75%), so the share is never held twice: the first conversion and the last
+  write-back go a block (turn subtree) at a time, each block's pages given back as the other side's are written, and
+  the words are memory of our own (`mmap`, a no-copy buffer) for that. Two things re-touched the given-back pages and
+  were changed: the average's restart (`reset_strategy_sums` at `avg_delay`, +1.9 GB) now leaves the device's rows to
+  the device, and the equity prior is seeded after the hybrid is made, so it is not written into float32 rows about
+  to go (+3.9 GB). Compact 16-bit rows (#239) are laid out in node order, not by subtree: those are not given back.
+- **Choosing 16-bit.** The hybrid's own refusal decides: a fresh float32 tree it does not take (its rows past the
+  working set, which counts the GPU's workspace) is made 16-bit at the solve's start under `small_strats auto`, and
+  back to float32 if the 16-bit tree is refused too. A build-time rule on the tree's size alone did not fire here:
+  the working set is 12.7 GB, the float32 rows 10.6 GB, and the workspace (2.0 GB) is only known once the plan is
+  packed.
+- **The equity prior on 16-bit trees.** It skipped them (it wrote float32 rows); seeded through `regrets_commit` it
+  takes 16-bit SRP Medium from 210 to 193-194 iterations: on the M4's CPU 117.2 -> 110.2 s, on both 62.6 -> 58.9 s;
+  on the Ryzen 9 9950X's CPU (16-bit there) 48.6 s / 211 it -> 45.3 s / 194 it. Float32 solves are unchanged
+  (HUNL 3BP Medium on the M4, and the PC's GPU and default solves, outputs identical to main's).
+- **Ruled out: the rough solve of `prune_rare` on both for a 16-bit tree.** The build took 10.75 s against 10.65 on the
+  CPU, at a peak of 10.7 GB against 4.7 (the unpruned tree's words and workspace).
+- **A command reading the tree mid-solve** (TreePause: the viewer's browsing before the target) publishes the GPU's
+  share: 1.3-2.8 s on SRP Medium, and its rows are resident again (11 GB) until the next pass gives them back. The
+  float32 hybrid's words publish the same way; only the memory is new.
+
 ## Metal on the M4 under the accuracy solve: kernel by kernel (2026-12-09)
 
 Apple M4 (10 GPU cores, 16 GB), `v4_gpu`, HUNL 3BP Medium to 0.3% of pot (126 iterations, a plain `go`: bfloat16

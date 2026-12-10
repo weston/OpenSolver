@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <mutex>
 #include <vector>
+#include <functional>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -1153,7 +1154,6 @@ class PostflopSolve final : public MetalSolve {
 class MetalSubtrees final : public SubtreeDevice {
  public:
   MetalSubtrees(GameTree& tree, uint64_t available, double share) : g(tree) {
-    if (g.compressed) throw std::runtime_error("16-bit storage: the GPU's turn subtrees need float32 rows");
     // Every turn subtree under a flop line's deal, with its rows: one range of storage each (the tree is filled
     // depth first), what a copy brings back and what the kernels must reach in 32 bits.
     struct Turn {
@@ -1244,30 +1244,51 @@ class MetalSubtrees final : public SubtreeDevice {
     @autoreleasepool {
       s = std::make_unique<PostflopSolve>(g, available, &roots);
       // The whole of the tree's rows is bound (each share's subtrees are spread through it), so a smaller share
-      // would not fit where this does not: the CPU then solves alone.
+      // would not fit where this does not: the CPU then solves alone. A 16-bit tree has no float32 rows to bind.
       const uint64_t rows = (uint64_t(g.regrets.size()) + g.strat.size()) * sizeof(float);
-      if (m.dev.currentAllocatedSize + rows > m.dev.recommendedMaxWorkingSetSize)
+      // WSOLVER_HYBRID_FLOAT_REFUSED=1 (a developer switch for the tests): every float32 tree is past it
+      if (m.dev.currentAllocatedSize + rows > m.dev.recommendedMaxWorkingSetSize ||
+          (!g.compressed && std::getenv("WSOLVER_HYBRID_FLOAT_REFUSED")))
         throw std::runtime_error("the tree is larger than the GPU's working set");
-      bind();
+      if (!g.compressed) bind();
       // 16-bit words only where the solve's whole footprint with them fits in the memory given (free now): the
       // workspace, the words, and every page of the tree's rows, which converting them makes resident (free
       // memory counts the ones not touched yet). Float32 in place otherwise, as before.
-      const uint64_t rows_bytes = (uint64_t(g.regrets.size()) + g.strat.size()) * sizeof(float);
+      if (g.compressed) list_rows16();
+      // a 16-bit tree's rows of the GPU's share are given back while the words hold them (release_rows)
+      const uint64_t rows_bytes = g.compressed ? (uint64_t(g.regrets_q.size()) + g.strat_q.size() - released_q) * sizeof(uint16_t)
+                                               : (uint64_t(g.regrets.size()) + g.strat.size()) * sizeof(float);
       half_need = s->workspace_peak + 2 * half_floats * sizeof(uint16_t) + rows_bytes;
       half_fits = half_need <= available &&
                   m.dev.currentAllocatedSize + 2 * half_floats * sizeof(uint16_t) <= m.dev.recommendedMaxWorkingSetSize &&
                   half_floats <= UINT32_MAX;
+      // A 16-bit tree (#713): the GPU's share is solved in its words throughout, from the tree's rows decoded node
+      // by node, or not at all (a smaller share may fit: make_hybrid tries one, on this message's "memory").
+      if (g.compressed && !half_fits)
+        throw std::runtime_error("16-bit tree: the GPU's words do not fit in memory");
       if (std::getenv("WSOLVER_HYBRID_DEBUG"))
         std::fprintf(stderr, "GPU profile: hybrid, %zu turn subtrees (%.1f%% of their rows%s), the tree's rows %s; 16-bit words %s (%.2f GB of %.2f)\n",
                      roots.size(), 100 * rows_share, rows_share < share - 1e-9 || rows_share > share + 1e-9 ? ", within the index limit" : "",
-                     copied ? "copied" : "bound in place", half_fits ? "where the solve has them" : "do not fit",
+                     g.compressed ? "16-bit" : copied ? "copied" : "bound in place",
+                     g.compressed ? "throughout" : half_fits ? "where the solve has them" : "do not fit",
                      half_need / 1e9, available / 1e9);
       check = m.buffer(4 * roots.size() * s->stride * sizeof(float));
+      if (g.compressed && std::getenv("WSOLVER_HYBRID_DEBUG"))
+        std::fprintf(stderr, "GPU profile: the tree's 16-bit rows %.2f GB, given back %.2f GB; words %.2f GB, workspace %.2f GB\n",
+                     (g.regrets_q.size() + g.strat_q.size()) * 2e-9, released_q * 2e-9, 4 * half_floats * 1e-9,
+                     s->workspace_peak * 1e-9);
     }
   }
-  ~MetalSubtrees() override { finish(); }
+  ~MetalSubtrees() override {
+    try {
+      finish();
+      if (released) to_tree();  // the words are the GPU's rows: back into the tree before they go
+    } catch (...) {
+    }
+  }
 
   double share_taken(double) const override { return rows_share; }
+  bool holds_rows(uint32_t node) const override { return node < holds.size() && holds[node]; }
   int root(uint32_t node) const override {
     auto it = index.find(node);
     return it == index.end() ? -1 : it->second;
@@ -1280,6 +1301,7 @@ class MetalSubtrees final : public SubtreeDevice {
   void launch(Solver& solver, int t, int phase, int p) override {
     @autoreleasepool {
       if (phase == 0) set_precision(solver, t);
+      if (g.compressed && !released) release_rows();
       const bool early = solver.sqrt_regret_weights();
       if (early != s->early_replay) {
         s->early_replay = early;
@@ -1376,7 +1398,7 @@ class MetalSubtrees final : public SubtreeDevice {
   // new arrays, which are bound again. Copied rows go back as the GPU's subtrees' ranges, and up whole.
   void publish(GameTree&) override {
     finish();
-    if (!device_newer) return;
+    if (!device_newer && !released) return;  // given-back rows are written again whether or not the device is newer
     if (compact) {
       to_tree();
       device_newer = false;
@@ -1389,18 +1411,40 @@ class MetalSubtrees final : public SubtreeDevice {
     }
     device_newer = false;
   }
+  // The last publish of a 16-bit tree's device: the workspace goes first, so that the rows written back do not
+  // come on top of it (SRP Medium, M4: a peak of 11 GB otherwise).
+  void publish_last(GameTree& tree) override {
+    finish();
+    if (!(g.compressed && released)) return publish(tree);
+    @autoreleasepool {
+      s.reset();
+    }
+    // block by block: its rows into the tree, then its words' pages back to the system (the device goes next)
+    const auto* r = static_cast<const uint16_t*>(half_r.contents);
+    const auto* q = static_cast<const uint16_t*>(half_s.contents);
+    by_blocks([&](const GNode& n, size_t at) { commit_words(n, r + at, q + at); },
+              [&](uint32_t b) {
+                const Block& block = layout[b];
+                give_back_pages(half_r.contents, block.device * sizeof(uint16_t), (block.device + block.count) * sizeof(uint16_t));
+                give_back_pages(half_s.contents, block.device * sizeof(uint16_t), (block.device + block.count) * sizeof(uint16_t));
+              },
+              word_blocks);
+    released = false;
+    device_newer = false;
+  }
   void upload(const GameTree&) override {
     finish();
     refresh_reach = true;
-    if (g.regrets.data() != bound[0] || g.strat.data() != bound[1] || g.regrets.size() != bound_floats) {
-      if (g.compressed) throw std::runtime_error("16-bit storage: the GPU's turn subtrees need float32 rows");
+    if (g.compressed) {
+      // nothing bound: the words come from the rows below
+    } else if (g.regrets.data() != bound[0] || g.strat.data() != bound[1] || g.regrets.size() != bound_floats) {
       @autoreleasepool {
         bind();
       }
     } else if (copied) {
       copy_up();
     }
-    if (compact) to_compact();
+    if (compact && !released) to_compact();  // rows given back: the words hold them, and nothing wrote the tree's
   }
 
  private:
@@ -1410,7 +1454,7 @@ class MetalSubtrees final : public SubtreeDevice {
   // rows, packed (layout), so the plan's row offsets are remapped while they are in use. The tree's rows of the
   // GPU's subtrees are written from them when published, and they from the tree's after an upload.
   void set_precision(const Solver& solver, int t) {
-    const bool want = half_fits && !copied && solver.uses_bfloat_regrets(t) && solver.uses_fp16_sums(t);
+    const bool want = g.compressed || (half_fits && !copied && solver.uses_bfloat_regrets(t) && solver.uses_fp16_sums(t));
     if (want == compact) return;
     finish();
     if (compact) {
@@ -1418,8 +1462,8 @@ class MetalSubtrees final : public SubtreeDevice {
       remap(false);
     } else {
       if (!half_r) {
-        half_r = m.buffer(std::max<size_t>(1, half_floats) * sizeof(uint16_t));
-        half_s = m.buffer(std::max<size_t>(1, half_floats) * sizeof(uint16_t));
+        half_r = g.compressed ? mapped_words() : m.buffer(std::max<size_t>(1, half_floats) * sizeof(uint16_t));
+        half_s = g.compressed ? mapped_words() : m.buffer(std::max<size_t>(1, half_floats) * sizeof(uint16_t));
       }
       to_compact();
       remap(true);
@@ -1436,6 +1480,37 @@ class MetalSubtrees final : public SubtreeDevice {
   void to_compact() {
     auto* r = static_cast<uint16_t*>(half_r.contents);
     auto* q = static_cast<uint16_t*>(half_s.contents);
+    if (g.compressed) {
+      // each decision's rows decoded as the CPU reads them; one-action rows are the zeros they share
+      for (const auto& b : layout)
+        if (b.shared) {
+          std::fill_n(r + b.device, b.count, uint16_t(0));
+          std::fill_n(q + b.device, b.count, uint16_t(0));
+        }
+      // a block's rows are given back as soon as they are read: the GPU's share is never in both at once. Should a
+      // conversion fail part way, the words are written back for the blocks converted (word_blocks) only.
+      const bool give = can_give_back();
+      word_blocks = 0;
+      by_blocks(
+          [&](const GNode& n, size_t at) {
+            thread_local std::vector<float> tmp;
+            const size_t count = size_t(n.num_children) * g.num_hands(n.player);
+            tmp.resize(count);
+            const float* x = g.regrets_ro(n, tmp.data());
+            for (size_t k = 0; k < count; ++k) r[at + k] = bfloat_regret_word(std::bit_cast<uint32_t>(x[k]));
+            const float* y = g.strat_ro(n, tmp.data());
+            for (size_t k = 0; k < count; ++k) q[at + k] = fp16_sum_word(y[k]);
+          },
+          [&](uint32_t b) {
+            ++word_blocks;
+            if (!give) return;
+            released = true;
+            give_back_pages(g.regrets_q.data(), block_q[b].first * sizeof(uint16_t), block_q[b].second * sizeof(uint16_t));
+            give_back_pages(g.strat_q.data(), block_q[b].first * sizeof(uint16_t), block_q[b].second * sizeof(uint16_t));
+          });
+      word_blocks = SIZE_MAX;
+      return;
+    }
     for (const auto& b : layout) {
       transfer_state(g.regrets.data() + b.tree, r + b.device, b.count,
                      [](float value) { return bfloat_regret_word(std::bit_cast<uint32_t>(value)); });
@@ -1445,6 +1520,11 @@ class MetalSubtrees final : public SubtreeDevice {
   void to_tree() {
     const auto* r = static_cast<const uint16_t*>(half_r.contents);
     const auto* q = static_cast<const uint16_t*>(half_s.contents);
+    if (g.compressed) {
+      by_blocks([&](const GNode& n, size_t at) { commit_words(n, r + at, q + at); }, [](uint32_t) {}, word_blocks);
+      released = false;
+      return;
+    }
     for (const auto& b : layout) {
       if (b.shared) continue;  // a one-action row: the same zeros on both sides
       transfer_state(r + b.device, g.regrets.data() + b.tree, b.count,
@@ -1549,6 +1629,113 @@ class MetalSubtrees final : public SubtreeDevice {
   };
   vector<Block> layout;  // by tree offset
   size_t half_floats = 0;
+  // A 16-bit tree: each decision of the GPU's subtrees with rows of its own, and where its rows are in the words
+  vector<std::pair<uint32_t, size_t>> rows16;
+  vector<uint32_t> rows16_block;  // each one's block in layout
+  vector<size_t> by_block;        // rows16 in block order
+  vector<std::pair<size_t, size_t>> block_q;  // each block's range of the tree's 16-bit rows (empty: none)
+  // ... and the ranges of the tree's 16-bit rows they are (each turn subtree's, filled depth first), in words
+  vector<std::pair<size_t, size_t>> q_ranges;
+  size_t released_q = 0;  // the words of those ranges given back while the GPU holds them (whole pages)
+  size_t word_blocks = SIZE_MAX;  // the blocks (by_blocks order) whose words hold their rows: all but mid-conversion
+  vector<uint8_t> holds;  // by node: one of rows16's
+  bool released = false;  // they are given back now: the tree's rows of the GPU's share are the words'
+  void list_rows16() {
+    if (!rows16.empty()) return;
+    for (uint32_t i = 0; i < g.nodes.size(); ++i) {
+      const GNode& n = g.nodes[i];
+      if (n.kind != ANodeKind::Decision || GameTree::shares_row(n)) continue;
+      auto it = std::upper_bound(layout.begin(), layout.end(), size_t(n.storage),
+                                 [](size_t v, const Block& b) { return v < b.tree; });
+      if (it == layout.begin()) continue;
+      --it;
+      if (it->shared || n.storage >= it->tree + it->count) continue;
+      rows16.push_back({i, it->device + (n.storage - it->tree)});
+      const size_t b = size_t(it - layout.begin());
+      rows16_block.push_back(uint32_t(b));
+      holds.resize(g.nodes.size());
+      holds[i] = 1;
+      // a block's 16-bit rows are one range only where they are laid out as the float32 ones (depth first); compact
+      // rows (#239) are laid out in node order, interleaved with others: those are not given back
+      if (g.compact_rows) continue;
+      if (block_q.empty()) block_q.assign(layout.size(), {SIZE_MAX, 0});
+      const size_t lo = g.qo(n), hi = lo + g.stored_size(n);
+      block_q[b] = {std::min(block_q[b].first, lo), std::max(block_q[b].second, hi)};
+    }
+    for (const auto& range : block_q)
+      if (range.first < range.second) q_ranges.push_back(range);
+    by_block.resize(rows16.size());
+    for (size_t i = 0; i < by_block.size(); ++i) by_block[i] = i;
+    std::stable_sort(by_block.begin(), by_block.end(), [&](size_t a, size_t c) { return rows16_block[a] < rows16_block[c]; });
+    const size_t page = size_t(getpagesize()) / sizeof(uint16_t);
+    for (auto [lo, hi] : q_ranges) released_q += 2 * (hi / page > (lo + page - 1) / page ? (hi / page - (lo + page - 1) / page) * page : 0);
+  }
+  // A 16-bit tree's rows of the GPU's share hold nothing the solve reads while the words hold them: their whole
+  // pages go back to the system (mapped again as untouched zeros), and to_tree writes them when the device
+  // publishes. SRP Medium on a 16 GB M4: the share's ~0.45-0.75 of the tree's 5.3 GB of rows. Only arrays mapped
+  // from the system (ZeroAlloc's large blocks) are remapped.
+  // One decision's words into the tree's 16-bit rows, stored as the CPU's walks store them.
+  void commit_words(const GNode& n, const uint16_t* r, const uint16_t* q) {
+    thread_local std::vector<float> tmp;
+    const size_t count = size_t(n.num_children) * g.num_hands(n.player);
+    tmp.resize(count);
+    for (size_t k = 0; k < count; ++k) tmp[k] = std::bit_cast<float>(bfloat_regret_bits(r[k]));
+    g.regrets_commit(n, tmp.data());
+    for (size_t k = 0; k < count; ++k) tmp[k] = fp16_sum_value(q[k]);
+    g.strat_commit(n, tmp.data());
+  }
+  // A 16-bit tree's words in memory mapped here, so that the last publish can give each block's back as it is written
+  // into the tree's rows (publish_last).
+  id<MTLBuffer> mapped_words() {
+    const size_t page = size_t(getpagesize());
+    const size_t bytes = (std::max<size_t>(1, half_floats) * sizeof(uint16_t) + page - 1) / page * page;
+    void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) throw std::bad_alloc();
+    id<MTLBuffer> b = [m.dev newBufferWithBytesNoCopy:p
+                                               length:bytes
+                                              options:MTLResourceStorageModeShared
+                                          deallocator:^(void* q, NSUInteger n) { munmap(q, n); }];
+    if (!b) {
+      munmap(p, bytes);
+      throw std::bad_alloc();
+    }
+    return b;
+  }
+  // Whole pages inside [lo, hi) of a mapped array, remapped as untouched zeros. Best effort: where the remap fails the
+  // pages keep what they hold (XNU restores the old mapping when a fixed one cannot be made), and nothing is lost.
+  static void give_back_pages(void* base, size_t lo_bytes, size_t hi_bytes) noexcept {
+    const uintptr_t page = uintptr_t(getpagesize());
+    const uintptr_t a = (uintptr_t(base) + lo_bytes + page - 1) & ~(page - 1), b = (uintptr_t(base) + hi_bytes) & ~(page - 1);
+    if (b > a) (void)mmap(reinterpret_cast<void*>(a), b - a, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+  }
+  // fn(node, its words' offset) over rows16 one block at a time (in parallel within it), then done(block)
+  template <class Fn, class Done>
+  void by_blocks(Fn fn, Done done, size_t blocks = SIZE_MAX) {
+    for (size_t lo = 0, k = 0; lo < by_block.size() && k < blocks; ++k) {
+      size_t hi = lo;
+      const uint32_t b = rows16_block[by_block[lo]];
+      while (hi < by_block.size() && rows16_block[by_block[hi]] == b) ++hi;
+      std::function<void(int)> task = [&](int k) {
+        const auto [ni, at] = rows16[by_block[lo + size_t(k)]];
+        fn(g.nodes[ni], at);
+      };
+      pool().parallel_for(int(hi - lo), task);
+      done(b);
+      lo = hi;
+    }
+  }
+  bool can_give_back() const {
+    return released_q && !g.compact_rows && g.regrets_q.size() >= ZeroAlloc<int16_t>::kMapBytes / sizeof(int16_t) &&
+           g.strat_q.size() >= ZeroAlloc<uint16_t>::kMapBytes / sizeof(uint16_t);
+  }
+  void release_rows() {
+    if (!can_give_back()) return;
+    for (auto [lo, hi] : q_ranges) {
+      give_back_pages(g.regrets_q.data(), lo * sizeof(uint16_t), hi * sizeof(uint16_t));
+      give_back_pages(g.strat_q.data(), lo * sizeof(uint16_t), hi * sizeof(uint16_t));
+    }
+    released = true;
+  }
   vector<unsigned> saved;  // the plan's storage fields while remapped
   bool device_newer = false;                 // a copy has iterations the tree lacks
   bool refresh_reach = true;                 // the next pass propagates both players' reaches

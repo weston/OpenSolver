@@ -39,8 +39,8 @@ float average_reach(float reach, constant IterationParams& q) {
   return average_mode == WeightedAverage ? reach * q.sample_weight : reach;
 }
 void update_average(device SumWord* sums, device const SumWord* old, uint index, float reach, float probability,
-                    constant IterationParams& q) {
-  if (average_mode != SkipAverage) {
+                    constant IterationParams& q, bool river) {
+  if (average_mode != SkipAverage && !(river && q.river_sums_off)) {
     sums[index] = q.accumulate ? SumWord(fma(sum_scale * average_reach(reach, q), probability, float(old[index]) * q.average_discount)) : old[index];
   }
 }
@@ -102,7 +102,7 @@ kernel void update_values(TRAVERSAL_BUFFERS, device const uint2* iso [[buffer(9)
         regrets[j] = store_regret(r * (r > 0 ? q.positive_discount : q.negative_discount) +
                      (values[(a == 0 ? n.value_row : n.child_value + a - 1) * q.stride + h] - node_value));
         float reach = blocked(cards[q.p * q.stride + h], n.public_cards) ? 0.f : own_reach[n.reach_offset[q.p] + h];
-        update_average(strategy_sums, old_sums, j, reach, s, q);
+        update_average(strategy_sums, old_sums, j, reach, s, q, (n.public_cards >> 8) != 0);
       }
     values[n.value_row * q.stride + h] = node_value;
   }
@@ -257,8 +257,8 @@ kernel void river_call_fold(TRAVERSAL_BUFFERS, device const BoardPrefixes* board
       regrets[j] = store_regret(rc * (rc > 0 ? q.positive_discount : q.negative_discount) + (cv - v));
       regrets[j + H] = store_regret(rf * (rf > 0 ? q.positive_discount : q.negative_discount) + (fv - v));
       float reach = blocked(c, n.public_cards) ? 0.f : (q.p ? ip_reach : oop_reach)[n.reach_offset[q.p] + h];
-      update_average(strategy_sums, old_sums, j, reach, sc, q);
-      update_average(strategy_sums, old_sums, j + H, reach, sf, q);
+      update_average(strategy_sums, old_sums, j, reach, sc, q, true);
+      update_average(strategy_sums, old_sums, j + H, reach, sf, q, true);
     } else {
       float fv = fold_pay * compatible_fold_reach(fold_mass, fold_reach, c, m.same);
       v = cv + fv;
@@ -338,7 +338,7 @@ float update_actions(device RegretWord* regrets, device SumWord* sums, device co
     uint k = j + a * H;
     float r = load_regret(old_r[k]);
     regrets[k] = store_regret(r * (r > 0 ? q.positive_discount : q.negative_discount) + (cfv[a] - value));
-    update_average(sums, old_s, k, reach, policy[a], q);
+    update_average(sums, old_s, k, reach, policy[a], q, true);
   }
   return value;
 }

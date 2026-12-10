@@ -72,8 +72,10 @@ FN float regret_weight(float value, uint sqrt_weights) {
 FN float average_reach(float reach, const IterationParams q) {
   return q.average_mode == WeightedAverage ? reach * q.sample_weight : reach;
 }
-FN void update_average(G SumWord* sums, uint index, float reach, float probability, const IterationParams q) {
-  if (q.average_mode != SkipAverage && q.accumulate)
+// river: a river row's, which the rough solve of prune_rare leaves alone (q.river_sums_off, as the CPU does)
+FN void update_average(G SumWord* sums, uint index, float reach, float probability, const IterationParams q,
+                       const bool river) {
+  if (q.average_mode != SkipAverage && q.accumulate && !(river && q.river_sums_off))
     sums[index] = store_sum(fma(SUM_SCALE * average_reach(reach, q), probability, load_sum(sums[index]) * q.average_discount));
 }
 FN float discounted(float r, float delta, const IterationParams q) {
@@ -306,7 +308,7 @@ KERNEL void update_values(TRAVERSAL_ARGS, G const uint2* iso, G const ushort* pe
         const float s = sum > 0 ? regret_weight(r, sw) / sum : 1.f / n.count;
         regrets[j] = store_regret(discounted(r, values[(a == 0 ? n.value_row : n.child_value + a - 1) * q.stride + h] - node_value, q));
         const float reach = blocked(cards[q.p * q.stride + h], n.public_cards) ? 0.f : own_reach[PICK(n.reach_offset, q.p) + h];
-        update_average(strategy_sums, j, reach, s, q);
+        update_average(strategy_sums, j, reach, s, q, (n.public_cards >> 8) != 0);
       }
     values[n.value_row * q.stride + h] = node_value;
   }
@@ -435,8 +437,8 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
             regrets[j] = store_regret(discounted(rc, call_value - v, q));                                      \
             regrets[j + H] = store_regret(discounted(rf, fv - v, q));                                          \
             const float own = blocked(cd, n.public_cards) ? 0.f : (q.p ? ip_reach : oop_reach)[own_row[c] + h];\
-            update_average(strategy_sums, j, own, sc, q);                                                      \
-            update_average(strategy_sums, j + H, own, sf, q);                                                  \
+            update_average(strategy_sums, j, own, sc, q, true);                                                \
+            update_average(strategy_sums, j + H, own, sf, q, true);                                            \
           }                                                                                                    \
         } else {                                                                                               \
           v = call_value + fold_pay[c] * ((const float*)&folds)[c];                                            \
@@ -546,8 +548,8 @@ KERNEL void river_call_fold(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
       regrets[j] = store_regret(discounted(rc, cv - v, q));
       regrets[j + H] = store_regret(discounted(rf, fv - v, q));
       const float reach = blocked(c, n.public_cards) ? 0.f : (q.p ? ip_reach : oop_reach)[PICK(n.reach_offset, q.p) + h];
-      update_average(strategy_sums, j, reach, sc, q);
-      update_average(strategy_sums, j + H, reach, sf, q);
+      update_average(strategy_sums, j, reach, sc, q, true);
+      update_average(strategy_sums, j + H, reach, sf, q, true);
     } else {
       v = cv + fold_pay * compatible_fold_reach(fold_mass, fold_reach, c, m.same);
     }
@@ -623,7 +625,7 @@ FN float update_actions(G RegretWord* regrets, G SumWord* sums, const IterationP
   for (uint a = 0; a < n; ++a) {
     const uint k = j + a * H;
     regrets[k] = store_regret(discounted(load_regret(regrets[k]), cfv[a] - value, q));
-    update_average(sums, k, reach, policy[a], q);
+    update_average(sums, k, reach, policy[a], q, true);
   }
   return value;
 }

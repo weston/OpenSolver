@@ -2592,10 +2592,10 @@ def check_prune_rare(exe):
         print("  (rough solve on the GPU: skipped, no GPU)")
         return
 
-    def rough(algorithm):
+    def rough(algorithm, storage="auto"):
         env = dict(os.environ, WSOLVER_HYBRID_DEBUG="1")
         env.pop("WSOLVER_HYBRID", None)
-        script = ["set_algorithm " + algorithm, *setup, *("add_line " + line for line in lines),
+        script = ["set_algorithm " + algorithm, "small_strats " + storage, *setup, *("add_line " + line for line in lines),
                   "build_tree smart_rivers prune_rare_any_size", "node_count", "exit"]
         p = subprocess.run([exe], input="\n".join(script) + "\n", capture_output=True, text=True, env=env, timeout=600)
         nodes = re.search(r"TOTAL: (\d+)", p.stdout)
@@ -2611,6 +2611,15 @@ def check_prune_rare(exe):
         check(len(on_both[1]) == 1 and "15 of 15 iterations on the CPU and GPU (GPU " in on_both[1][0] and
               on_both[0] == on_cpu[0],
               f"under v4_hybrid on both devices, the same tree ({on_both[1]}, {on_both[0]} nodes)")
+        # A 16-bit tree too, under v4_gpu as well (the GPU alone takes no 16-bit rows, #715). Both devices leave the
+        # river's sums alone, as the CPU does (the GPU's river kernels skip them, and its words of them stay untouched,
+        # so a 16 GB M4 takes HUNL SRP Medium's at 75%): the rare lines the CPU's 16-bit rough solve finds.
+        cpu16, both16, gpu16 = rough("auto", "on"), rough("v4_hybrid", "on"), rough("v4_gpu", "on")
+        check(cpu16[1] == [] and cpu16[0] is not None and
+              all(len(r[1]) == 1 and "15 of 15 iterations on the CPU and GPU (GPU " in r[1][0] and r[0] == cpu16[0]
+                  for r in (both16, gpu16)),
+              f"a 16-bit tree's rough solve on both, under v4_hybrid and v4_gpu, prunes what the CPU's does "
+              f"({both16[1]}, {gpu16[1]}; {both16[0]}, {gpu16[0]} nodes against {cpu16[0]})")
 
 
 def check_flop_update_order(exe, test_metal=True):

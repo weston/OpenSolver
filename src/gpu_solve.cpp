@@ -444,19 +444,21 @@ class Solve final : public MetalSolve {
     const auto average = s.strategy_average_step(t);
     const AverageMode mode = average.weight == 1.f ? DenseAverage : average.weight == 0.f ? SkipAverage : WeightedAverage;
     auto disc = [](double z) { return float(z / (1 + z)); };
-    return {unsigned(g.num_hands(0)),
-            unsigned(g.num_hands(1)),
-            unsigned(plan.stride),
-            p,
-            disc(std::pow(t, s.params.alpha)),
-            disc(std::pow(t, s.params.beta_at(t))),
-            average.reset ? 0.f : average.discount,
-            unsigned(s.avg_reset || t > s.avg_delay),
-            phase,
-            average.weight,
-            unsigned(s.sqrt_regret_weights()),
-            unsigned(mode),
-            0u};
+    IterationParams q = {unsigned(g.num_hands(0)),
+                         unsigned(g.num_hands(1)),
+                         unsigned(plan.stride),
+                         p,
+                         disc(std::pow(t, s.params.alpha)),
+                         disc(std::pow(t, s.params.beta_at(t))),
+                         average.reset ? 0.f : average.discount,
+                         unsigned(s.avg_reset || t > s.avg_delay),
+                         phase,
+                         average.weight,
+                         unsigned(s.sqrt_regret_weights()),
+                         unsigned(mode),
+                         0u,
+                         unsigned(s.sums_above_river)};  // a rough solve's (#652): river sums left alone
+    return q;
   }
 
   // Queue iteration t, both players, on the device's state.
@@ -499,7 +501,8 @@ class Solve final : public MetalSolve {
                               average.weight,
                               unsigned(early),
                               unsigned(mode),
-                              0u};
+                              0u,
+                              unsigned(s.sums_above_river)};  // a rough solve's (#652): river sums left alone
       enqueue_phase(g, p, phase == 0 && (refresh_reach || policy_changed), args);
       // the first player's root street is averaged before the second player's walk reads it, as on
       // the CPU and Metal
@@ -904,7 +907,7 @@ class Subtrees final : public SubtreeDevice {
 }  // namespace
 }  // namespace gpu
 
-std::unique_ptr<SubtreeDevice> make_gpu_subtrees(GameTree& tree, uint64_t available, double share) {
+std::unique_ptr<SubtreeDevice> make_gpu_subtrees(GameTree& tree, uint64_t available, double share, bool) {
   std::string error;
   gpu::Backend* b = gpu::backend(&error);
   if (!b) throw std::runtime_error(error);

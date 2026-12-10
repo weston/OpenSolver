@@ -1173,16 +1173,21 @@ def check_iso_symmetry(u):
     for c in ("set_range OOP AQo,KK,KQs", "set_range IP TT,KQo", "set_board 4c2d6c", "set_pot 0 0 60", "set_eff_stack 10",
               "clear_lines", "add_line 10", "add_line 0 10"):
         u.cmd(c)
-    u.cmd("build_tree")
-    u.cmd("set_accuracy 0")
-    u.cmd("go 100 steps")
-    u.cmd("wait_for_solver")
-    res = u.cmd("calc_results").splitlines()
-    ev = float(res[0].split(": ")[1]) + float(res[1].split(": ")[1])
-    check(abs(ev - 60) < 1e-3, f"EV OOP + EV IP = pot on a symmetric flop with an all-in ({ev:.3f})")
-    pp = u.cmd("show_strategy_pp r:0")
-    row = lambda c: re.search(r"^" + c + r":\s+(.*)$", pp, re.M).group(1).split()
-    check(row("KsQs") == row("KhQh") and row("KsKc") == row("KhKc"), "suit-swapped hands get the same strategy")
+    # 16-bit rows too (#721): their sums round stochastically, slot by slot, so an orbit's equal values could take
+    # different words; Apple's CPU and GPU together solve every fresh tree in them
+    for storage, what in (("auto", ""), ("on", " in 16-bit rows")):
+        u.cmd("small_strats " + storage)
+        u.cmd("build_tree")
+        u.cmd("set_accuracy 0")
+        u.cmd("go 100 steps")
+        u.cmd("wait_for_solver")
+        res = u.cmd("calc_results").splitlines()
+        ev = float(res[0].split(": ")[1]) + float(res[1].split(": ")[1])
+        check(abs(ev - 60) < 1e-3, f"EV OOP + EV IP = pot on a symmetric flop with an all-in{what} ({ev:.3f})")
+        pp = u.cmd("show_strategy_pp r:0")
+        row = lambda c: re.search(r"^" + c + r":\s+(.*)$", pp, re.M).group(1).split()
+        check(row("KsQs") == row("KhQh") and row("KsKc") == row("KhKc"), f"suit-swapped hands get the same strategy{what}")
+    u.cmd("small_strats auto")
 
 
 def check_union_hands(u):

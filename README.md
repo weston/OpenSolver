@@ -1124,10 +1124,14 @@ the algorithm's first name, is still accepted.
   40.3 / 34.9 / **22.9 s** (it fits the GPU alone now). Time these without `WSOLVER_GPU_PROFILE`, which waits on
   every command and so keeps the two devices from overlapping (SRP 50.8 s on both with it).
 
-  **On Apple Silicon** (#589) memory is shared, so the GPU solves its share in the tree's own float32 rows,
-  in place: nothing is copied, and the solve takes about the CPU solve's memory, where the GPU alone keeps
-  a second copy of the whole state. A 16-bit tree (`small_strats on`, or float32 does not fit) solves there in
-  the GPU's 16-bit words, the tree's rows of its share given back meanwhile (#713). Metal's records hold 32-bit offsets, checked against what the GPU holds (#636): its turn
+  **On Apple Silicon** (#589) memory is shared, and the solve makes a fresh tree 16-bit for it (`small_strats
+  auto`, #721): the GPU solves its share in its own 16-bit words, the tree's rows of its share given back
+  meanwhile (#713), and the CPU's turns move half the bytes over the memory the two share. On a 16 GB M4, the
+  viewer's Smart trees to 0.3% of pot: HUNL 4BP 1.15 -> 0.90 s; HUNL 3BP 7.8-8.3 -> 6.7-7.3 s on rainbow flops
+  and 3.8-9.0 -> 2.8-5.2 s on paired, two-tone and monotone ones (their GPU share had stayed float32), at half
+  the memory, in the same or fewer iterations; HUNL SRP on Kh9h4c 53 -> 42 s. A tree refused in 16-bit is tried
+  in float32, where the GPU solves its share in the tree's own float32 rows, in place: nothing is copied, and
+  the solve takes about the CPU solve's memory, where the GPU alone keeps a second copy of the whole state. Metal's records hold 32-bit offsets, checked against what the GPU holds (#636): its turn
   subtrees' rows must end within 2^32 floats, so in a tree larger than that (about 17 GB per array) the
   subtrees past it stay on the CPU and the GPU takes more of the others, keeping about its share.
   Under `set_algorithm v4_hybrid` the share is three quarters, the default's (until 2026-12-09 it was timed
@@ -1360,7 +1364,8 @@ retuned — see `bench/dcfr_sweep.md` and `src/solver.hpp`.)
 over the M4 table, which is a snapshot.
 
 `build_tree` checks free memory and switches to compressed storage automatically when float32
-storage would not fit (`small_strats auto`; force with `on` / `off`). If 16-bit would not fit either,
+storage would not fit (`small_strats auto`; force with `on` / `off`). On Apple Silicon a flop tree about to
+solve on the CPU and GPU together is made 16-bit at the solve's start too, being faster there (#721). If 16-bit would not fit either,
 `auto` also leaves out the river rows' board-blocked hands, about 8% less memory for about 14% more
 time per iteration on Zen 5 (M4: 0 to 15%) with identical results (force with `small_strats compact`,
 #239; every CPU build since #568).

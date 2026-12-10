@@ -236,9 +236,12 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
     their subtrees' ranges copied back. A 16-bit tree (#713) has no float32 rows to bind: the GPU's share is
     solved in its bfloat16/fp16 words throughout, filled from the tree's rows node by node (`regrets_ro`) and
     written back (`regrets_commit`) when it publishes; meanwhile the tree's rows of the share go back to the
-    system (`release_rows`, whole pages of ZeroAlloc's mapped arrays), so the share is never held twice. A
-    fresh float32 tree the hybrid refuses (past the GPU's working set) is made 16-bit at the solve's start under
-    `small_strats auto` (`Upi::fresh_storage`), and back to float32 if the 16-bit one is refused too.
+    system (`release_rows`, whole pages of ZeroAlloc's mapped arrays), so the share is never held twice. Every
+    fresh tree is made 16-bit at the solve's start under `small_strats auto` (`Upi::fresh_storage`; #721, before
+    which only one the hybrid refused in float32 was), and back to float32, tried again, if the 16-bit one is
+    refused. A float32 tree's share used 16-bit words only on rainbow flops (`set_bfloat_regrets`: the GPU alone
+    cannot symmetrize words), from iteration 9 and where they fitted beside its float32 rows; a 16-bit tree's
+    flop stays on the CPU, which symmetrizes its 16-bit rows. `small_strats off` keeps float32 (the old path).
     `WSOLVER_HYBRID_FLOAT_REFUSED=1` (tests) makes it refuse every float32 tree. postflop.metal's report modes are
     function constant 2 (`pass_mode`), so `v4_gpu` compiles as before. The share starts at 0.75 and is
     measured over iterations 19-22 with both at work (`SubtreeDevice::times_passes`, the GPU time of its

@@ -1129,6 +1129,57 @@ them. Now `pack_hands` runs first and `pack_nodes` decides by the packed channel
   iterations, 16-bit words): `river_two_bets` 36%, `river_betting_round` 24%, `update_values` 14%, `river_bet_check` 6%,
   `river_call_fold` 6%, `propagate_reach` 5%, `allin` 4%, `terminal` 4%.
 
+## Apple's CPU and GPU together on 16-bit trees (#721, 2026-12-10)
+
+`small_strats auto` kept a flop tree float32 on ARM wherever it fit, from CPU measurements (HUNL 3BP Medium on the
+M4's CPU: float32 16.98 s, 16-bit 18.16 s). Under the Apple hybrid, the default for flop trees, a float32 tree had
+two costs: the CPU's share moved twice the bytes over the memory both devices share, and the GPU's share took 16-bit
+words only on rainbow flops (`set_bfloat_regrets`: the GPU alone cannot symmetrize words), from iteration 9, and only
+where the words fit beside the float32 rows. A 16-bit tree has the words throughout, on every flop: its flop stays on
+the CPU, which symmetrizes 16-bit rows (`symmetrize_root_street` through `regrets_rw`). So the hybrid now makes a fresh
+tree 16-bit at the solve's start (`Upi::fresh_storage`), and goes back to float32 only if that is refused.
+
+M4 (10 cores, 16 GB), the viewer's Smart trees (`build_tree smart_rivers prune_rare auto_flop_order
+sqrt_flop_opening`) to 0.3% of pot, default settings, wall time (`small_strats off` gives main's float32 path):
+
+| spot | float32 tree (main) | 16-bit tree (#721) |
+|---|---|---|
+| HUNL 4BP Ah3cQd | 1.14 / 1.15 s, 64 it, 0.51 GB | **0.89 / 0.90 s**, 64 it, 0.46 GB |
+| HUNL 3BP AhKd3c | 7.81 / 7.85 s, 125 it, 4.16 GB | **6.89 / 6.89 s**, 125 it, 1.98 GB |
+| HUNL 3BP Qs8h4d | 8.29 / 8.30 s, 131 it, 4.20 GB | **7.28 / 7.35 s**, 131 it, 1.87-2.00 GB |
+| HUNL 3BP 9c7d2h | 7.78 / 7.81 s, 121 it, 4.26 GB | **6.71 / 6.73 s**, 120 it, 1.75 GB |
+| HUNL 3BP Kh9h4c (two-tone) | 8.99 s, 150 it, 1.43 GB | **5.20 s**, 122 it, 1.27 GB |
+| HUNL 3BP AsQs5s (monotone) | 3.76 s, 137 it | **2.80 s**, 139 it |
+| HUNL 3BP 8d8c3h (paired) | 7.94 s, 133 it | **5.19 s**, 121 it |
+| HUNL SRP Kh9h4c (two-tone; words did not fit beside float32: 10.85 of 10.77 GB) | 53.10 s, 206 it | **42.20 s**, 203 it |
+| HUNL 3BP AhKd3c to 0.1% of pot | 16.42 s, 211 it | **11.81 s**, 213 it |
+| HUNL 3BP AhKd3c to 0.05% of pot | 27.24 s, 333 it | **18.09 s**, 317 it |
+
+- **Results:** EV OOP + EV IP is the pot on every symmetric flop (1999.999-2000.000 on 3BP, 500.000 on SRP), and the
+  EVs on AhKd3c are within 0.003 chips of float32's. Every solve ended inside the target.
+- **HUNL SRP Medium on Ah3cQd** was 16-bit already on this Mac (float32 does not fit): unchanged. A 1.54M-node SRP tree
+  (`prune_rare` after 80 rough iterations, an experiment) whose float32 rows fit but whose words did not: 48.5 s of
+  iterations bound in place, 34.7 s in 16-bit, 190 iterations both.
+- **The CPU alone keeps float32** (`v4_large`, and the GPU alone's flop trees, which take no 16-bit rows), as do trees
+  with locks or other node edits (`fresh_storage` takes only fresh, unedited trees).
+- Not measured: the M1 Ultra, whose CPU has far more bandwidth per core and might pay for the 16-bit decode instead.
+
+### Ruled out on the way (2026-12-10)
+
+- **Hyperparameter schedules** (Zhang, McAleer, Sandholm, *Faster Game Solving via Hyperparameter Schedules*,
+  AAAI-26; HS-DCFR(30): α = 1 + 3t/n, β = -1 - 2t/n, γ = 30 - 5t/n). HUNL 3BP Medium (AhKd3c) on both devices, dense
+  average, a report every 5 iterations: iterations to 0.3% / 0.2% of pot, default 115 / 145; n = 1000 165 / 200;
+  n = 200 135 / 175. The schedules aim at thousands of iterations and far tighter targets.
+- **Predictive regret matching on one street** (#71's `set_predictive`, matched on R + the last instantaneous regret
+  at nodes with that many board cards only; river subgames hold no chance, where predictive methods are reported to
+  do well). The same tree on the CPU: default 115 / 145; the river only 150 / 190; the turn only 150 / 185. It starts
+  faster (iteration 5: 62% of pot against 82%) and falls behind from iteration 25.
+- **Re-pruning rare lines later in the solve.** The same rule after more rough iterations prunes more of HUNL SRP
+  Medium (15: 1.91M nodes; 40: 1.72M; 80: 1.54M), and the 40-iteration tree's iterations cost 0.206 s against
+  0.225 s (187 against 194 to the target). But the rough iterations are on the 2.94M-node tree (0.45 s each), and
+  carrying the regrets into the rebuilt tree needs the GPU's share published (1-2 s) and a rebuild: the best case,
+  15 rough iterations kept and a second prune at the average's restart (33), comes to about 3.5% of the solve.
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

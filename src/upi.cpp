@@ -639,17 +639,25 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
         else if (std::any_of(tree_->allins.begin(), tree_->allins.end(),
                              [](const AllinRunouts& ar) { return ar.e2.empty() && ar.e2b.empty(); }))
           fallback = "all-in outcome tables unavailable";
-        std::string why = fallback ? fallback : make_hybrid(share);
-        // A fresh float32 tree the GPU cannot take beside the CPU (its rows past the working set, or no room for the
-        // GPU's share): with small_strats auto, 16-bit rows, whose GPU share the device holds in its own words and the
-        // tree gives back meanwhile (#713). HUNL SRP Medium on a 16 GB M4, to 0.3% of pot: float32 on the CPU 134-138
-        // s at a 10.7-12.2 GB peak (301 s with 1.5 GB used elsewhere); 16-bit on both 58.2 s at 7.9 GB (58.8 s).
+        // On Apple Silicon both devices take a fresh tree in 16-bit rows (small_strats auto): the GPU's share is held
+        // in its own 16-bit words throughout, which the tree gives back meanwhile (#713), and the CPU's turns move half
+        // the bytes over the memory the two share. A float32 tree's share was solved in its float32 rows, in place,
+        // but on rainbow flops from iteration 9 where 16-bit words fitted beside them (#646, #721). M4 (16 GB), the
+        // viewer's Smart trees to 0.3% of pot, the same or fewer iterations: HUNL 4BP 1.15 -> 0.90 s; HUNL 3BP 7.8-8.3 ->
+        // 6.7-7.3 s on rainbow flops, 3.8-9.0 -> 2.8-5.2 s on paired, two-tone and monotone ones, at half the peak (4.2
+        // -> 2.0 GB); to 0.05% of pot 27.2 -> 18.1 s; HUNL SRP on Kh9h4c 53.1 -> 42.2 s. A 16-bit tree refused goes back
+        // to float32 and is tried again; refused both ways, it solves on the CPU in its float32 rows, as before (#713:
+        // HUNL SRP Medium on a 16 GB M4, float32 on the CPU 134-138 s at a 10.7-12.2 GB peak; 16-bit on both 58.2 s).
+        std::string why = fallback ? fallback : "";
+        if (!fallback) {
 #if defined(__APPLE__) && defined(__aarch64__)
-        if (!why.empty() && !fallback && fresh_storage(true)) {
+          const bool made16 = fresh_storage(true);
           why = make_hybrid(share);
-          if (!why.empty()) fresh_storage(false);  // not on both either: the CPU's float32 rows, as before
-        }
+          if (!why.empty() && made16 && fresh_storage(false)) why = make_hybrid(share);
+#else
+          why = make_hybrid(share);
 #endif
+        }
         if (why.empty()) {
           char buf[96];
           std::snprintf(buf, sizeof buf, "SOLVER: device hybrid (GPU %.0f%%)\n", 100 * share);
@@ -958,10 +966,9 @@ constexpr double kRareLine = 0.005;
 constexpr int kRareSteps = 15;
 constexpr size_t kRareMinNodes = 1000000;
 
-// A solve about to start on both devices whose float32 tree they cannot take (#713): its storage made 16-bit
-// (compressed) where small_strats is auto and the rows hold nothing yet (the equity prior is seeded after), or back to
-// float32 when the 16-bit tree is not taken either. The 16-bit rows' layout is the build's (select_rows). False: left
-// as it was.
+// A solve about to start on both devices on Apple Silicon (#713, #721): its storage made 16-bit (compressed) where
+// small_strats is auto and the rows hold nothing yet (the equity prior is seeded after), or back to float32 when the
+// 16-bit tree is not taken. The 16-bit rows' layout is the build's (select_rows). False: left as it was.
 bool Upi::fresh_storage(bool compressed) {
   GameTree& t = *tree_;
   if (small_strats_ != "auto" || t.compressed == compressed || t.iterations || t.lazy || t.cfg.preflop || predictive_ ||

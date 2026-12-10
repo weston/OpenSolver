@@ -2674,6 +2674,20 @@ void Solver::symmetrize_root_street(int p, float* regrets, float* strategy) {
     if (g_.compressed) {
       g_.regrets_commit(n, R);
       g_.strat_commit(n, S);
+      // The sums round stochastically, each slot drawing its own uniform (strat_commit), so an orbit's equal values
+      // could land on different words: every member takes the first one's word, as unbiased and exactly symmetric
+      // (#721: Apple's CPU and GPU together solve 16-bit trees). The regrets round to nearest: equal values, equal words.
+      if (!g_.keep_of(n)) {
+        uint16_t* q = g_.strat_q.data() + g_.qo(n);
+        for (int a = 0; a < A; ++a) {
+          uint16_t* qa = q + static_cast<size_t>(a) * H;
+          uint32_t b = 0;
+          for (uint32_t e : ends) {
+            for (uint32_t i = b + 1; i < e; ++i) qa[orb[i]] = qa[orb[b]];
+            b = e;
+          }
+        }
+      }
     }
   };
   const int K = static_cast<int>(sym_nodes_[p].size());

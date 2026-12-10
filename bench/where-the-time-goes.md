@@ -1163,6 +1163,24 @@ sqrt_flop_opening`) to 0.3% of pot, default settings, wall time (`small_strats o
 - **The CPU alone keeps float32** (`v4_large`, and the GPU alone's flop trees, which take no 16-bit rows), as do trees
   with locks or other node edits (`fresh_storage` takes only fresh, unedited trees).
 - Not measured: the M1 Ultra, whose CPU has far more bandwidth per core and might pay for the 16-bit decode instead.
+- **The GPU alone (`v4_gpu`, the viewer's GPU device on a Mac) is now behind both** on every tree that fits it: HUNL 3BP
+  AhKd3c 8.61 s (5.88 GB) against 6.89 s (1.98 GB), Kh9h4c 7.88 against 5.20 s, 8d8c3h 8.49 against 5.19 s. Its own
+  16-bit words are for trees of 1 GiB of floats an array or more (`prepare_sampled_averaging`) on rainbow flops: these
+  two-tone and paired trees are under that size, so allowing their flops alone would not change them.
+- **The M4's best fixed share on 16-bit trees is 0.65-0.70** (`WSOLVER_HYBRID`), the GPU now the slower side at 0.75.
+  `kHybridShare` stays 0.75, the M1 Ultra's best (#589), and fixed for reproducibility (#631):
+
+  | GPU share | 0.55 | 0.60 | 0.65 | 0.70 | 0.75 | 0.85 |
+  |---|---|---|---|---|---|---|
+  | HUNL 3BP AhKd3c | 8.02 s | 7.45 s | 6.67 s | **6.53 s** | 6.82 s | 7.33 s |
+  | HUNL 3BP Kh9h4c | 6.88 s (156 it) | 4.97 s | **4.78 s** | 4.93 s | 5.21 s | 5.56 s |
+
+- **Where the GPU's share spends it** (`WSOLVER_GPU_PROFILE=1`, each command timed alone; HUNL 3BP AhKd3c, 16-bit, 125
+  iterations and 6 reports, 6.0 s of GPU time against the solve's 6.1 s of iterations: the GPU is busy throughout):
+  `river_two_bets` 36.4%, `river_betting_round` 24.4%, `update_values` 13% (its level 3 7.3%), `river_bet_check` 7.6%,
+  `river_call_fold` 6.3%, `allin` 6.3%, `propagate_reach` 4.5%, `terminal` 1.7%. Profiling the hybrid's reports was
+  wrong until this was measured: each plan ran at once, command by command, but the copy of its values was queued in
+  the report's command buffer, so all four copies took the last plan's and a profiled solve never reached its target.
 
 ### Ruled out on the way (2026-12-10)
 
@@ -1174,6 +1192,12 @@ sqrt_flop_opening`) to 0.3% of pot, default settings, wall time (`small_strats o
   at nodes with that many board cards only; river subgames hold no chance, where predictive methods are reported to
   do well). The same tree on the CPU: default 115 / 145; the river only 150 / 190; the turn only 150 / 185. It starts
   faster (iteration 5: 62% of pot against 82%) and falls behind from iteration 25.
+- **Both players' updates in one visit of a turn subtree** (its rows in cache for the second; a river-level version
+  failed in #634). The second player's walk would see the first's flop strategy from before its update. Emulated on the
+  CPU (the first player's root-street regrets swapped back in for the second player's walk): HUNL 3BP Medium, dense
+  average, to 0.3% / 0.2% of pot in 185 / 225 iterations against 115 / 145. No cache gain pays for that.
+- **Training the equity prior longer** (its 64-band small game, 40 iterations): 200 iterations take HUNL SRP Medium from
+  194 to 191 iterations, the same wall time (54.1 against 54.0 s). The bands, not the training, bound what it knows.
 - **Re-pruning rare lines later in the solve.** The same rule after more rough iterations prunes more of HUNL SRP
   Medium (15: 1.91M nodes; 40: 1.72M; 80: 1.54M), and the 40-iteration tree's iterations cost 0.206 s against
   0.225 s (187 against 194 to the target). But the rough iterations are on the 2.94M-node tree (0.45 s each), and

@@ -1293,7 +1293,8 @@ class MetalSubtrees final : public SubtreeDevice {
         } else {
           // prune_rare's rough solve (#652): river rows' sums are left alone on both devices (Solver::sums_above_river),
           // so the words of river sums and the tree's river rows of sums are never written. Counted: the regrets, and
-          // the pages the other rows' sums write, in the words and in the CPU's rows. HUNL SRP Medium's rough tree on a
+          // the pages the other rows' sums write, in the words and in the CPU's rows. (A block with rows written before
+          // is converted whole, its river sums' words too: on a fresh rough tree none is.) HUNL SRP Medium's rough tree on a
           // 16 GB M4: the GPU's 75% peaked at 9.1 GB, where counting every sum asked for 11.4.
           const uintptr_t page = uintptr_t(getpagesize());
           auto mark = [&](std::vector<char>& pages, uintptr_t base, uintptr_t lo, uintptr_t hi) {

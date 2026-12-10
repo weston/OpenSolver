@@ -1116,9 +1116,13 @@ them. Now `pack_hands` runs first and `pack_nodes` decides by the packed channel
   workspace took the peak to 11 GB and the solve into swap; fused, the rows stay in registers.
 - **CPU and GPU together on the PC barely changed** (SRP: per iteration 0.1172 -> 0.1167 s; 196 -> 200 iterations by
   where the reports fell, the same target): its share holds float32 state, where the fused kernels' savings are a
-  smaller part (its kernels over 30 steps 7.18 -> 6.91 s), and the timed share stayed at 0.5. The GPU alone's state
-  is bfloat16 / fp16 from iteration 9. The share's state in 16-bit words on a discrete GPU (#598's -16% of its
-  kernels) would now be worth more: not done.
+  smaller part (its kernels over 30 steps 7.18 -> 6.91 s), and the timed share stayed at 0.5.
+- **Ruled out: the discrete hybrid's share in 16-bit words** (bfloat16 regrets and fp16 sums from iteration 9, converted
+  on the device as the GPU alone's; its reports read the sums decoded into float32 rows). Built and measured on SRP to
+  0.3% of pot: per call `river_two_bets` 24.0 ms in float32 against 24.8 ms in words, `river_betting_round` 14.6
+  against 15.4 ms, the timed device passes 0.186-0.188 s against 0.183-0.187 s, the solve 23.4-23.5 s against
+  22.6-24.1 s. Under the sampled average most iterations skip the sums, and these kernels are latency-bound on the RX
+  9060 XT: half the regret bytes buy nothing. Not kept.
 - Metal's plan for the viewer's trees is unchanged (HUNL 3BP and SRP Medium: reports identical to main's); a range
   past about 1,010 hands a side runs fused there now.
 - `WSOLVER_GPU_PROFILE` now times the Apple hybrid's turn subtrees too. HUNL SRP Medium's share on the M4 (40

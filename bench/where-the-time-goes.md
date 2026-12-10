@@ -945,8 +945,9 @@ of 16-bit rows) to 0.3% of pot with `set_info_freq auto`, default settings (no `
   takes 16-bit SRP Medium from 210 to 193-194 iterations: on the M4's CPU 117.2 -> 110.2 s, on both 62.6 -> 58.9 s;
   on the Ryzen 9 9950X's CPU (16-bit there) 48.6 s / 211 it -> 45.3 s / 194 it. Float32 solves are unchanged
   (HUNL 3BP Medium on the M4, and the PC's GPU and default solves, outputs identical to main's).
-- **Ruled out: the rough solve of `prune_rare` on both for a 16-bit tree.** The build took 10.75 s against 10.65 on the
-  CPU, at a peak of 10.7 GB against 4.7 (the unpruned tree's words and workspace).
+- ~~Ruled out: the rough solve of `prune_rare` on both for a 16-bit tree.~~ The build took 10.75 s against 10.65 on the
+  CPU, at a peak of 10.7 GB against 4.7 (the unpruned tree's words and workspace). Done since (next section's last
+  part): the GPU leaves the river's sums alone there, as the CPU does, and the build takes 6.4-6.7 s.
 - **A command reading the tree mid-solve** (TreePause: the viewer's browsing before the target) publishes the GPU's
   share: 1.3-2.8 s on SRP Medium, and its rows are resident again (11 GB) until the next pass gives them back. The
   float32 hybrid's words publish the same way; only the memory is new.
@@ -1072,6 +1073,26 @@ equal to main's line for line):
   would keep each machine's solves reproducible (#631). Not done.
 - On the PC, fixed shares for SRP (solve time): 0.45 23.8 s, 0.50 22.8 s, **0.55 22.0 s**, 0.60 23.8 s, 0.65 24.3 s;
   timed, it stays at 0.50 (even at 0.52, within 0.05).
+
+### The rough solve on both devices, river sums left alone (2026-12-09)
+
+`prune_rare`'s 15 rough iterations read the flop's and the turn's average strategies only, so the CPU has left the
+river's sums alone there since #683 (`sums_above_river`). The GPU now does too (`IterationParams::river_sums_off`,
+checked where a river row's sum is written, in postflop.metal and postflop.cl), and on Apple Silicon a 16-bit rough
+tree goes to both devices, as a float32 one did:
+- **Its words of river sums are never written.** A fresh tree's blocks are left out of the first conversion
+  (`to_compact(fresh_words)`, its rows on pages never touched by `mincore`), and the fit of a rough solve's share
+  (`make_gpu_subtrees(..., river_sums = false)`) counts the regrets and the pages the other rows' sums write: on a 16
+  GB M4 HUNL SRP Medium's 8.4 GB rough tree takes a 75% share (7.29 GB counted, 9.06 GB peak with the process's own),
+  where counting every word allowed 35-45% or nothing (the CPU alone).
+- **16 GB M4, HUNL SRP Medium:** the rough solve 10.4 s on the CPU -> 6.05 s on both (75%), the build 10.6-11.1 ->
+  6.4-6.7 s; the whole solve to 0.3% of pot 57.9 / 58.2 -> **53.9 / 54.1 s** wall, alternated, the same tree and
+  results (reports identical line for line), peak 7.9 -> 9.06 GB. With 3 GB held by another process: 59.0 -> 57.7 s
+  (the rough solve 8.1 s there, under some pressure).
+- Fixed shares of the rough solve, before the fit knew: 0.35 7.43 s (6.9 GB peak), 0.55 6.47 s (8.0 GB), 0.75 6.16 s
+  (9.1 GB); without river sums left alone on the GPU, 0.15-0.45 took 8.5-9.7 s (the CPU's share sets the pace).
+- **Ryzen 9 9950X + RX 9060 XT** (CPU and GPU at 50%, 16-bit rough tree): 3.91 / 3.94 -> 3.73 / 3.82 s; the solve's
+  reports identical. Under `v4_gpu`, whose 16-bit rough tree went to the CPU, both devices now take it.
 
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 

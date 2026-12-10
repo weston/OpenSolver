@@ -49,6 +49,9 @@ struct IterationParams {
   // regrets) and writing nothing: 1 the traverser plays it too (EV), 2 a best response to it.
   unsigned mode;
 #endif
+  // the rough solve of prune_rare (#652): river rows' strategy sums left alone (Solver::sums_above_river), as the CPU
+  // leaves them; it reads the flop's and the turn's averages only. Last, so positional initializers leave it 0.
+  unsigned river_sums_off;
 };
 
 WSOLVER_ENUM(WSOLVER_ROUND_KIND) { BetBothSides, FinalRaise, BetWithRaise, BetThenCheck };

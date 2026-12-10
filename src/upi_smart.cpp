@@ -121,24 +121,22 @@ Upi& Upi::river_view() {
 }
 
 // The rough solve on the GPU the solve would take (#654): the whole tree under v4_gpu / v4_metal, or the turn
-// subtrees of kHybridShare of the turn cards (WSOLVER_HYBRID's where it is set) where it would solve on both, as
-// Apple Silicon's default does a flop tree. Its iterations there cost a third of the CPU's (HUNL SRP Medium on an
-// M1 Ultra), and the device is set up again for the solve. Returns how many it ran, all of them or the ones before
-// the GPU ran out of memory; none where the solve is the CPU's or the device cannot take the tree: the CPU does
+// subtrees of the largest share up to kHybridShare (WSOLVER_HYBRID's where it is set) that fits, where it would solve
+// on both, as Apple Silicon's default does a flop tree. Its iterations there cost a third of the CPU's (HUNL SRP Medium
+// on an M1 Ultra), and the device is set up again for the solve. Returns how many it ran, all of them or the ones
+// before the GPU ran out of memory; none where the solve is the CPU's or the device cannot take the tree: the CPU does
 // the rest, from the rows the device published.
 int Upi::rough_solve_on_gpu(int steps) {
   const std::string algorithm = solve_algorithm(false);
   const char* fixed = std::getenv("WSOLVER_HYBRID");
-  const bool whole = gpu_algorithm(algorithm), hybrid = !whole && (hybrid_algorithm(algorithm) || fixed);
   GameTree& g = *tree_;
-  // On Apple Silicon a 16-bit tree's rough solve stays on the CPU: on both (#713) HUNL SRP Medium's build took as long
-  // on a 16 GB M4 (10.75 s against 10.65) at a peak of 10.7 GB against 4.7 (the rough tree's words and workspace).
-#if defined(__APPLE__) && defined(__aarch64__)
-  const bool cpu_rough = g.compressed;
-#else
-  const bool cpu_rough = whole && g.compressed;
-#endif
-  if ((!whole && !hybrid) || cpu_rough || solver_->predictive || !g.preds.empty() ||
+  // The GPU alone takes no 16-bit rows, nor a tree past its memory: the rough solve is then on both, as the solve's
+  // own (#715). Both leave the river's sums alone, as the CPU does (sums_above_river): a 16-bit rough tree on a 16 GB M4
+  // fits there with the GPU's share three quarters, where counting every sum let it take a third, or none (the CPU
+  // alone: HUNL SRP Medium's build 10.8 s, on both 6.5 s).
+  bool whole = gpu_algorithm(algorithm) && !g.compressed;
+  const bool hybrid = gpu_algorithm(algorithm) || hybrid_algorithm(algorithm) || fixed;
+  if (!hybrid || solver_->predictive || !g.preds.empty() ||
       g.payoff().icm.enabled ||
       std::any_of(g.allins.begin(), g.allins.end(), [](const AllinRunouts& ar) { return ar.e2.empty() && ar.e2b.empty(); }))
     return 0;
@@ -146,13 +144,15 @@ int Upi::rough_solve_on_gpu(int steps) {
   const uint64_t available = available_memory_bytes() * 9 / 10;
   int done = 0;
   std::string where;
+  std::unique_ptr<MetalSolve> gpu;
   if (whole) {
-    std::unique_ptr<MetalSolve> gpu;
     try {
       gpu = make_gpu_solve(g, available);
     } catch (const std::exception&) {
-      return 0;
+      whole = false;  // too large for the GPU alone: on both
     }
+  }
+  if (whole) {
     try {
       for (; done < steps; ++done) gpu->iterate(g, *solver_, done + 1, done == 0);
       gpu->finish_for_cpu(g);
@@ -163,14 +163,19 @@ int Upi::rough_solve_on_gpu(int steps) {
         done = 0;  // nothing to go on from: the CPU's rough solve runs over the rows as they are
       }
     }
+    gpu.reset();
     where = "GPU";
   } else {
     std::unique_ptr<SubtreeDevice> device;
-    const double share = fixed ? std::clamp(std::atof(fixed), 0.0, 1.0) : kHybridShare;
-    try {
-      device = make_gpu_subtrees(g, available, share);
-    } catch (const std::exception&) {
-      return 0;
+    double share = fixed ? std::clamp(std::atof(fixed), 0.0, 1.0) : kHybridShare;
+    // the largest share that fits, as make_hybrid finds the solve's
+    for (;; share -= 0.1) {
+      try {
+        device = make_gpu_subtrees(g, available_memory_bytes() * 9 / 10, share, false);  // river sums: never written
+        break;
+      } catch (const std::exception& e) {
+        if (share < 0.15 || std::string(e.what()).find("memory") == std::string::npos) return 0;
+      }
     }
     solver_->subtrees = device.get();
     try {

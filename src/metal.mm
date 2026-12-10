@@ -1052,7 +1052,8 @@ class PostflopSolve final : public MetalSolve {
                                 average.reset ? 0.f : average.discount,
                                 unsigned(s.avg_reset || t > s.avg_delay),
                                 phase,
-                                average.weight};
+                                average.weight,
+                                unsigned(s.sums_above_river)};  // a rough solve's (#652): river sums left alone
         memcpy(params[p].contents, &args, sizeof(args));
         const bool refresh_both = phase == 0 && (refresh_reach || policy_changed);
         auto& plan = replays.plans[mode][regrets.slot][strategy_sums.slot][p][refresh_both];
@@ -1168,7 +1169,7 @@ class PostflopSolve final : public MetalSolve {
 // read and written where the GPU has them.
 class MetalSubtrees final : public SubtreeDevice {
  public:
-  MetalSubtrees(GameTree& tree, uint64_t available, double share) : g(tree) {
+  MetalSubtrees(GameTree& tree, uint64_t available, double share, bool river_sums = true) : g(tree) {
     // Every turn subtree under a flop line's deal, with its rows: one range of storage each (the tree is filled
     // depth first), what a copy brings back and what the kernels must reach in 32 bits.
     struct Turn {
@@ -1280,30 +1281,49 @@ class MetalSubtrees final : public SubtreeDevice {
       if (g.compressed) list_rows16();
       // a 16-bit tree's rows of the GPU's share are given back while the words hold them (release_rows): the ones not
       // resident add nothing, the resident ones go back as the words are written (a turn subtree at a time)
-      uint64_t rows_bytes = 0;
+      uint64_t rows_bytes = 0, words_bytes = 2 * half_floats * sizeof(uint16_t);
       if (g.compressed) {
-        auto untouched16 = [&](size_t lo, size_t hi) {
-          return untouched_bytes(g.regrets_q.data() + lo, (hi - lo) * sizeof(int16_t)) +
-                 untouched_bytes(g.strat_q.data() + lo, (hi - lo) * sizeof(uint16_t));
-        };
-        rows_bytes = untouched16(0, g.regrets_q.size());
-        if (can_give_back()) {
-          // the whole pages inside each range, which are what give_back_pages remaps (released_q's)
-          const size_t page = size_t(getpagesize()) / sizeof(uint16_t);
-          uint64_t untouched = 0, resident = 0;
-          for (auto [lo, hi] : q_ranges) {
-            const size_t first = (lo + page - 1) / page * page, last = hi / page * page;
-            if (last <= first) continue;
-            const uint64_t u = untouched16(first, last), bytes = 2 * (last - first) * sizeof(uint16_t);
-            untouched += u;
-            resident += bytes - std::min(u, bytes);
+        // the given-back pages of each array (released_q counts both): the ones not resident add nothing, the resident
+        // ones go back as the words are written (a turn subtree at a time)
+        const uint64_t given = can_give_back() ? released_q : 0;
+        const uint64_t regrets = untouched_bytes(g.regrets_q.data(), g.regrets_q.size() * sizeof(int16_t));
+        if (river_sums) {
+          const uint64_t both = regrets + untouched_bytes(g.strat_q.data(), g.strat_q.size() * sizeof(uint16_t));
+          rows_bytes = both - std::min(both, 2 * given);
+        } else {
+          // prune_rare's rough solve (#652): river rows' sums are left alone on both devices (Solver::sums_above_river),
+          // so the words of river sums and the tree's river rows of sums are never written. Counted: the regrets, and
+          // the pages the other rows' sums write, in the words and in the CPU's rows. HUNL SRP Medium's rough tree on a
+          // 16 GB M4: the GPU's 75% peaked at 9.1 GB, where counting every sum asked for 11.4.
+          const uintptr_t page = uintptr_t(getpagesize());
+          auto mark = [&](std::vector<char>& pages, uintptr_t base, uintptr_t lo, uintptr_t hi) {
+            for (uintptr_t k = (lo - base) / page; k <= (hi - 1 - base) / page; ++k) pages[k] = 1;
+          };
+          const uintptr_t w0 = 0;  // the words are mapped: page-aligned, from 0
+          std::vector<char> words(half_floats * sizeof(uint16_t) / page + 1, 0);
+          for (const auto& [ni, at] : rows16)
+            if (const GNode& n = g.nodes[ni]; n.board_len < 5)
+              mark(words, w0, at * sizeof(uint16_t), (at + size_t(n.num_children) * g.num_hands(n.player)) * sizeof(uint16_t));
+          words_bytes = half_floats * sizeof(uint16_t) + uint64_t(std::count(words.begin(), words.end(), char(1))) * page;
+          const uintptr_t s0 = uintptr_t(g.strat_q.data()) / page * page;
+          const uintptr_t s1 = (uintptr_t(g.strat_q.data() + g.strat_q.size()) + page - 1) / page * page;
+          std::vector<char> rows((s1 - s0) / page, 0);
+          for (uint32_t i = 0; i < g.nodes.size(); ++i) {
+            const GNode& n = g.nodes[i];
+            if (n.kind != ANodeKind::Decision || GameTree::shares_row(n) || n.board_len == 5 || holds_rows(i)) continue;
+            const uintptr_t lo = uintptr_t(g.strat_q.data() + g.qo(n));
+            if (const size_t count = g.stored_size(n)) mark(rows, s0, lo, lo + count * sizeof(uint16_t));
           }
-          rows_bytes -= std::min(rows_bytes, untouched + resident);
+          std::vector<char> in(rows.size(), 0);
+          if (!rows.empty() && mincore(reinterpret_cast<caddr_t>(s0), s1 - s0, in.data()) != 0) std::fill(in.begin(), in.end(), 0);
+          uint64_t sums = 0;
+          for (size_t k = 0; k < rows.size(); ++k) sums += rows[k] && !(in[k] & MINCORE_INCORE) ? page : 0;
+          rows_bytes = regrets - std::min(regrets, given) + sums;
         }
       } else
         rows_bytes = untouched_bytes(g.regrets.data(), g.regrets.size() * sizeof(float)) +
                      untouched_bytes(g.strat.data(), g.strat.size() * sizeof(float));
-      half_need = s->workspace_peak + 2 * half_floats * sizeof(uint16_t) + rows_bytes;
+      half_need = s->workspace_peak + words_bytes + rows_bytes;
       half_fits = half_need <= available &&
                   m.dev.currentAllocatedSize + 2 * half_floats * sizeof(uint16_t) <= m.dev.recommendedMaxWorkingSetSize &&
                   half_floats <= UINT32_MAX;
@@ -1365,7 +1385,8 @@ class MetalSubtrees final : public SubtreeDevice {
                               average.reset ? 0.f : average.discount,
                               unsigned(solver.avg_reset || t > solver.avg_delay),
                               unsigned(phase),
-                              average.weight};
+                              average.weight,
+                              unsigned(solver.sums_above_river)};  // a rough solve's (#652): river sums left alone
       memcpy(s->params[p].contents, &args, sizeof(args));
       // p's own reach below the roots is the opponent's last pass's, when that came last: p's strategy has not
       // changed since (#599, as the whole-tree solve). Both after setup, an upload, a report or a new policy.
@@ -1506,11 +1527,12 @@ class MetalSubtrees final : public SubtreeDevice {
       if (device_newer) to_tree();
       remap(false);
     } else {
+      const bool fresh_words = !half_r;  // mapped zeros, nothing written yet
       if (!half_r) {
         half_r = g.compressed ? mapped_words() : m.buffer(std::max<size_t>(1, half_floats) * sizeof(uint16_t));
         half_s = g.compressed ? mapped_words() : m.buffer(std::max<size_t>(1, half_floats) * sizeof(uint16_t));
       }
-      to_compact();
+      to_compact(fresh_words);
       remap(true);
     }
     compact = want;
@@ -1522,13 +1544,16 @@ class MetalSubtrees final : public SubtreeDevice {
       for (auto& plan : p) plan = {};
     refresh_reach = true;
   }
-  void to_compact() {
+  // fresh_words: the words are the zeros they were mapped as. A block whose rows are on pages never touched (a fresh
+  // tree's) is then left as it is: the rough solve of prune_rare on a 16 GB M4 touched none of its 5.5 GB of rows or
+  // words before the GPU's first pass (the words of river sums, which it leaves alone, never).
+  void to_compact(bool fresh_words = false) {
     auto* r = static_cast<uint16_t*>(half_r.contents);
     auto* q = static_cast<uint16_t*>(half_s.contents);
     if (g.compressed) {
       // each decision's rows decoded as the CPU reads them; one-action rows are the zeros they share
       for (const auto& b : layout)
-        if (b.shared) {
+        if (b.shared && !fresh_words) {
           std::fill_n(r + b.device, b.count, uint16_t(0));
           std::fill_n(q + b.device, b.count, uint16_t(0));
         }
@@ -1552,7 +1577,8 @@ class MetalSubtrees final : public SubtreeDevice {
             released = true;
             give_back_pages(g.regrets_q.data(), block_q[b].first * sizeof(uint16_t), block_q[b].second * sizeof(uint16_t));
             give_back_pages(g.strat_q.data(), block_q[b].first * sizeof(uint16_t), block_q[b].second * sizeof(uint16_t));
-          });
+          },
+          SIZE_MAX, [&](uint32_t b) { return fresh_words && b < block_q.size() && never_touched(block_q[b]); });
       word_blocks = SIZE_MAX;
       return;
     }
@@ -1755,7 +1781,7 @@ class MetalSubtrees final : public SubtreeDevice {
   }
   // fn(node, its words' offset) over rows16 one block at a time (in parallel within it), then done(block)
   template <class Fn, class Done>
-  void by_blocks(Fn fn, Done done, size_t blocks = SIZE_MAX) {
+  void by_blocks(Fn fn, Done done, size_t blocks = SIZE_MAX, const std::function<bool(uint32_t)>& skip = {}) {
     for (size_t lo = 0, k = 0; lo < by_block.size() && k < blocks; ++k) {
       size_t hi = lo;
       const uint32_t b = rows16_block[by_block[lo]];
@@ -1764,10 +1790,21 @@ class MetalSubtrees final : public SubtreeDevice {
         const auto [ni, at] = rows16[by_block[lo + size_t(k)]];
         fn(g.nodes[ni], at);
       };
-      pool().parallel_for(int(hi - lo), task);
+      if (!skip || !skip(b)) pool().parallel_for(int(hi - lo), task);
       done(b);
       lo = hi;
     }
+  }
+  // whether the tree's 16-bit rows in q's range are all on pages never touched (zeros): not where the system cannot say
+  bool never_touched(std::pair<size_t, size_t> range) const {
+    if (range.first >= range.second) return false;
+    for (const void* p : {static_cast<const void*>(g.regrets_q.data() + range.first),
+                          static_cast<const void*>(g.strat_q.data() + range.first)}) {
+      size_t page = 0;
+      const std::vector<char> data = pages_with_data(p, (range.second - range.first) * sizeof(uint16_t), page);
+      if (data.empty() || std::find(data.begin(), data.end(), char(1)) != data.end()) return false;
+    }
+    return true;
   }
   bool can_give_back() const {
     return released_q && !g.compact_rows && g.regrets_q.size() >= ZeroAlloc<int16_t>::kMapBytes / sizeof(int16_t) &&
@@ -1803,8 +1840,8 @@ std::unique_ptr<MetalSolve> make_metal_solve(GameTree& tree, uint64_t available)
     return std::make_unique<PostflopSolve>(tree, available);
   }
 }
-std::unique_ptr<SubtreeDevice> make_gpu_subtrees(GameTree& tree, uint64_t available, double share) {
-  return std::make_unique<MetalSubtrees>(tree, available, share);
+std::unique_ptr<SubtreeDevice> make_gpu_subtrees(GameTree& tree, uint64_t available, double share, bool river_sums) {
+  return std::make_unique<MetalSubtrees>(tree, available, share, river_sums);
 }
 void metal_flop_table(const GameTree& g, AllinRunouts& ar, const std::vector<std::array<uint32_t, 4>>& runout_boards) {
   @autoreleasepool {

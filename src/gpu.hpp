@@ -36,7 +36,9 @@ inline void gpu_flop_table(const GameTree& tree, AllinRunouts& runouts,
   metal_flop_table(tree, runouts, boards);
 }
 // A hybrid solve's device (#589, metal.mm): the turn subtrees of about `share` of the turn cards, on the GPU.
-std::unique_ptr<SubtreeDevice> make_gpu_subtrees(GameTree& tree, uint64_t available, double share);
+// river_sums false: for prune_rare's rough solve (Solver::sums_above_river), whose river sums are never written, so
+// their memory is not counted against `available`.
+std::unique_ptr<SubtreeDevice> make_gpu_subtrees(GameTree& tree, uint64_t available, double share, bool river_sums = true);
 #else
 // The first call looks for a GPU and loads its driver; kernels are compiled on first use.
 bool gpu_available();
@@ -47,7 +49,8 @@ bool gpu_preferred();
 uint64_t gpu_memory_bytes();  // the GPU's own memory
 std::unique_ptr<MetalSolve> make_gpu_solve(GameTree& tree, uint64_t available);
 void gpu_flop_table(const GameTree& tree, AllinRunouts& runouts, const std::vector<std::array<uint32_t, 4>>& boards);
-// A hybrid solve's device (#582): the turn subtrees of about `share` of the turn cards, on the GPU.
-std::unique_ptr<SubtreeDevice> make_gpu_subtrees(GameTree& tree, uint64_t available, double share);
+// A hybrid solve's device (#582): the turn subtrees of about `share` of the turn cards, on the GPU. river_sums: as
+// Metal's (a discrete GPU holds its share's float32 state in its own memory, whatever the sums).
+std::unique_ptr<SubtreeDevice> make_gpu_subtrees(GameTree& tree, uint64_t available, double share, bool river_sums = true);
 #endif
 }  // namespace pio

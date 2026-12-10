@@ -255,6 +255,13 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
     through the working set on a 16 GB M4, and it solved paging. Reading never-touched pages makes them resident
     on macOS, so `fp16_sums_fit` (state_transfer.hpp) skips the ones `pages_with_data` says hold nothing: it made a
     fresh SRP tree's 5.5 GB of float32 sums resident at every solve's start, which the checks then took as used.
+  - **The rough solve of `prune_rare`** (`Upi::rough_solve_on_gpu`) runs on both for a 16-bit tree too, at the largest
+    share that fits, with `make_gpu_subtrees(..., river_sums = false)`: under `Solver::sums_above_river` the kernels
+    write no river row's sum (`IterationParams::river_sums_off`; a river node is one whose `public_cards` has two
+    cards, so only flop trees, the only ones it is set for), and the fit counts the regrets and the pages the other
+    rows' sums write. The first conversion of fresh words leaves out blocks whose rows were never touched
+    (`to_compact(fresh_words)`), so the words of river sums stay untouched pages. The whole-tree GPU's river sums are
+    left stale in its ping-pong buffers there; nothing reads them, and the rough tree is rebuilt after.
 - **The GPU alone's refusals go to both** (`solver_thread_main`'s `gpu_refused`): a whole flop tree `v4_gpu`
   cannot take (`make_gpu_solve` throws: its memory, index limits; or 16-bit rows) is made a hybrid at
   `kHybridShare`, not timed, before the CPU alone, which keeps the GPU's reason first

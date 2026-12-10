@@ -425,8 +425,8 @@ class PostflopSolve final : public MetalSolve {
       table_words += (pairs * width + 1) / 2;
     }
     const size_t equity_bytes = 2 * table_words * sizeof(int16_t) + tables.size() * sizeof(AllinTable);
+    pack_hands(g);  // first: its boards' prefix slots size the fused river passes (pack_nodes)
     pack_nodes(g, available, equity_bytes, roots);
-    pack_hands(g);
     if (!levels.empty()) {
       propagate_reach = m.pipeline(@"propagate_reach", true);
       update_values = m.pipeline(@"update_values", true);
@@ -643,7 +643,10 @@ class PostflopSolve final : public MetalSolve {
     vector<RiverRound> betting_rounds, final_bets;
     vector<PairedRiverRound> lead_check_rounds;
     vector<TwoBetRiver> two_bet_rivers;
-    const size_t channel_bytes = round_channel_bytes(std::max(g.num_hands(0), g.num_hands(1)));
+    // one channel of a fused river pass: the boards' own prefix slots and the reaches (round_bytes, packed first), as
+    // gpu_pack.hpp's; the most a range could take (4 floats a hand) left wide ranges' rounds to the level path
+    const size_t packed = std::max(round_bytes[0], round_bytes[1]);
+    const size_t channel_bytes = packed ? packed : round_channel_bytes(std::max(g.num_hands(0), g.num_hands(1)));
     const bool rounds_fit = channel_bytes <= m.dev.maxThreadgroupMemoryLength;
     const bool bet_checks_fit = 2 * channel_bytes <= m.dev.maxThreadgroupMemoryLength;
     vector<unsigned> list, frontier{0}, terminal_ids, paired_ids, allin_ids;
@@ -1674,6 +1677,22 @@ class MetalSubtrees final : public SubtreeDevice {
     id<MTLResource> write[] = {s->r[0], s->r[1], s->v, s->regrets.input, s->strategy_sums.input};
     [enc useResources:read count:sizeof(read) / sizeof(read[0]) usage:MTLResourceUsageRead];
     [enc useResources:write count:sizeof(write) / sizeof(write[0]) usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    if (metal_profile().on) {  // WSOLVER_GPU_PROFILE: each command in a buffer of its own, timed (as the whole tree's)
+      [enc endEncoding];
+      for (NSUInteger i = 0; i < plan.count; ++i) {
+        auto one = m.command();
+        auto e = m.encoder(one);
+        [e useResources:read count:sizeof(read) / sizeof(read[0]) usage:MTLResourceUsageRead];
+        [e useResources:write count:sizeof(write) / sizeof(write[0]) usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+        [e executeCommandsInBuffer:plan.commands withRange:NSMakeRange(i, 1)];
+        [e endEncoding];
+        m.finish(one);
+        auto& entry = metal_profile().spent[i < plan.labels.size() ? plan.labels[i] : std::string("hybrid")];
+        entry.first += one.GPUEndTime - one.GPUStartTime;
+        ++entry.second;
+      }
+      return;
+    }
     [enc executeCommandsInBuffer:plan.commands withRange:NSMakeRange(0, plan.count)];
     [enc endEncoding];
   }

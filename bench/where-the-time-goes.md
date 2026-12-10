@@ -1094,6 +1094,37 @@ tree goes to both devices, as a float32 one did:
 - **Ryzen 9 9950X + RX 9060 XT** (CPU and GPU at 50%, 16-bit rough tree): 3.91 / 3.94 -> 3.73 / 3.82 s; the solve's
   reports identical. Under `v4_gpu`, whose 16-bit rough tree went to the CPU, both devices now take it.
 
+## The fused river kernels' work-group memory, as packed (2026-12-09)
+
+Which river rounds run fused (`river_two_bets`, `river_bet_check`, `river_betting_round`, `river_lead_check`) was
+decided from a bound of 4 floats a hand a channel (`round_channel_bytes`), before the boards' tables were packed. What a
+channel takes is the largest board's prefix slots and the opponent's reaches (`round_bytes`), which the kernels'
+launches already used. HUNL SRP Medium (616 / 963 hands): 6,804 / 5,044 bytes as packed against the bound's 15,620. The
+RX 9060 XT gives the river kernels 30,592 bytes of work-group memory (32 KB less their own), two channels of the bound
+need 31,240: none of SRP's 75,264 two-bet and 28,224 bet/check rivers ran fused on OpenCL (or CUDA), every one of them
+level by level (`update_values`, `propagate_reach`, one `terminal` work-group a showdown), where Metal's 32 KB fitted
+them. Now `pack_hands` runs first and `pack_nodes` decides by the packed channel:
+
+| solve | before | after |
+|---|---|---|
+| RX 9060 XT, HUNL SRP Medium on the GPU alone to 0.3% of pot | 35.2 / 38.0 s, 194 it | **29.8 / 29.9 s**, 191 it |
+| RX 9060 XT, HUNL 3BP Medium on the GPU alone (fitted already) | 4.77-4.87 s | 4.83-4.90 s (the same plan) |
+| RX 9060 XT, HUNL 3BP lines with full ranges (1,176 hands), 40 iterations | 5.40 / 5.43 s | **4.84 / 4.85 s** |
+| M4 (16 GB), the same full-range tree, 40 iterations on the GPU | 22.8 s at best, 76-159 s swapping (11.0 GB peak) | **10.3 / 10.4 s** (7.1 GB) |
+
+- The level path for those rivers needs a value and a reach row a node: on the 16 GB M4 the full-range tree's
+  workspace took the peak to 11 GB and the solve into swap; fused, the rows stay in registers.
+- **CPU and GPU together on the PC barely changed** (SRP: per iteration 0.1172 -> 0.1167 s; 196 -> 200 iterations by
+  where the reports fell, the same target): its share holds float32 state, where the fused kernels' savings are a
+  smaller part (its kernels over 30 steps 7.18 -> 6.91 s), and the timed share stayed at 0.5. The GPU alone's state
+  is bfloat16 / fp16 from iteration 9. The share's state in 16-bit words on a discrete GPU (#598's -16% of its
+  kernels) would now be worth more: not done.
+- Metal's plan for the viewer's trees is unchanged (HUNL 3BP and SRP Medium: reports identical to main's); a range
+  past about 1,010 hands a side runs fused there now.
+- `WSOLVER_GPU_PROFILE` now times the Apple hybrid's turn subtrees too. HUNL SRP Medium's share on the M4 (40
+  iterations, 16-bit words): `river_two_bets` 36%, `river_betting_round` 24%, `update_values` 14%, `river_bet_check` 6%,
+  `river_call_fold` 6%, `propagate_reach` 5%, `allin` 4%, `terminal` 4%.
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

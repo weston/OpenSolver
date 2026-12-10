@@ -3021,6 +3021,43 @@ def check_sampled_averaging(exe):
         u.close()
 
 
+def check_wide_ranges_gpu(exe):
+    """Full ranges (1,128 hands a side on a turn board): the fused river kernels take them where a round's channel fits
+    the work-group memory as packed (the boards' own prefix slots), not by the most a range could take, which sent
+    two-bet and bet/check rivers past 1,010 hands (942 on an RX 9060 XT) level by level. The GPU matches the CPU."""
+    u = Upi(exe)
+    try:
+        if "v4_gpu," not in u.cmd("list_algorithms"):
+            return
+        full = ("22+,A2s+,K2s+,Q2s+,J2s+,T2s+,92s+,82s+,72s+,62s+,52s+,42s+,32s,"
+                "A2o+,K2o+,Q2o+,J2o+,T2o+,92o+,82o+,72o+,62o+,52o+,42o+,32o")
+        # Smart rivers: two bet sizes where the line has them, the shapes river_two_bets and river_bet_check take
+        for cmd in ("set_board Kh9h4h2c", "set_pot 0 0 100", "set_eff_stack 400", "set_range OOP " + full,
+                    "set_range IP " + full, "add_line 0 0 25 75 200 400", "add_line 0 0 0 25 75 200 400",
+                    "add_line 50 150 400", "add_line 0 50 150 400", "set_pruning off", "set_accuracy 0",
+                    "set_avg_delay 4"):
+            assert "ERROR" not in u.cmd(cmd), cmd
+
+        # Two iterations: both players' EVs, best responses and the exploitability, which a river pass computed wrong
+        # would move; past a few, full ranges' near-indifferent hands make the devices' roundings drift apart.
+        def run(algorithm):
+            assert "ok!" in u.cmd("set_algorithm " + algorithm)
+            assert "ok!" in u.cmd("build_tree smart_rivers")
+            u.solver_msgs.clear()
+            u.cmd("go 2 steps")
+            u.cmd("wait_for_solver")
+            return [float(line.split(": ")[1]) for line in u.cmd("calc_results").splitlines()
+                    if line.split(":")[0] in ("EV OOP", "EV IP", "OOP's MES", "IP's MES", "Exploitable for")], \
+                list(u.solver_msgs)
+
+        gpu, cpu = run("v4_gpu"), run("auto")
+        check(["SOLVER: device gpu"] in gpu[1] and len(gpu[0]) == len(cpu[0]) == 5 and
+              all(abs(a - b) <= 1e-3 + 2e-4 * abs(b) for a, b in zip(gpu[0], cpu[0])),
+              f"full ranges, their river bets and raises fused on the GPU: the CPU's results ({gpu[0]} vs {cpu[0]})")
+    finally:
+        u.close()
+
+
 def check_solve_device(exe):
     u = Upi(exe)
     try:
@@ -3384,6 +3421,7 @@ def check_hybrid(exe):
 def main(exe, big=False):
     check_hybrid(exe)
     check_solve_device(exe)
+    check_wide_ranges_gpu(exe)
     check_flop_update_order(exe)
     check_geometric_turns(exe)
     check_prune_rare(exe)

@@ -200,8 +200,10 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
   switch, in no user document) prints the plan's shape, each kernel's GPU time, and the wall time of
   setup, kernel compiles and every state copy to stderr at exit. It waits for every command, so read
   the shares, not the total. On Metal (`v4_gpu`) it replays the plan one command at a time, each in a
-  command buffer of its own, and prints each kernel's GPU time by tree level. Profile the solve users
-  run, a plain `go` with a target: `go N steps` has no bfloat16 regrets, fp16 sums or sampled average.
+  command buffer of its own, and prints each kernel's GPU time by tree level, the hybrid's turn subtrees too
+  (`MetalSubtrees::encode`). Profile the solve users run, a plain `go` with a target: `go N steps` has no bfloat16
+  regrets, fp16 sums or sampled average. OpenCL's plan line ends with the river kernels' work-group memory and a
+  fused round's channel, the bound and as packed.
 - **Where OpenCL time went (RX 9060 XT vs 32 Zen 5 threads, 2026-11-26).** A full copy of regrets and
   sums to the tree after each iteration was 40% of GPU time, so the state stays on the device and is
   copied when the CPU reads it (`publish_for_cpu`: reports, a TreePause, the end). The river kernels
@@ -211,6 +213,11 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
   Since #628 two showdowns, or two call/fold pairs with one actor, on one board share a work-group and
   one scan (`terminal2`, `river_call_fold2`, where two channels fit the work-group memory);
   `WSOLVER_SHOWDOWN_BATCHES=1` (a developer switch) keeps every node to its own work-group.
+- **Which river rounds run fused** (`pack_nodes`, in gpu_pack.hpp and metal.mm) is decided from a round's channel as
+  packed: the largest board's prefix slots and the opponent's reaches (`round_bytes`, so `pack_hands` runs first),
+  not `round_channel_bytes`' bound of 4 floats a hand. The bound cost HUNL SRP Medium (963 hands: 6,804 bytes
+  packed against 15,620) every two-bet and bet/check river on the RX 9060 XT (30,592 bytes of work-group memory, two
+  channels needed), and full ranges theirs on Metal too.
 - **Registers and scratch (#640).** Radeon GPU Analyzer (GPUOpen's `rga`, offline, no GPU needed) reports
   each OpenCL kernel's registers, LDS and scratch for an AMD target: see bench/where-the-time-goes.md for
   the command. Index a private struct's arrays by a run-time value (a player) with `PICK`, never `[i]`:

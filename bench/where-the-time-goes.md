@@ -1014,8 +1014,64 @@ iterations) 41.62 / 41.64 / 41.72 -> **40.79 / 40.97 / 41.00 s**, where the swit
   the user's memory locked through the solve.
 - **The reports' CPU side** (`root_stats_from_packed`, 32 threads) takes ~55 ms against a ~46 ms GPU iteration on
   3BP, so overlapping the copy with the next iteration would save ~10 ms a report; not done.
-- The default on this PC (`v4_hybrid`) is slower than the GPU alone on both trees (3BP 6.30 s, SRP 48.4 s); the
-  viewer's Auto device picks from its benchmark (#673), so this is no user's default there.
+- ~~The default on this PC (`v4_hybrid`) is slower than the GPU alone on both trees (3BP 6.30 s, SRP 48.4 s)~~:
+  wrong, those were timed under `WSOLVER_GPU_PROFILE=1`, which waits on every command, so the two devices never
+  overlapped. Without it the hybrid is the fastest of the three here (next section).
+
+## The GPU device on large flop trees, and the PC's three devices (2026-12-09)
+
+**The PC** (Ryzen 9 9950X, 16 threads, RX 9060 XT; the bench's Medium presets to 0.3% of pot, `set_info_freq auto`,
+the solve's own time, two runs each, identical):
+
+| tree | CPU (the CLI's default) | GPU (`v4_gpu`) | CPU and GPU (`v4_hybrid`, timed share) |
+|---|---|---|---|
+| HUNL 3BP Medium | 6.13 / 6.14 s, 126 it | 4.86 / 4.89 s, 123 it | **3.64 / 3.65 s**, 123 it |
+| HUNL SRP Medium | 40.29 / 40.30 s, 194 it | 34.85 / 34.92 s, 194 it | **22.84 / 22.86 s**, 196 it |
+
+SRP's hybrid: 21.4 s of iterations (0.109 s each; timed at iterations 19-20, the device 0.107 s a pass at 50%, the
+CPU 0.113 s), 1.3 s of reports, 0.4 s of setup, 0.4 s of copies; its build (the rough solve on both, 4.0 s) is outside
+these times. **Profile with `WSOLVER_GPU_PROFILE` only for the kernels' shares**: it waits on each command, so a hybrid
+pass is the device's time plus the CPU's (SRP 50.8 s).
+
+**Apple M4 (16 GB): the viewer's GPU device sent HUNL SRP Medium to the CPU.** The viewer sends `set_algorithm v4_gpu`
+at start on Metal (the solver prefers the GPU), so its solves are not the solver's default (#589's hybrid on flop
+trees). SRP Medium under `v4_gpu`: `device cpu (Metal workspace exceeds available memory)`, 177 s wall against 59 s
+for the default. Under `set_algorithm v4_hybrid` (the viewer's CPU and GPU together, or Auto's pick of them) the share
+was timed (even at 0.68 at iteration 20), the 16-bit share rebuilt smaller was refused at every size, and the rest ran
+on the CPU: 106 s wall. Both now take 58.7 s (194 it, 1.460, peak 7.9 GB), the default's solve exactly (its reports
+equal to main's line for line):
+- **A flop tree the GPU alone refuses goes to both** (`gpu_refused` in `solver_thread_main`): `make_gpu_solve`'s
+  memory and index-limit refusals, and 16-bit rows (a discrete GPU's too: HUNL 3BP `small_strats on` under `v4_gpu`
+  on the PC 6.97-7.06 s on the CPU -> 4.31-4.37 s on both, 125 it).
+- **Apple's chosen hybrid keeps `kHybridShare`.** Its timing was the default's until #631; on the M4 HUNL 3BP timed
+  to 0.69 took 7.34-7.48 s against 7.38-7.40 s at 0.75.
+- **The 16-bit share's fit counted the tree's rows twice once they were resident**: free memory already leaves them
+  out, so every device made over a solved tree was refused (the timed rebuild, and a `go` after a stop: SRP's
+  second `go 30 steps` on the CPU, 18.2 s). The rows not resident are counted with `mincore`; after a solve macOS had
+  compressed 75% of the regret array's pages (`MINCORE_PAGED_OUT`), which take memory again when touched, so they
+  still count. The second `go` now runs on both at 65% (9.3 s for the 30): the free memory left after the first
+  (6.5 GB) is the limit, not the count.
+- **Ruled out: the rough solve on both under `v4_gpu` on the PC** (its 16-bit rough tree goes to the CPU there): 4.1 s
+  on both, the same as the CPU's (wall 41.6-43.2 s against 42.2-42.8 s), the same pruned tree. Not kept.
+- **Not changed: the viewer's device on a Mac.** With the fix the GPU device still solves a flop tree the GPU can
+  take alone on the GPU alone, where the solver's default would use both: M4 HUNL 3BP 8.0 s against 7.4 s, and on
+  the M1 Ultra 4.4 against 3.4 s, SRP 51 against 37 s (#589). The viewer starting a Mac on its Auto device, or the
+  solver's default, is a product choice left open.
+- The share a hybrid takes depends on the memory free when it starts: right after another 8 GB solve ended, the
+  default took 45% (7.1 GB free, 59.5 s) where it takes 75% (11 GB free, 46.4 s).
+- **A smaller share let the float32 tree in, to solve paging.** `WSOLVER_HYBRID=0.65` / `0.70` gave 62.6 / 71.2 s
+  against 46.2 s at the default 0.75: the working-set check counts the workspace, 2.0 GB at 75% (refused, so made
+  16-bit) and 1.8 GB at 65% (taken, 10.6 GB of float32 rows on a 16 GB machine). A fresh float32 tree whose untouched
+  rows and workspace exceed the free memory is now refused too: 0.65 takes 16-bit, 45.6 s. Its fit had also seen the
+  float32 sums as resident: `fp16_sums_fit` read all 5.5 GB at the solve's start (0.1 s), and macOS gives a page on a
+  read; it now skips pages `mincore` says were never touched.
+- **The M4's best share for SRP is below the default's** (16-bit tree, `small_strats on`, fixed shares, solve time):
+  0.75 45.9 s (194 it), 0.70 44.7 s (195), **0.65 43.6 s** (193), 0.60 46.3 s (193), 0.55 52.2 s (196); the timing at
+  iteration 20 said even at 0.68 (GPU 0.207 s a pass, CPU 0.145 s at 0.75). The M1 Ultra's best was 0.74-0.75
+  (#589), and 3BP on the M4 0.70 (-3%). A fixed share is one machine's; a share per machine, measured once and kept,
+  would keep each machine's solves reproducible (#631). Not done.
+- On the PC, fixed shares for SRP (solve time): 0.45 23.8 s, 0.50 22.8 s, **0.55 22.0 s**, 0.60 23.8 s, 0.65 24.3 s;
+  timed, it stays at 0.50 (even at 0.52, within 0.05).
 
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 

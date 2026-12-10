@@ -60,6 +60,13 @@ documentation; contains no PioSOLVER code.
   they would leave the average a noise floor. Targets of 0.2-1% are unchanged. M4, to 0.1% of pot: the Smart
   HUNL 3BP spots on CPU and GPU 5-7% faster (AhKd3c 16.8 -> 15.9 s), on the GPU alone 18.2 -> 17.1 s, a 7.2 GB
   SRP spot 85.7 -> 80.0 s; 16-bit rows and a 0.05% target take as long as before.
+- **The GPU device no longer drops a large flop tree to the CPU alone**: a flop tree the GPU cannot take
+  alone (its memory, or 16-bit rows) solves on the CPU and GPU together, and on Apple Silicon a chosen
+  CPU-and-GPU solve keeps the default's share instead of timing one. M4 (16 GB), HUNL SRP Medium to 0.3% of
+  pot under the viewer's GPU device 177 -> 59 s, under CPU and GPU together 106 -> 59 s (both had ended on
+  the CPU), and a `go` continuing a stopped solve stays on both (30 iterations 18.2 -> 9.3 s). RX 9060 XT,
+  HUNL 3BP with `small_strats on` under `v4_gpu` 7.0 -> 4.3 s. A fresh float32 tree too large for the memory free
+  beside the GPU's workspace is made 16-bit at any share, not solved paging (M4, SRP at a 65% share 62.6 -> 45.6 s).
 - **CPU and GPU together on Apple Silicon, in 16-bit words on the GPU** (#646): a 0.3% solve of a Smart
   tree keeps its GPU share's regrets in bfloat16 and strategy sums in fp16 from iteration 9, as a GPU-alone solve
   does, where the whole footprint fits the free memory. M4 (16 GB), the default hybrid to 0.3% of pot: HUNL 3BP

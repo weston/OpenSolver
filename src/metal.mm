@@ -156,6 +156,21 @@ uint64_t index_limit() {
   }();
   return limit;
 }
+// The bytes of [p, p + bytes) on pages not resident now: what touching them adds to the footprint (a fresh mapping's
+// untouched zeros, which free memory still counts, and pages the system compressed, which take a page again). Resident
+// pages are outside the memory free now: counting them again refused every device made over a tree solved before (a
+// `go` after a stop, a share timed and rebuilt), and that solve went on the CPU alone. All of them where mincore
+// cannot say.
+uint64_t untouched_bytes(const void* p, size_t bytes) {
+  if (!p || !bytes) return 0;
+  const uintptr_t page = uintptr_t(getpagesize());
+  const uintptr_t lo = uintptr_t(p) / page * page, hi = (uintptr_t(p) + bytes + page - 1) / page * page;
+  std::vector<char> in((hi - lo) / page);
+  if (mincore(reinterpret_cast<caddr_t>(lo), hi - lo, in.data()) != 0) return bytes;
+  uint64_t out = 0;
+  for (char c : in) out += (c & MINCORE_INCORE) ? 0 : page;
+  return std::min<uint64_t>(out, bytes);
+}
 struct MetalRows {
   unsigned slot = 0;
   bool copied = false;
@@ -1250,14 +1265,44 @@ class MetalSubtrees final : public SubtreeDevice {
       if (m.dev.currentAllocatedSize + rows > m.dev.recommendedMaxWorkingSetSize ||
           (!g.compressed && std::getenv("WSOLVER_HYBRID_FLOAT_REFUSED")))
         throw std::runtime_error("the tree is larger than the GPU's working set");
+      // Nor a float32 tree whose rows, with the workspace, do not fit the memory free now: it would solve paging, where
+      // one with nothing in it yet is made 16-bit (Upi::fresh_storage). HUNL SRP Medium on a 16 GB M4: refused at a 75%
+      // share by the working set above (2.0 GB of workspace), its 1.8 GB at 65% let it in, 62 s against 46 s 16-bit.
+      // Rows resident already (a tree solved before) are outside the free memory and count nothing here.
+      if (!g.compressed && s->workspace_peak + untouched_bytes(g.regrets.data(), g.regrets.size() * sizeof(float)) +
+                                   untouched_bytes(g.strat.data(), g.strat.size() * sizeof(float)) > available)
+        throw std::runtime_error("the tree's float32 rows do not fit beside the GPU's workspace");
       if (!g.compressed) bind();
       // 16-bit words only where the solve's whole footprint with them fits in the memory given (free now): the
-      // workspace, the words, and every page of the tree's rows, which converting them makes resident (free
-      // memory counts the ones not touched yet). Float32 in place otherwise, as before.
+      // workspace, the words, and the pages of the tree's rows not resident yet, which converting them makes resident
+      // (free memory counts the ones not touched yet; a tree solved before has its rows resident already, outside it).
+      // Float32 in place otherwise, as before.
       if (g.compressed) list_rows16();
-      // a 16-bit tree's rows of the GPU's share are given back while the words hold them (release_rows)
-      const uint64_t rows_bytes = g.compressed ? (uint64_t(g.regrets_q.size()) + g.strat_q.size() - released_q) * sizeof(uint16_t)
-                                               : (uint64_t(g.regrets.size()) + g.strat.size()) * sizeof(float);
+      // a 16-bit tree's rows of the GPU's share are given back while the words hold them (release_rows): the ones not
+      // resident add nothing, the resident ones go back as the words are written (a turn subtree at a time)
+      uint64_t rows_bytes = 0;
+      if (g.compressed) {
+        auto untouched16 = [&](size_t lo, size_t hi) {
+          return untouched_bytes(g.regrets_q.data() + lo, (hi - lo) * sizeof(int16_t)) +
+                 untouched_bytes(g.strat_q.data() + lo, (hi - lo) * sizeof(uint16_t));
+        };
+        rows_bytes = untouched16(0, g.regrets_q.size());
+        if (can_give_back()) {
+          // the whole pages inside each range, which are what give_back_pages remaps (released_q's)
+          const size_t page = size_t(getpagesize()) / sizeof(uint16_t);
+          uint64_t untouched = 0, resident = 0;
+          for (auto [lo, hi] : q_ranges) {
+            const size_t first = (lo + page - 1) / page * page, last = hi / page * page;
+            if (last <= first) continue;
+            const uint64_t u = untouched16(first, last), bytes = 2 * (last - first) * sizeof(uint16_t);
+            untouched += u;
+            resident += bytes - std::min(u, bytes);
+          }
+          rows_bytes -= std::min(rows_bytes, untouched + resident);
+        }
+      } else
+        rows_bytes = untouched_bytes(g.regrets.data(), g.regrets.size() * sizeof(float)) +
+                     untouched_bytes(g.strat.data(), g.strat.size() * sizeof(float));
       half_need = s->workspace_peak + 2 * half_floats * sizeof(uint16_t) + rows_bytes;
       half_fits = half_need <= available &&
                   m.dev.currentAllocatedSize + 2 * half_floats * sizeof(uint16_t) <= m.dev.recommendedMaxWorkingSetSize &&

@@ -3252,11 +3252,15 @@ def check_hybrid(exe):
     print("[hybrid]")
 
     def solve(gos, algorithm="v4_hybrid", share="0.5", storage="off", board="Ah3cQd",
-              lines=("0 30 90", "0 0 0 0 10", "0 0 0 0 30", "0 0 0 0 65"), limit=None, float_refused=False):
+              lines=("0 30 90", "0 0 0 0 10", "0 0 0 0 30", "0 0 0 0 65"), limit=None, float_refused=False,
+              profile=False):
         env = dict(os.environ)
         env.pop("WSOLVER_HYBRID", None)
         env.pop("WSOLVER_METAL_INDEX_LIMIT", None)
         env.pop("WSOLVER_HYBRID_FLOAT_REFUSED", None)
+        env.pop("WSOLVER_GPU_PROFILE", None)
+        if profile:
+            env["WSOLVER_GPU_PROFILE"] = "1"  # each GPU command timed alone
         if float_refused:
             env["WSOLVER_HYBRID_FLOAT_REFUSED"] = "1"  # as a float32 tree past the GPU's working set (#713)
         if share:
@@ -3296,6 +3300,12 @@ def check_hybrid(exe):
     two = solve(["go 10 steps", "go 10 steps"])
     check(two["strategy"] == one["strategy"],
           "10 + 10 steps continue exactly where 20 are: the rows go back to the tree and up again unchanged")
+    if platform.system() == "Darwin" and platform.machine() == "arm64":
+        # WSOLVER_GPU_PROFILE runs the device's plans command by command: the same work in the same order, so the same
+        # solve. Its reports took the last plan's values for all four of theirs until a copy waited for its own plan.
+        profiled = solve(["go 20 steps"], profile=True)
+        check(profiled["reports"] == one["reports"] and profiled["strategy"] == one["strategy"],
+              f"profiled, the same solve and reports ({profiled['reports']} vs {one['reports']})")
     cpu = solve(["go 20 steps"], algorithm="auto", share=None)
     check(not any("hybrid" in d for d in cpu["devices"]) and abs(one["measured"] - cpu["measured"]) <= 0.1 * cpu["measured"],
           f"it converges like the CPU ({one['measured']:.4f} vs {cpu['measured']:.4f} after 20 iterations)")

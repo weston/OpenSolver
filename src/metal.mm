@@ -1430,9 +1430,13 @@ class MetalSubtrees final : public SubtreeDevice {
           auto& plan = checks[p][mode - 1];
           if (!plan.commands) plan = s->record(g, p, true, SkipAverage, mode);
           encode(cmd, p, plan);
-          auto blit = [cmd blitCommandEncoder];
+          // profiled (WSOLVER_GPU_PROFILE), the plan ran already, command by command: copy its values out now, before
+          // the next plan overwrites them (queued in cmd, every copy took the last plan's: the reports never fell)
+          auto copy = metal_profile().on ? m.command() : cmd;
+          auto blit = [copy blitCommandEncoder];
           [blit copyFromBuffer:s->v sourceOffset:0 toBuffer:check destinationOffset:(2 * p + mode - 1) * rows size:rows];
           [blit endEncoding];
+          if (copy != cmd) m.finish(copy);
         }
       }
       s->early_replay = early;

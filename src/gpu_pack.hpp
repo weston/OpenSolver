@@ -206,7 +206,9 @@ struct PostflopPlan {
            allin_batches.size() * sizeof(AllinBatch) + 2 * 24 * stride * sizeof(uint16_t) + 2 * stride * 2;
   }
 
+  // Before pack_nodes, which decides from round_bytes which river rounds fit work-group memory fused.
   void pack_hands(const GameTree& g) {
+    stride = (std::max(g.num_hands(0), g.num_hands(1)) + 31) & ~size_t(31);
     cards.assign(2 * stride, {255, 255});
     ShowdownBoard fold;
     for (int p = 0; p < 2; ++p) {
@@ -418,7 +420,11 @@ struct PostflopPlan {
     stride = (std::max(g.num_hands(0), g.num_hands(1)) + 31) & ~size_t(31);
     const size_t N = g.nodes.size();
     nodes.assign(N, TraversalNode{});
-    const size_t channel_bytes = round_channel_bytes(std::max(g.num_hands(0), g.num_hands(1)));
+    // one channel of a fused river pass: the boards' own prefix slots and the reaches (round_bytes, packed first), else
+    // the most a range could take. HUNL SRP Medium (616 / 963 hands): 6,804 bytes against that bound's 15,620, whose two
+    // channels missed an RX 9060 XT's 30,592 by 648 bytes and sent every two-bet and bet/check river level by level.
+    const size_t packed = std::max(round_bytes[0], round_bytes[1]);
+    const size_t channel_bytes = packed ? packed : round_channel_bytes(std::max(g.num_hands(0), g.num_hands(1)));
     const bool rounds_fit = channel_bytes <= local_limit;
     const bool bet_checks_fit = 2 * channel_bytes <= local_limit;
     std::vector<unsigned> frontier{0}, terminal_ids, paired_ids, allin_ids;

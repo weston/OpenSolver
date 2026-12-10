@@ -135,14 +135,17 @@ class Solve final : public MetalSolve {
       if (k >= kBetCheck) river_limit = std::min(river_limit, limits[k]);
     }
     {
+      ProfileScope ps(b, "setup: pack hands");
+      plan.pack_hands(g);  // first: its boards' prefix slots size the fused river passes (pack_nodes)
+    }
+    {
       ProfileScope ps(b, "setup: pack nodes");
       plan.pack_nodes(g, river_limit, roots);
       if (layout) plan.remap_storage(*layout);
     }
     width = plan.stride >= 256 ? 256 : 128;
     {
-      ProfileScope ps(b, "setup: pack hands");
-      plan.pack_hands(g);
+      ProfileScope ps(b, "setup: pack all-ins");
       plan.pack_allins(g);
     }
     {  // river showdowns and call/fold pairs two a work-group where their two channels fit (#628). Two beat
@@ -179,12 +182,15 @@ class Solve final : public MetalSolve {
     if (profile().on)
       std::fprintf(stderr,
                    "GPU profile: %s, hands %d/%d, stride %zu, state %llu MB, %zu levels; terminals %zu + %zu pairs, river call/fold "
-                   "%zu + %zu pairs, rounds %zu, bet/check %zu, two bets %zu, lead/check %zu, all-in batches %zu; value rows %u\n",
+                   "%zu + %zu pairs, rounds %zu, bet/check %zu, two bets %zu, lead/check %zu, all-in batches %zu; value rows %u; "
+                   "river kernels' local memory %zu bytes, a round's channel %zu (packed: %zu / %zu)\n",
                    b.api(), g.num_hands(0), g.num_hands(1), plan.stride, (unsigned long long)(state_bytes >> 20),
                    plan.levels.size(), plan.terminal_range.count, plan.showdown_batch_range.count, plan.pair_range.count,
                    plan.pair_batch_range.count, plan.rounds.size(),
                    plan.bet_checks.size(), plan.two_bets.size(), plan.lead_checks.size(), plan.allin_batches.size(),
-                   plan.value_rows);
+                   plan.value_rows, river_limit,
+                   PostflopPlan::round_channel_bytes(unsigned(std::max(g.num_hands(0), g.num_hands(1)))),
+                   plan.round_bytes[0], plan.round_bytes[1]);
     if (g.perm_all.size() > 1) {
       const int root_street = g.nodes[0].board_len;
       for (const auto& n : g.nodes)

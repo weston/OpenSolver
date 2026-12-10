@@ -47,6 +47,10 @@ documentation; contains no PioSOLVER code.
   110.7 -> 96.7 s, HUNL 3BP 8.0 -> 7.1 s. Since #591 the IP-first order and square-root opening take
   every Smart flop where OOP may check, of any suits, paired or not, also where OOP may bet: HUNL 3BP on
   AhKd3c 7.0 -> 6.7 s, Td7c5h 8.0 -> 6.7 s, HUNL SRP on AsQs5s 29.0 -> 24.6 s, KdKh5c 81.0 -> 69.2 s.
+- **Faster GPU solves of HUNL SRP and of wide ranges**: the river rounds that run fused on the GPU are chosen by what
+  their boards' tables take, not by a bound of 4 floats a hand, which left every two-bet and bet/check river of HUNL
+  SRP Medium level by level on OpenCL and CUDA, and of ranges past about 1,010 hands on Metal. RX 9060 XT, HUNL SRP
+  Medium on the GPU to 0.3% of pot 35-38 -> 30 s; M4 (16 GB), full ranges 22.8 s (or swapping) -> 10.3 s.
 - **Faster Smart-tree builds on 16 GB Macs**: the rough solve of a 16-bit tree runs on the CPU and GPU together, the
   GPU leaving the river's strategy sums alone as the CPU does (they are never read there). M4 (16 GB), HUNL SRP Medium
   to 0.3% of pot: the build 10.8 -> 6.5 s, the whole solve 58 -> 54 s, the same pruned tree and results.

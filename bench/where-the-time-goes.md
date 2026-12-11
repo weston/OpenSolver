@@ -1204,6 +1204,27 @@ sqrt_flop_opening`) to 0.3% of pot, default settings, wall time (`small_strats o
   carrying the regrets into the rebuilt tree needs the GPU's share published (1-2 s) and a rebuild: the best case,
   15 rough iterations kept and a second prune at the average's restart (33), comes to about 3.5% of the solve.
 
+## Metal dispatch and hybrid reports on the M4 (#724)
+
+M4, 10 cores, 16 GB. HUNL 3BP Medium to 0.3% of pot, 10 threads, `set_info_freq auto`, warmed pipelines.
+In alternating order (main, change, change, main), wall time **6.907 / 6.899 → 6.775 / 6.783 s**.
+The GPU alone (`--pre-build 'set_algorithm v4_gpu'`) took 8.644 → 8.555 s. Both kept their iteration
+counts and exploitability (hybrid 125 and 5.797 chips, GPU 123 and 5.862). HUNL SRP Medium, one run
+each on both devices, took 55.613 → 54.930 s (194 iterations, 1.460 chips both).
+
+- **Threadgroup size.** Over the hybrid solve (`WSOLVER_GPU_PROFILE=1`, each command timed alone), 128
+  instead of 256 threads took `river_call_fold` from 377 to 322 ms and `terminal` from 99 to 90 ms.
+  The scans use just three SIMD groups. The larger fused rounds need more threads for their work per hand.
+  `river_two_bets` at 96 / 128 / 192 / 224 / 256 / 288 / 320 / 384 / 512 took
+  2974 / 2624 / 2320 / 2189 / 2213 / 2219 / 2272 / 2399 / 2753 ms. Kept 256 there.
+- **One propagation per hybrid report.** The four passes use the same two average strategies, so the
+  OOP EV pass can provide both reaches to all of them. Seven reports saved 21 dispatches per reach level,
+  268 → 228 ms in `propagate_reach` over the solve. The next solving pass still refreshes both players.
+- **Deals without suit permutations.** Read consecutive rows at the same hand index and check only
+  the dealt card. `update_values` took 787 → 751 ms with the loop unrolled by eight, 774 without unrolling.
+  Unrolling the general loop alone, specializing decisions with two to four actions, using Metal's native
+  bfloat conversion and unrolling the per-hand loops gave no further gain.
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

@@ -916,13 +916,18 @@ class PostflopSolve final : public MetalSolve {
       for (unsigned i = 0; i < 15; ++i)
         if (buffers[i]) [c setKernelBuffer:buffers[i] offset:i == 1 ? span.start * 4 : 0 atIndex:i];
       if (scratch) [c setThreadgroupMemoryLength:(scratch + 15) & ~size_t(15) atIndex:0];
-      unsigned width = pipe != allins && stride >= 256 ? 256 : 128;
+      // The call/fold and terminal scans use just three SIMD groups. On the M4 a 128-thread group
+      // beats 256 there, while the fused betting rounds benefit from the extra lanes.
+      unsigned width = pipe != allins && pipe != river_pairs && pipe != terminals && stride >= 256 ? 256 : 128;
       [c setBarrier];
       [c concurrentDispatchThreadgroups:MTLSizeMake(span.count, y, 1)
                   threadsPerThreadgroup:MTLSizeMake(std::min<NSUInteger>(pipe.maxTotalThreadsPerThreadgroup, width), 1,
                                                     1)];
     };
-    for (size_t i = 0; i < reach_levels.size(); ++i) {
+    // A hybrid report runs OOP EV, OOP best response, IP EV and IP best response on the same average.
+    // The first plan propagates both players. None of the four writes a strategy or changes the roots.
+    const bool reuse_reach = pass_mode && !refresh_reach;
+    for (size_t i = 0; !reuse_reach && i < reach_levels.size(); ++i) {
       Range span = reach_levels[i][1 - p];
       if (refresh_reach) span = {reach_levels[i][0].start, reach_levels[i][0].count + reach_levels[i][1].count};
       level = " " + std::to_string(i);
@@ -1428,7 +1433,7 @@ class MetalSubtrees final : public SubtreeDevice {
         memcpy(s->params[p].contents, &q, sizeof(q));
         for (unsigned mode = 1; mode <= 2; ++mode) {
           auto& plan = checks[p][mode - 1];
-          if (!plan.commands) plan = s->record(g, p, true, SkipAverage, mode);
+          if (!plan.commands) plan = s->record(g, p, p == 0 && mode == 1, SkipAverage, mode);
           encode(cmd, p, plan);
           // profiled (WSOLVER_GPU_PROFILE), the plan ran already, command by command: copy its values out now, before
           // the next plan overwrites them (queued in cmd, every copy took the last plan's: the reports never fell)

@@ -3418,12 +3418,15 @@ def check_hybrid(exe):
               f"chosen, the hybrid's share is the default's, not timed ({chosen_30['devices']})")
         # A 0.3% target on a Smart tree: the GPU's share holds bfloat16 regrets and fp16 sums (packed, its plan's
         # offsets remapped), its reports read them, and the tree gets them back when the solve ends.
+        # Both players bet on the turn. All four report passes share the reaches down to their rivers (#724).
+        # Clear the cached last report so calc_results walks the published rows independently.
         env = dict(os.environ, WSOLVER_HYBRID="0.5", WSOLVER_HYBRID_DEBUG="1")
         script = ["set_algorithm v4_hybrid", "set_threads 4", "small_strats off", "set_board Ah3cQd", "set_pot 0 0 100",
                   "set_eff_stack 300", "set_range OOP KK,JJ,87s,AQs,98s,TT,44,22,AKo,KQs,T9s",
                   "set_range IP 99,77,TT,AQs,KJs,55,66,ATo,QJs,A5s", "add_line 0 30 90", "add_line 0 0 0 0 10",
-                  "add_line 0 0 0 0 30", "add_line 0 0 0 0 65", "build_tree smart_rivers auto_flop_order sqrt_flop_opening",
-                  "set_accuracy 0.003 fraction", "set_info_freq 5", "go", "wait_for_solver", "calc_results", "exit"]
+                  "add_line 0 0 0 0 30", "add_line 0 0 0 0 65", "add_line 0 0 25 25 75", "add_line 0 0 0 25 25 75",
+                  "build_tree smart_rivers auto_flop_order sqrt_flop_opening",
+                  "set_accuracy 0.003 fraction", "set_info_freq 5", "go", "wait_for_solver", "clear_cache", "calc_results", "exit"]
         run = subprocess.run([exe], input="\n".join(script) + "\n", capture_output=True, text=True, env=env, timeout=600)
         lines = [line for line in run.stdout.splitlines() if line.startswith("Exploitable for:")]
         values = [float(line.split(": ")[1]) for line in lines]

@@ -1015,12 +1015,30 @@ std::string Upi::cmd_build_tree(const Args& a) {
   c.rare_lines.clear();
   // prune_rare (#652): a short solve of the Smart tree finds the turn lines it plays rarely, and the tree the
   // flop is solved on keeps only a bet and an all-in there (opening such a turn solves it in full)
-  if (prune_rare && c.river_sizing != RiverSizing::Full && c.board.size() == 3) {
-    build_from(c, mem_ignore, pessimistic, "build_tree ok!");
-    if (any_size || tree_->nodes.size() >= kRareMinNodes)
-      c.rare_lines = rare_turn_lines(kRareLine, kRareSteps);
-  }
   auto result = build_from(c, mem_ignore, pessimistic, "build_tree ok!");
+  if (prune_rare && c.river_sizing != RiverSizing::Full && c.board.size() == 3 &&
+      (any_size || tree_->nodes.size() >= kRareMinNodes)) {
+    try {
+      const auto algorithm = solve_algorithm(false);
+      const bool words = tree_->compressed && metal_available() && (gpu_algorithm(algorithm) || hybrid_algorithm(algorithm));
+      const uint64_t budget = words ? std::min(tree_->memory_bytes(), available_memory_bytes() * 3 / 4) : 0;
+      c.rare_lines = rare_turn_lines(kRareLine, kRareSteps);
+      // Rebuild even if nothing was pruned: the rough solve wrote the rows.
+      result = build_from(c, mem_ignore, pessimistic, "build_tree ok!");
+      // macOS can still report the rough solve's Metal buffers as wired after their release (#726).
+      // A go straight after the build then dropped the GPU. Allow the free count to recover up to
+      // the rough tree's size or three quarters of the original free memory, whichever is less.
+      // The solve checks its own fit as usual.
+      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+      while (budget && available_memory_bytes() < budget && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    } catch (...) {
+      // The rough tree can lack river rows. Never expose it after a failed rebuild.
+      solver_.reset();
+      tree_.reset();
+      throw;
+    }
+  }
   solver_->flop_ip_first = auto_flop_order && !first_player_ && flop_ip_opens_betting(*tree_);
   if (sqrt_opening && solver_->uses_flop_ip_first()) {
     solver_->set_flop_opening(FlopOpening::SquareRoot);

@@ -2555,6 +2555,13 @@ def check_prune_rare(exe):
     full_count = int(re.search(r"TOTAL: (\d+)", medium.cmd("node_count")).group(1))
     unpruned = built("build_tree smart_rivers prune_rare")
     check(unpruned.cmd("node_count") == medium.cmd("node_count"), "prune_rare leaves a tree under a million nodes as it is")
+    fresh_strategy = run(medium, "show_strategy r:0:c")
+    # Below the threshold the initial build is kept (#726). It must start and solve like a plain Smart tree.
+    for u in (medium, unpruned):
+        run(u, "go 5 steps")
+        run(u, "wait_for_solver")
+    check(run(unpruned, "show_strategy r:0:c") == run(medium, "show_strategy r:0:c"),
+          "below the threshold the Smart tree solves identically with prune_rare")
     medium.close()
     unpruned.close()
     pruned = built("build_tree smart_rivers prune_rare_any_size")  # a tree this small skips it otherwise
@@ -2564,6 +2571,9 @@ def check_prune_rare(exe):
         check(count(pruned) == count(again), "prune_rare builds the same tree twice")
         n = int(re.search(r"TOTAL: (\d+)", count(pruned)).group(1))
         check(n < full_count, f"prune_rare_any_size prunes the rare turn lines ({n} against {full_count} nodes)")
+        check(run(pruned, "show_iters") == "0" and
+              run(pruned, "show_strategy r:0:c") == fresh_strategy,
+              "the rough solve leaves neither iterations nor strategy on the final tree")
         run(pruned, "go 30 steps")
         run(pruned, "wait_for_solver")
         river = "r:0:c:c:2s:c:c:5h"

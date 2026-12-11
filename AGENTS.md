@@ -272,6 +272,10 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
     rows' sums write. The first conversion of fresh words leaves out blocks whose rows were never touched
     (`to_compact(fresh_words)`), so the words of river sums stay untouched pages. The whole-tree GPU's river sums are
     left stale in its ping-pong buffers there; nothing reads them, and the rough tree is rebuilt after.
+    Once all rough iterations finish, the 16-bit Metal hybrid publishes just the turn decisions in its share
+    (`publish_last` with `discard_rivers`, #726). If the CPU must finish the iterations it gets the river regrets too.
+    After rebuilding, `cmd_build_tree` gives macOS up to a second to stop counting the released Metal buffers as
+    wired so the next solve sees the memory available. A tree below the pruning threshold keeps its initial build.
 - **The GPU alone's refusals go to both** (`solver_thread_main`'s `gpu_refused`): a whole flop tree `v4_gpu`
   cannot take (`make_gpu_solve` throws: its memory, index limits; or 16-bit rows) is made a hybrid at
   `kHybridShare`, not timed, before the CPU alone, which keeps the GPU's reason first

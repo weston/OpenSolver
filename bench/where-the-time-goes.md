@@ -1094,6 +1094,24 @@ tree goes to both devices, as a float32 one did:
 - **Ryzen 9 9950X + RX 9060 XT** (CPU and GPU at 50%, 16-bit rough tree): 3.91 / 3.94 -> 3.73 / 3.82 s; the solve's
   reports identical. Under `v4_gpu`, whose 16-bit rough tree went to the CPU, both devices now take it.
 
+### Work discarded by prune_rare (#726)
+
+M4, 16 GB, 10 threads. The viewer's Medium presets, timed through `build_tree`, `node_count` and exit.
+Both binaries include #724.
+
+- **HUNL 3BP** (683,725 nodes). Below a million nodes the solver skips the rough solve. Keeping the first
+  build saves a second identical build on every device. Median of five processes with `prune_rare` on
+  the default device, 74.8 → 50.0 ms. Without it, 50.2 → 53.4 ms.
+- **HUNL SRP** (1,910,452 nodes after pruning). The rough solve on both devices (GPU 75%) went from
+  6.03 / 6.07 to 5.02 / 5.02 s. Total build 6.57 / 6.40 → 5.30 / 5.32 s. Converting the GPU's river
+  rows back into the tree took over a second. Only the turn rows in that share are read before the
+  rebuild. A rough solve that falls back to the CPU mid-solve still publishes all the rows.
+- **Check the device after the build.** Immediately after both 3.08 GB buffers were unmapped, macOS
+  sometimes still reported over 10 GB wired. A solve started then could take the CPU alone (107 s).
+  After the rebuild, allow up to one second for free memory to recover. This leaves the solve's fit
+  checks intact. Four builds followed immediately by `go 1 steps` took 5.27–5.56 s to build and all
+  four solves took the GPU at 75%. Waiting before the rebuild could cost the entire second.
+
 ## The fused river kernels' work-group memory, as packed (2026-12-09)
 
 Which river rounds run fused (`river_two_bets`, `river_bet_check`, `river_betting_round`, `river_lead_check`) was

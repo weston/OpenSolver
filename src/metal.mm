@@ -1492,16 +1492,18 @@ class MetalSubtrees final : public SubtreeDevice {
   }
   // The last publish of a 16-bit tree's device: the workspace goes first, so that the rows written back do not
   // come on top of it (SRP Medium, M4: a peak of 11 GB otherwise).
-  void publish_last(GameTree& tree) override {
+  void publish_last(GameTree& tree, bool discard_rivers) override {
     finish();
-    if (!(g.compressed && released)) return publish(tree);
+    if (!g.compressed || (!released && !discard_rivers)) return publish(tree);
     @autoreleasepool {
       s.reset();
     }
     // block by block: its rows into the tree, then its words' pages back to the system (the device goes next)
     const auto* r = static_cast<const uint16_t*>(half_r.contents);
     const auto* q = static_cast<const uint16_t*>(half_s.contents);
-    by_blocks([&](const GNode& n, size_t at) { commit_words(n, r + at, q + at); },
+    by_blocks([&](const GNode& n, size_t at) {
+                if (!discard_rivers || n.board_len < 5) commit_words(n, r + at, q + at);
+              },
               [&](uint32_t b) {
                 const Block& block = layout[b];
                 give_back_pages(half_r.contents, block.device * sizeof(uint16_t), (block.device + block.count) * sizeof(uint16_t));

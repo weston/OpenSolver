@@ -183,7 +183,9 @@ int Upi::rough_solve_on_gpu(int steps) {
     } catch (const std::exception&) {
     }
     try {
-      device->publish_last(g);
+      // After the last rough iteration only the flop and turn are read. If the CPU has to
+      // finish the solve it still needs the river regrets.
+      device->publish_last(g, done == steps);
     } catch (const std::exception&) {
       done = 0;
     }

@@ -81,11 +81,22 @@ kernel void update_values(TRAVERSAL_BUFFERS, device const uint2* iso [[buffer(9)
       for (uint a = 0; a < n.count; ++a) sum += regret_weight(load_regret(old_regrets[n.storage + a * H + h]));
     float node_value = 0;
     if (n.kind == Deal) {
-      for (uint a = 0; a < n.deal_count; ++a) {
-        uint2 m = iso[n.deals + a];
-        uint perm = m.y & 255;
-        uint j = perm ? perms[perm * q.stride + h] : h;
-        if (!dead(cards[q.p * q.stride + j], m.y >> 8)) node_value += values[m.x * q.stride + j];
+      // One entry per child means no suit permutations. Deal children have consecutive value rows
+      // (unlike decisions, none reuses the parent), so only the dealt card needs a table lookup.
+      if (n.count == n.deal_count) {
+        uchar2 hand = cards[q.p * q.stride + h];
+#pragma clang loop unroll_count(8)
+        for (uint a = 0; a < n.count; ++a) {
+          float v = values[(n.child_value + a) * q.stride + h];
+          if (!dead(hand, iso[n.deals + a].y >> 8)) node_value += v;
+        }
+      } else {
+        for (uint a = 0; a < n.deal_count; ++a) {
+          uint2 m = iso[n.deals + a];
+          uint perm = m.y & 255;
+          uint j = perm ? perms[perm * q.stride + h] : h;
+          if (!dead(cards[q.p * q.stride + j], m.y >> 8)) node_value += values[m.x * q.stride + j];
+        }
       }
       node_value *= n.chance_weight;
     } else

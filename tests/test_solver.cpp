@@ -1753,7 +1753,8 @@ static bool river_batch_matches() {
     s1.iterate(t);
     s2.iterate(t);
   }
-  const bool same = g1.regrets == g2.regrets && g1.strat == g2.strat;
+  auto same_state = [&] { return same_bytes(g1.regrets, g2.regrets) && same_bytes(g1.strat, g2.strat); };
+  const bool same = same_state();
   std::printf("[river batch] two-phase river walk vs walk_t after 60 iterations: %s (%zu floats)\n",
               same ? "identical" : "DIFFER", g1.regrets.size());
   // The exploitability check's river walk (river_evbr) against walk_evbr, on the same strategies.
@@ -1778,7 +1779,23 @@ static bool river_batch_matches() {
   const bool same_deviations = identical(pure, s2.root_stats()) && pure.exploitability != a.exploitability;
   std::printf("[river batch] best responses through zero-probability turn actions: %s\n",
               same_deviations ? "identical" : "DIFFER");
-  return same && same_stats && same_deviations && !g1.regrets.empty();
+  // Force pure river strategies. The opponent walk must preserve each distinct reach
+  // until showdown, even when a zero-reach raise precedes the paired call and fold.
+  for (GameTree* tree : {&g1, &g2}) {
+    for (const auto& n : tree->nodes) {
+      if (n.kind != ANodeKind::Decision || n.board_len != 5 || n.num_children < 2) continue;
+      const int hands = tree->num_hands(n.player);
+      float* regrets = tree->regrets.data() + n.storage;
+      std::fill_n(regrets, tree->node_size(n), 0.f);
+      std::fill_n(regrets + (n.num_children - 1) * hands, hands, 1.f);
+    }
+  }
+  s1.pruning = s2.pruning = false;  // still walk through the traverser's zero-probability bets
+  s1.iterate(61);
+  s2.iterate(61);
+  const bool same_pure = same_state();
+  std::printf("[river batch] zero-reach river actions vs walk_t: %s\n", same_pure ? "identical" : "DIFFER");
+  return same && same_stats && same_deviations && same_pure && !g1.regrets.empty();
 }
 
 // set_info_freq auto across the average's restart (set_avg_delay). Replays the reports of a real

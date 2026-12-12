@@ -1317,6 +1317,29 @@ In a first hybrid 3BP set before the two warmed sets, the new shader took 7.315 
 unprofiled solve and 6.622 s on its second. Including that set gives 6.792 → 6.710 s over six
 runs per build. The warmed runs alone saved 3.1%.
 
+## CPU river scratch rows on the M4 (#734)
+
+The batched CFR walk now allocates strategy rows, value rows and flags together for each
+decision. On the opponent's turn, the backup only needs each action's contribution. The
+walk replaces that action's probabilities with its reach in place, including both rows of
+a call/fold pair. The traverser keeps the probabilities for the regret update and allocates
+a reach row only for each nonterminal action it actually visits.
+
+Writing a lone call/fold contribution straight into the parent's row also looked promising.
+It bypassed the backup's `0 + x`, which turns negative zero into positive zero. Keeping that
+addition in a separate pass lost most of the extra gain, so the backup stays as it was.
+
+M4, 16 GB, CPU (`set_algorithm auto`). Mean wall seconds to 0.3% of pot including build
+and publication, measured against dd05790. The intervening #733 only changed Metal.
+Ran baseline, change, change, baseline, then the reverse at 10 threads. All EVs, best
+responses and exploitabilities matched at every report.
+
+| Tree | Threads | Report interval | Baseline | Change | Reduction | Iterations | Exploitability (chips) |
+|---|---|---|---|---|---|---|---|
+| threebet_mono | 1 | 5 | 24.397 | 24.129 | 1.1% | 170 | 0.589 |
+| threebet_mono | 10 | 5 | 4.853 | 4.787 | 1.4% | 170 | 0.589 |
+| HUNL 3BP Medium | 10 | auto | 14.350 | 14.109 | 1.7% | 125 | 5.874 |
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

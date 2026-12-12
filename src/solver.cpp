@@ -1739,7 +1739,7 @@ struct RNode {
   bool own;              // actor is the traverser
   const float* rp;       // traverser reach at the node
   const float* ro;       // opponent reach at the node
-  float* sigma;          // current strategy, A x H[actor]
+  float* sigma;          // own: current strategy, A x Hp. Opponent: null
   float* rows;           // own: cfv per action; opponent: contribution per action (A x Hp)
   uint8_t* flag;         // own: pruned (or null); opponent: used
   float* out;            // the node's value row (in the parent's rows, or the caller's)
@@ -1768,7 +1768,12 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
     return;
   }
   const int Ha = g_.num_hands(actor);
-  float* sigma = ar.alloc(static_cast<size_t>(A) * Ha);
+  // The strategy, value rows and per-action flags all live until the batch is backed up.
+  const size_t probs = static_cast<size_t>(A) * Ha;
+  const size_t values = static_cast<size_t>(A) * Hp;
+  float* sigma = ar.alloc(probs + values + (A + 3) / 4);
+  float* rows = sigma + probs;
+  uint8_t* flags = reinterpret_cast<uint8_t*>(rows + values);
   current_strategy(ni, sigma);
   // dst and compat go to showdown_batch unzeroed: it zeroes what its kernel needs (zero_rows).
   auto showdown_job = [&](const GNode& sd, const float* reach, float* dst, float* compat, const float* xf, float pay) {
@@ -1794,11 +1799,10 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
     }
     uint8_t* pruned = nullptr;
     if (prune_this_iter_ && !(n.flags & (GF_LOCKED | GF_COMBO_LOCKED | GF_INCENTIVES | GF_ELIMINATED))) {
-      pruned = reinterpret_cast<uint8_t*>(ar.alloc(static_cast<size_t>((A + 3) / 4)));
+      pruned = flags;
       for (int a = 0; a < A; ++a) pruned[a] = prunable_row(ni, p, sigma + static_cast<size_t>(a) * Hp) ? 1 : 0;
     }
-    float* cfv = ar.alloc(static_cast<size_t>(A) * Hp);
-    float* rpa = ar.alloc(static_cast<size_t>(A) * Hp);
+    float* cfv = rows;
     w.nodes.push_back({ni, true, rp, ro, sigma, cfv, pruned, out});
     int paired_f = -1, paired_s = -1;
     if (A >= 2) {
@@ -1828,17 +1832,19 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
         showdown_job(child, ro, ca, nullptr, nullptr, 0.0f);
       } else {
         const float* sa = sigma + static_cast<size_t>(a) * Hp;
-        float* rp2 = rpa + static_cast<size_t>(a) * Hp;
+        // Only a nonterminal child needs its own reach row.
+        float* rp2 = ar.alloc(Hp);
         for (int h = 0; h < Hp; ++h) rp2[h] = rp[h] * sa[h];
         river_down(ci, p, rp2, ro, ca);
       }
     }
     return;
   }
-  float* ro2s = ar.alloc(static_cast<size_t>(A) * Ho);
-  float* contrib = ar.alloc(static_cast<size_t>(A) * Hp);
-  uint8_t* used = reinterpret_cast<uint8_t*>(ar.alloc(static_cast<size_t>((A + 3) / 4)));
-  w.nodes.push_back({ni, false, rp, ro, sigma, contrib, used, out});
+  // An opponent backup only sums contributions. Replace each action's probabilities
+  // with its reach in place. Each row is consumed once, including the paired fold.
+  float* contrib = rows;
+  uint8_t* used = flags;
+  w.nodes.push_back({ni, false, rp, ro, nullptr, contrib, used, out});
   int opp_f = -1, opp_s = -1;
   if (A >= 2) {
     for (int a = 0; a < A; ++a) {
@@ -1851,17 +1857,15 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
   for (int a = 0; a < A; ++a) {
     used[a] = 0;
     if (a == opp_f) continue;
-    const float* sa = sigma + static_cast<size_t>(a) * Ho;
+    float* sa = sigma + static_cast<size_t>(a) * Ho;
     const uint32_t ci = n.first_child + static_cast<uint32_t>(a);
     float* tmp = contrib + static_cast<size_t>(a) * Hp;
     const GNode& child = g_.nodes[ci];
     if (a == opp_s) {
-      float* ro2 = ro2s + static_cast<size_t>(a) * Ho;
-      for (int k = 0; k < Ho; ++k) ro2[k] = ro[k] * sa[k];
-      float* xf = ro2s + static_cast<size_t>(opp_f) * Ho;
-      const float* sf = sigma + static_cast<size_t>(opp_f) * Ho;
-      for (int k = 0; k < Ho; ++k) xf[k] = ro[k] * sf[k];
-      showdown_job(child, ro2, tmp, nullptr, xf,
+      float* xf = sigma + static_cast<size_t>(opp_f) * Ho;
+      for (int k = 0; k < Ho; ++k) sa[k] = ro[k] * sa[k];
+      for (int k = 0; k < Ho; ++k) xf[k] = ro[k] * xf[k];
+      showdown_job(child, sa, tmp, nullptr, xf,
                    g_.term_pay(g_.nodes[n.first_child + static_cast<uint32_t>(opp_f)]).w[p]);
       used[a] = 1;
       continue;
@@ -1893,11 +1897,10 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
       used[a] = 1;
       continue;
     }
-    float* ro2 = ro2s + static_cast<size_t>(a) * Ho;
     bool any = false;
     for (int k = 0; k < Ho; ++k) {
       float v = ro[k] * sa[k];
-      ro2[k] = v;
+      sa[k] = v;
       any |= v != 0.0f;
     }
     if (!any) {
@@ -1905,9 +1908,9 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
       continue;
     }
     if (child.kind == ANodeKind::Showdown) {
-      showdown_job(child, ro2, tmp, nullptr, nullptr, 0.0f);
+      showdown_job(child, sa, tmp, nullptr, nullptr, 0.0f);
     } else {
-      river_down(ci, p, rp, ro2, tmp);
+      river_down(ci, p, rp, sa, tmp);
     }
     used[a] = 1;
   }

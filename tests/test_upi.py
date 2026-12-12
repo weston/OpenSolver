@@ -3209,6 +3209,17 @@ def check_solve_device(exe):
             compare_strategies([river + branch for branch in branches],
                                f"both river sizes and the response to a small raise match CPU with {first} first")
 
+        # The 2h span on the 2s river has two batches of four for OOP and one more hand for IP.
+        # Also cover cards in a single hand and board cards in no hands (#728).
+        assert "ok!" in u.cmd("set_range OOP AcAs,AhAd,KhKd,QhQd,6c6s,5c5h,3c3d,9c9d,"
+                              "2h3h,2h4h,2h5h,2h6h,2h7h,2h9h,2hTh,2hQh")
+        assert "ok!" in u.cmd("set_range IP AcAs,KhKd,6c6s,2h3h,2h4h,2h5h,2h6h,2h7h,2h9h,2hTh,2hQh,2hKh,"
+                              "9c7d,9c3c,9cTc,9cAc,9c6s,9cAh,9cQd,9c7s")
+        compare_strategies([river + branch for branch in branches],
+                           "mixed card counts give the CPU's strategies at both river sizes and after raises")
+        assert "ok!" in u.cmd("set_range OOP 22+,AJs:0.4,AKo")
+        assert "ok!" in u.cmd("set_range IP 22+,T9s:0.7,AQo")
+
         for cmd in ("clear_lines", "set_board Js8h4d7c", "add_line 0 0 50 240", "add_line 0 0 0 50 240",
                     "add_line 10 10 40 90 240"):
             assert "ERROR" not in u.cmd(cmd), cmd

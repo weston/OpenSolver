@@ -1243,6 +1243,31 @@ each on both devices, took 55.613 → 54.930 s (194 iterations, 1.460 chips both
   Unrolling the general loop alone, specializing decisions with two to four actions, using Metal's native
   bfloat conversion and unrolling the per-hand loops gave no further gain.
 
+## Metal river card scans on the M4 (#728)
+
+Each lane adds the opponent's hands that contain its card, in strength order. A showdown needs
+the sums at the ranks queried by the other player, a fold only the total. Fetching four entries
+and their weights before doing the additions lets the GPU overlap those reads. The addition
+order, the 32-lane scan of all hands and the table layout stay the same.
+
+M4, 16 GB, 10 threads, HUNL Medium to 0.3% of pot with `set_info_freq auto`. Wall seconds
+including building and publication, in order main (a33518e), change, change, main.
+
+| Tree | Main | Change | Iterations | Exploitability (chips) |
+|---|---|---|---|---|
+| 3BP | 6.707 / 6.780 | 6.662 / 6.654 | 125 | 5.797 |
+| SRP | 54.561 / 52.842 | 52.340 / 53.427 | 194 | 1.460 |
+
+Mean time within the solve to the first report at target went from 6.514 to 6.413 s on 3BP and
+46.587 to 45.706 s on SRP. SRP's end-to-end timings overlap. Both new solves reached the target
+earlier than either control. Every EV, best response and exploitability report matched.
+
+On 3BP, `WSOLVER_GPU_PROFILE=1` over the same 278 passes gave `river_call_fold` 322 → 299 ms,
+`river_two_bets` 2,203 → 2,169 ms and `river_betting_round` 1,475 → 1,465 ms. In the showdown
+scan alone, batches of 2 / 4 / 8 gave `river_call_fold` 326 / 300 / 302 ms. Unrolling the
+original loop by four gave 327 ms. Transposing the card lists made it worse (400 ms).
+Splitting the all-hands scan by channel among SIMD groups did not pay either.
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

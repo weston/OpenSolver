@@ -118,19 +118,42 @@ kernel void update_values(TRAVERSAL_BUFFERS, device const uint2* iso [[buffer(9)
     values[n.value_row * q.stride + h] = node_value;
   }
 }
+
+// One lane sums the opponent hands holding one card. Load four independent hand indices
+// and weights together, then add in the original order. A fold needs only the final sum.
+template <bool showdown, typename Sum, typename Reach, typename Entry>
+Sum scan_card(device const BoardPrefixes& b, device const PrefixEntry* indices, Reach reach,
+              threadgroup Entry* prefix, uint card) {
+  uint j = b.start[card + 1] + 1, end = b.start[card + 2];
+  Sum sum = 0;
+  if constexpr (showdown)
+    if (j == end) prefix[first_card_prefix + card] = 0;
+  constexpr uint batch = 4;
+  for (; j + batch <= end; j += batch) {
+    PrefixEntry entries[batch];
+    Sum weights[batch];
+#pragma clang loop unroll(full)
+    for (uint k = 0; k < batch; ++k) entries[k] = indices[b.index_offset + j + k];
+#pragma clang loop unroll(full)
+    for (uint k = 0; k < batch; ++k) weights[k] = Sum(reach[entries[k].hand]);
+#pragma clang loop unroll(full)
+    for (uint k = 0; k < batch; ++k) {
+      sum += weights[k];
+      if (showdown && entries[k].slot) prefix[entries[k].slot] = sum;
+    }
+  }
+  for (; j < end; ++j) {
+    PrefixEntry entry = indices[b.index_offset + j];
+    sum += Sum(reach[entry.hand]);
+    if (showdown && entry.slot) prefix[entry.slot] = sum;
+  }
+  return sum;
+}
+
 template <typename Sum = float, typename Reach, typename Entry>
 void river_prefixes(device const BoardPrefixes& b, device const PrefixEntry* indices, Reach reach,
                     threadgroup Entry* prefix, uint tid) {
-  if (tid < 52) {
-    uint start = b.start[tid + 1], end = b.start[tid + 2] - 1;
-    Sum s = 0;
-    if (start == end) prefix[first_card_prefix + tid] = 0;
-    for (uint j = start + 1; j <= end; ++j) {
-      PrefixEntry entry = indices[b.index_offset + j];
-      s += Sum(reach[entry.hand]);
-      if (entry.slot) prefix[entry.slot] = s;
-    }
-  }
+  if (tid < 52) scan_card<true, Sum>(b, indices, reach, prefix, tid);
   if (tid >= 64 && tid < 96) {
     uint lane = tid - 64;
     Sum carry = 0;
@@ -168,12 +191,7 @@ Sum showdown_payoff(HandPrefixes m, threadgroup const Entry* prefix, Sum same, S
 void count_fold_reach(device const BoardPrefixes& board, device const PrefixEntry* indices,
                       threadgroup const float* reach, threadgroup float* totals, uint hands, uint tid) {
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (tid < 52) {
-    float sum = 0;
-    for (uint j = board.start[tid + 1] + 1; j < board.start[tid + 2]; ++j)
-      sum += reach[indices[board.index_offset + j].hand];
-    totals[tid] = sum;
-  }
+  if (tid < 52) totals[tid] = scan_card<false, float>(board, indices, reach, totals, tid);
   if (tid >= 64 && tid < 96) {
     float sum = 0;
     for (uint j = tid - 64; j < hands; j += 32) sum += reach[j];

@@ -3210,6 +3210,16 @@ def check_metal_resume_memory(exe):
     regular, expected = resume(48, 1024, "v4_metal")
     compact, actual = resume(48, 28, "v4_metal")
     check(regular == [gpu], "the reference continuation uses Metal")
+    # Small trees use calloc. Some allocators (including ASan's) cannot
+    # share this block with Metal. Check both fallback paths in that case.
+    if len(compact) == 1 and "Metal cannot share the published strategy storage" in compact[0]:
+        _, ref = resume(48, 1024, "v4_hybrid")
+        check(compact[0].startswith(hybrid) and actual == ref, "unshareable sums resume exactly on both devices")
+        fallback, actual = resume(48, 28, "v4_metal", threads=4, refuse=True)
+        _, ref = resume(48, 1024, "auto", threads=4)
+        check(len(fallback) == 1 and fallback[0].startswith("SOLVER: device cpu") and actual == ref,
+              "unshareable sums with a refused hybrid resume exactly on CPU")
+        return
     check(compact == [gpu] and actual == expected,
           f"the sparse checkpoint matches ordinary Metal at the flop, turn and root ({compact})")
     both, _ = resume(48, 28, "v4_metal", threads=4)

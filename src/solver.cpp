@@ -621,7 +621,7 @@ static void showdown_lanes_256(const ShowdownBoard& sb, int p, int n, const SdJo
 // value line to fma(L, compat, fma(a, lt, b*le)); the fold is its explicit fma), so the outputs are
 // bit-identical whatever the width; test_solver's [river batch] check covers both.
 template <int W>
-static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJob* job, int ho) {
+static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJob* job, int ho, int folds) {
   static_assert(W == 4 || W == 8);
   constexpr int NH = W / 4;  // 128-bit halves
   const int o = 1 - p;
@@ -632,18 +632,28 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
   const int ng = static_cast<int>(sb.groups[p].size());
   const float* src[W];
   alignas(16) float va[W] = {}, vb[W] = {}, vl[W] = {};
-  int fl[W];  // fold lane of job t, or -1
-  int lanes = n;
+  // Put jobs with a fused fold first, ordinary jobs next and those returning compatible mass
+  // last. The fold reach for job j goes in lane W - 1 - j. This makes both source lanes known at
+  // compile time in the final pass, regardless of the order in which the walk queued the jobs.
+  float* out[W] = {};
+  float* cmp[W] = {};
+  float pay[W / 2] = {};
+  int f = 0, regular = folds, last = n;
+  bool fold_with_compat = false;
   for (int t = 0; t < W; ++t) src[t] = job[0].ro;  // unused lanes: any readable row of length ho
   for (int t = 0; t < n; ++t) {
-    src[t] = job[t].ro;
-    va[t] = job[t].W - job[t].T;
-    vb[t] = job[t].T - job[t].L;
-    vl[t] = job[t].L;
-    fl[t] = -1;
-    if (job[t].xf) {
-      src[lanes] = job[t].xf;
-      fl[t] = lanes++;
+    const SdJob& a = job[t];
+    const int j = a.xf ? f++ : (a.compat ? --last : regular++);
+    src[j] = a.ro;
+    va[j] = a.W - a.T;
+    vb[j] = a.T - a.L;
+    vl[j] = a.L;
+    out[j] = a.out;
+    cmp[j] = a.compat;
+    if (a.xf) {
+      src[W - 1 - j] = a.xf;
+      pay[j] = a.pay;
+      fold_with_compat |= a.compat != nullptr;
     }
   }
   ArenaScope sc;
@@ -703,31 +713,48 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
     Lv[k] = vld1q_f32(vl + 4 * k);
   }
   const float32x4_t Z = vdupq_n_f32(0.0f);
-  for (int i = 0; i < np; ++i) {
-    const SdEntry q = pe[i];
-    const float* sr = roH + W * (q.same >= 0 ? q.same : ho);
-    for (int k = 0; k < NH; ++k) {
-      const float32x4_t srk = vld1q_f32(sr + 4 * k);
-      const float32x4_t le = vaddq_f32(vld1q_f32(leT + W * i + 4 * k), srk);
-      const float32x4_t c = vaddq_f32(qh(q, k), srk);
-      // fma(L, compat, fma(a, lt, b*le)), then 0 + v (the scalar kernel adds into a zeroed row)
-      const float32x4_t v = vfmaq_f32(vfmaq_f32(vmulq_f32(Bv[k], le), Av[k], vld1q_f32(ltT + W * i + 4 * k)), Lv[k], c);
-      vst1q_f32(ltT + W * i + 4 * k, vaddq_f32(Z, v));
-      vst1q_f32(leT + W * i + 4 * k, c);
+  // Write each hand straight from the vectors. Specialize just this loop for the common counts
+  // of jobs, folds and compatible rows, so the stores need no per-hand branches (#730).
+  // A negative compat_count leaves each job to request its own compatible mass.
+  auto finish = [&](int count, int paired, int compat_count) __attribute__((always_inline)) {
+    if (n != count || folds != paired || (compat_count >= 0 && (fold_with_compat || n - last != compat_count)))
+      return false;
+    for (int i = 0; i < np; ++i) {
+      float32x4_t val[NH], mass[NH];
+      const SdEntry q = pe[i];
+      const float* sr = roH + W * (q.same >= 0 ? q.same : ho);
+      for (int k = 0; k < NH; ++k) {
+        const float32x4_t srk = vld1q_f32(sr + 4 * k);
+        const float32x4_t le = vaddq_f32(vld1q_f32(leT + W * i + 4 * k), srk);
+        const float32x4_t c = vaddq_f32(qh(q, k), srk);
+        // fma(L, compat, fma(a, lt, b*le)), then 0 + v (the scalar kernel adds into a zeroed row)
+        const float32x4_t v = vfmaq_f32(
+            vfmaq_f32(vmulq_f32(Bv[k], le), Av[k], vld1q_f32(ltT + W * i + 4 * k)), Lv[k], c);
+        val[k] = vaddq_f32(Z, v);
+        mass[k] = c;
+      }
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 8
+#endif
+      for (int t = 0; t < W; ++t) {
+        if (t >= count) continue;
+        float v = val[t / 4][t % 4];
+        if (t < W / 2 && t < paired) v = std::fma(pay[t], mass[NH - 1][3 - t], v);
+        out[t][q.idx] = v;
+        if (compat_count < 0 ? cmp[t] != nullptr : t >= count - compat_count) cmp[t][q.idx] = mass[t / 4][t % 4];
+      }
     }
+    return true;
+  };
+  if constexpr (W == 4) {
+    if (finish(2, 1, 0) || finish(3, 1, 1) || finish(2, 0, 1)) return;
+  } else {
+    if (finish(5, 2, 3) || finish(5, 3, 2) || finish(4, 1, 2) || finish(4, 2, 1) ||
+        finish(6, 2, 4) || finish(5, 2, 2)) return;
   }
-  for (int t = 0; t < n; ++t) {
-    float* out = job[t].out;
-    if (fl[t] >= 0) {
-      const float pay = job[t].pay;
-      const int f = fl[t];
-      for (int i = 0; i < np; ++i) out[pe[i].idx] = std::fma(pay, leT[W * i + f], ltT[W * i + t]);
-    } else {
-      for (int i = 0; i < np; ++i) out[pe[i].idx] = ltT[W * i + t];
-    }
-    if (float* cmp = job[t].compat)
-      for (int i = 0; i < np; ++i) cmp[pe[i].idx] = leT[W * i + t];
-  }
+  finish(n, folds, -1);  // any mix, including a job with both outputs and a fused fold
 }
 #endif
 
@@ -789,8 +816,8 @@ void showdown_batch(const ShowdownBoard& sb, int p, int n, const SdJob* job, int
 #if PIO_SHOWDOWN_NEON
       // Half width for up to 4 lanes. On Zen 5 the same split (a 128-bit showdown_lanes_256) measured
       // no faster, so the x86 builds keep one width.
-      if (lanes <= 4) showdown_lanes_neon<4>(sb, p, m, job + k, ho);
-      else showdown_lanes_neon<8>(sb, p, m, job + k, ho);
+      if (lanes <= 4) showdown_lanes_neon<4>(sb, p, m, job + k, ho, lanes - m);
+      else showdown_lanes_neon<8>(sb, p, m, job + k, ho, lanes - m);
 #else
       showdown_lanes_256(sb, p, m, job + k, ho);
 #endif

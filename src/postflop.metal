@@ -296,48 +296,52 @@ kernel void river_call_fold(TRAVERSAL_BUFFERS, device const BoardPrefixes* board
   }
 }
 
+// A lane visits the same opponents in the same order for each hand. Reuse their four
+// betting-line reaches across hands, and the payoff of each hand pair across lines.
 template <typename Count>
-float4 allin_sums(device const Count* row, uint O, uint lane, float scale, uint p, device const float* reach,
-                  uint4 reaches, float4 spread, float4 loss) {
-  float4 sums = 0;
+void allin_sums(device const Count* rows, uint O, uint lane, float scale, uint p, device const float* reach,
+                uint4 reaches, float spread, float loss, uint remaining, thread float4* sums) {
   for (uint j = lane; j < O; j += 32) {
-    int count = row[j];
-    if (count < 0) continue;
-    float e = float(count) * scale;
-    if (p) e = 1.f - e;
     float4 weights(reach[reaches.x + j], reach[reaches.y + j], reach[reaches.z + j], reach[reaches.w + j]);
-    sums = fma(weights, fma(spread, float4(e), loss), sums);
+#pragma clang loop unroll(full)
+    for (uint i = 0; i < metal_allin_hands; ++i) {
+      // Repeat the last valid row in a partial group. Only real rows are stored below.
+      int count = rows[min(i, remaining - 1) * O + j];
+      float e = float(count) * scale;
+      if (p) e = 1.f - e;
+      // Negative counts mark blocked pairs, which contribute nothing.
+      float payoff = select(0.f, fma(spread, e, loss), count >= 0);
+      sums[i] = fma(weights, float4(payoff), sums[i]);
+    }
   }
-  return sums;
 }
 
 kernel void allin(TRAVERSAL_BUFFERS, device const AllinTable* tables [[buffer(9)]],
                   device const short* counts [[buffer(10)]], device const AllinBatch* batches [[buffer(14)]],
                   uint2 group [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
                   ushort lane [[thread_index_in_simdgroup]]) {
-  uint h = group.y * 4 + tid / 32;
+  uint h = group.y * metal_allin_group_hands + (tid / 32) * metal_allin_hands;
   uint H = q.p ? q.hands1 : q.hands0, O = q.p ? q.hands0 : q.hands1;
   if (h >= H) return;
   device const AllinBatch& batch = batches[group.x];
   uint4 reaches;
-  float4 spread, loss;
-  for (uint k = 0; k < 4; ++k) {
-    reaches[k] = batch.reach_offset[q.p][k];
-    spread[k] = batch.win_minus_loss[q.p][k];
-    loss[k] = batch.loss[q.p][k];
-  }
+  for (uint k = 0; k < 4; ++k) reaches[k] = batch.reach_offset[q.p][k];
+  float spread = batch.win_minus_loss[q.p][0], loss = batch.loss[q.p][0];
   device const float* reach = q.p ? oop_reach : ip_reach;
   AllinTable table = tables[batch.table];
   device const short* start = counts + table.word_offset;
-  float4 sums;
+  float4 sums[metal_allin_hands] = {};
   if (table.bytes_per_count == 1)
-    sums = allin_sums(reinterpret_cast<device const char*>(start) + h * O, O, lane, table.scale, q.p,
-                      reach, reaches, spread, loss);
+    allin_sums(reinterpret_cast<device const char*>(start) + h * O, O, lane, table.scale, q.p,
+               reach, reaches, spread, loss, H - h, sums);
   else
-    sums = allin_sums(start + h * O, O, lane, table.scale, q.p, reach, reaches, spread, loss);
-  for (uint k = 0; k < 4; ++k) {
-    float s = simd_sum(sums[k]);
-    if (!lane && k < batch.count) values[batch.value_offset[k] + h] = s;
+    allin_sums(start + h * O, O, lane, table.scale, q.p, reach, reaches, spread, loss, H - h, sums);
+#pragma clang loop unroll(full)
+  for (uint i = 0; i < metal_allin_hands; ++i) {
+    for (uint k = 0; k < 4; ++k) {
+      float s = simd_sum(sums[i][k]);
+      if (!lane && h + i < H && k < batch.count) values[batch.value_offset[k] + h + i] = s;
+    }
   }
 }
 

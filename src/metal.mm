@@ -821,7 +821,15 @@ class PostflopSolve final : public MetalSolve {
     vector<AllinBatch> batches;
     for (unsigned i : allin_ids) {
       const auto& n = packed_nodes[i];
-      if (batches.empty() || batches.back().table != n.aux || batches.back().count == 4)
+      // The kernel computes one payoff for all four lines. Split even on the same board
+      // if the terminal investments or payoffs differ.
+      auto fits = [&](const AllinBatch& b) {
+        if (b.table != n.aux || b.count == 4) return false;
+        for (unsigned p = 0; p < 2; ++p)
+          if (b.loss[p][0] != n.loss[p] || b.win_minus_loss[p][0] != n.win[p] - n.loss[p]) return false;
+        return true;
+      };
+      if (batches.empty() || !fits(batches.back()))
         batches.emplace_back().table = n.aux;
       auto& batch = batches.back();
       const unsigned k = batch.count++;
@@ -962,7 +970,7 @@ class PostflopSolve final : public MetalSolve {
     buffers[14] = allin_batches;
     buffers[9] = equity_tables;
     buffers[10] = equity[p];
-    dispatch(allins, allin_range, 0, (g.num_hands(p) + 3) / 4);
+    dispatch(allins, allin_range, 0, (g.num_hands(p) + metal_allin_group_hands - 1) / metal_allin_group_hands);
     buffers[9] = iso;
     buffers[10] = perms[p];
     for (size_t i = levels.size(); i-- > 0;) {

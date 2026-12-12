@@ -76,6 +76,9 @@ struct AllinTable {
   float scale;
 };
 
+// Metal uses four SIMD groups per 128-thread group. Each also processes several hands.
+WSOLVER_ANON_ENUM { metal_allin_hands = 4, metal_allin_group_hands = 4 * metal_allin_hands };
+
 struct AllinBatch {
   unsigned table, count, value_offset[4], reach_offset[2][4];
   float win_minus_loss[2][4], loss[2][4];

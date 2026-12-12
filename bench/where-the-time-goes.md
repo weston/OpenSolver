@@ -1340,6 +1340,41 @@ responses and exploitabilities matched at every report.
 | threebet_mono | 10 | 5 | 4.853 | 4.787 | 1.4% | 170 | 0.589 |
 | HUNL 3BP Medium | 10 | auto | 14.350 | 14.109 | 1.7% | 125 | 5.874 |
 
+## Batching Metal's river scans on the M4 (#738)
+
+The scan over all opponent hands runs in one SIMD group. Each group of 32 hands has
+an independent inclusive sum. Only the addition of the previous group's last value
+needs to wait. Computing four sums ahead leaves the additions and broadcasts in
+order. The old loop handles the remaining 0–127 hands, including partial groups.
+
+On HUNL 3BP Medium, 278 passes with `WSOLVER_GPU_PROFILE=1` took 5,598 → 5,197 ms
+of GPU time. Of that, `river_two_bets` went from 2,151 to 1,958 ms,
+`river_betting_round` from 1,442 to 1,278 ms, `river_bet_check` from 450 to 398 ms
+and `river_call_fold` from 293 to 275 ms. The smaller `terminal` went from 89 to 95 ms.
+
+In scratch builds, batching 1 / 2 / 3 / 4 / 6 / 8 groups took 5,621 / 5,335 / 5,217 /
+5,215 / 5,206 / 5,253 ms. A compiler unroll hint alone took 5,648 ms. Grouping 16
+boards by storage order added little once the scans ran in batches (5,137 → 5,134 ms
+in consecutive runs). Giving the fold reaches a separate allocation to overlap the
+fold and showdown work slowed `river_two_bets` to 2,446 ms.
+
+M4, 16 GB, 10 threads. Mean wall seconds including build and publication against
+a896df4, with automatic reporting. Targets were 0.3% of pot on HUNL 3BP Medium
+and 0.5% on the 25bb fixture. Hybrid used the default 75% GPU share. Each comparison
+kept every EV, best response and exploitability report.
+
+| Tree and device | Runs per build | Main (s) | Change (s) | Time change | Iterations | Exploitability (chips) |
+|---|---|---|---|---|---|---|
+| 3BP hybrid | 6 | 6.448 | 6.179 | −4.2% | 125 | 5.797 |
+| 3BP GPU | 6 | 8.033 | 7.560 | −5.9% | 123 | 5.862 |
+| 25bb hybrid | 2 | 25.496 | 24.280 | −4.8% | 156 | 0.186 |
+| 3BP CPU | 2 | 13.784 | 13.848 | +0.5% | 125 | 5.874 |
+
+Order was main, change, change, main. The first unprofiled hybrid run of the new
+shader took 6.786 s vs 6.440 s on main. Repeating both 3BP Metal comparisons in
+reverse order and then forward with warm pipelines gave 6.449 → 6.057 s on hybrid
+and 7.995 → 7.470 s on GPU alone. The table includes all three sets.
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

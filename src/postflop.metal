@@ -161,7 +161,26 @@ void river_prefixes(device const BoardPrefixes& b, device const PrefixEntry* ind
       prefix[empty_prefix] = 0;
       if (b.start[1] == 1) prefix[total_prefix] = 0;
     }
-    for (uint base = 1; base < b.start[1]; base += 32) {
+    // Each 32-hand scan is independent until we add the preceding group's last
+    // value. Batch the reads and scans, then apply those carries in order.
+    constexpr uint batch = 4;
+    uint base = 1;
+    for (; base + 32 * batch <= b.start[1]; base += 32 * batch) {
+      PrefixEntry entries[batch];
+      Sum sums[batch];
+#pragma clang loop unroll(full)
+      for (uint k = 0; k < batch; ++k) {
+        entries[k] = indices[b.index_offset + base + lane + 32 * k];
+        sums[k] = simd_prefix_inclusive_sum(Sum(reach[entries[k].hand]));
+      }
+#pragma clang loop unroll(full)
+      for (uint k = 0; k < batch; ++k) {
+        Sum t = sums[k] + carry;
+        carry = simd_broadcast(t, 31);
+        if (entries[k].slot) prefix[entries[k].slot] = t;
+      }
+    }
+    for (; base < b.start[1]; base += 32) {
       uint j = base + lane;
       PrefixEntry entry = {};
       if (j < b.start[1]) entry = indices[b.index_offset + j];

@@ -3167,18 +3167,18 @@ def check_solve_device(exe):
                     "add_line 30 30 90 240", "add_line 30 30 30 90 240", "add_line 0 40 40", "add_line 240"):
             assert "ERROR" not in u.cmd(cmd), cmd
 
-        def strategies(algorithm, paths):
+        def strategies(algorithm, paths, steps=4):
             u.solver_msgs.clear()
             for cmd in ("set_algorithm " + algorithm, "build_tree", "set_rake .05 10", "set_accuracy 0",
-                        "set_info_freq 2", "go 4 steps", "wait_for_solver"):
+                        "set_info_freq 2", f"go {steps} steps", "wait_for_solver"):
                 assert "ERROR" not in u.cmd(cmd), cmd
             if algorithm == "v4_gpu":
                 assert ["SOLVER: device gpu"] in u.solver_msgs
             return [floats(u.cmd("show_strategy " + path)) for path in paths]
 
-        def compare_strategies(paths, message):
-            reference = strategies("auto", paths)
-            actual = strategies("v4_gpu", paths)
+        def compare_strategies(paths, message, steps=4):
+            reference = strategies("auto", paths, steps)
+            actual = strategies("v4_gpu", paths, steps)
             check(all(len(x) == len(y) and max(abs(a - b) for a, b in zip(x, y)) < .002
                       for x, y in zip(reference, actual)), message)
 
@@ -3217,6 +3217,20 @@ def check_solve_device(exe):
                               "9c7d,9c3c,9cTc,9cAc,9c6s,9cAh,9cQd,9c7s")
         compare_strategies([river + branch for branch in branches],
                            "mixed card counts give the CPU's strategies at both river sizes and after raises")
+
+        # On the 2s river one opponent scan ends on a batch boundary and the other
+        # has a single hand left. Both must carry the preceding batches' mass (#738).
+        board = {"Js", "8h", "4d", "7c", "2s"}
+        live = [h for h in hand_order(u) if h[:2] not in board and h[2:] not in board]
+        # Check the first strategy update on every fourth hand. This range already
+        # diverges between devices on step three. Check four steps on a different mix.
+        for stride, steps in ((4, 2), (3, 4)):
+            for player, count in (("OOP", 256), ("IP", 257)):
+                hands = live[::stride][:count]
+                assert len(hands) == count
+                assert "ok!" in u.cmd(f"set_range {player} " + ",".join(hands))
+            compare_strategies([river + branch for branch in branches],
+                               f"river showdown scans match CPU with 256 and 257 live hands at step {steps}", steps)
         assert "ok!" in u.cmd("set_range OOP 22+,AJs:0.4,AKo")
         assert "ok!" in u.cmd("set_range IP 22+,T9s:0.7,AQo")
 

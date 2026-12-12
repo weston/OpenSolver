@@ -1291,6 +1291,32 @@ exploitabilities matched.
 | threebet_mono | 10 | 4.964 / 5.038 | 4.675 / 4.753 | 5.7% | 170 | 0.589 |
 | threebet_mono | 1 | 25.966 / 25.969 | 24.261 / 24.186 | 6.7% | 170 | 0.589 |
 
+## Reusing opponent reaches in Metal all-ins (#732)
+
+One SIMD group evaluates four consecutive hands. Each lane reads the opponent reaches for up to
+four betting lines once and uses them for all four hands. The lines share a board and payoff,
+checked for both players when packing. A blocked hand pair has payoff zero. Each hand keeps its
+opponent order, fused multiply-adds and SIMD reduction.
+
+On the M4, profiling HUNL 3BP Medium (`WSOLVER_GPU_PROFILE=1`, 278 passes) gave 380 → 196 ms for
+`allin`. Four hands together took 257 ms, sharing the payoff across lines took that to 219 ms,
+and selecting zero for a blocked pair saved the rest. Eight hands gave 185 ms in the kernel
+but no further improvement in total profiled GPU time.
+
+M4, 16 GB, 10 threads, `set_info_freq auto`. Mean wall seconds including build and publication.
+ABBA order with main (dd05790) first. Hybrid 3BP also ran in the opposite order, four runs per
+build in total after warm-up. Both hybrid spots used 75% GPU. Each row kept the same reports.
+
+| Tree | Device | Target | Main | Change | Iterations | Exploitability (chips) |
+|---|---|---|---|---|---|---|
+| HUNL 3BP Medium | Hybrid | 0.3% | 6.794 | 6.581 | 125 | 5.797 |
+| HUNL 3BP Medium | GPU | 0.3% | 8.278 | 8.098 | 123 | 5.862 |
+| 25bb fixture | Hybrid | 0.5% | 26.350 | 25.874 | 156 | 0.186 |
+
+In a first hybrid 3BP set before the two warmed sets, the new shader took 7.315 s on its first
+unprofiled solve and 6.622 s on its second. Including that set gives 6.792 → 6.710 s over six
+runs per build. The warmed runs alone saved 3.1%.
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

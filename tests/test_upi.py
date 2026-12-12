@@ -3251,6 +3251,13 @@ def check_solve_device(exe):
         for cmd in ("build_tree", "set_accuracy 0", "go 1 steps", "wait_for_solver"):
             assert "ERROR" not in u.cmd(cmd), cmd
         check(u.cmd("show_strategy r:0") == stopped, "stopping at accuracy publishes only the checked iteration")
+        # 33 and 35 hands leave different partial groups on Metal. The six flop all-ins also
+        # leave a partial batch of betting lines. The turn uses byte counts, the flop shorts.
+        for cmd in ("set_range OOP AA,KK,QQ,TT,99,7s6s,7h6h,2c2s",
+                    "set_range IP KK,QQ,TT,99,77,AcAh,AdAs,AcAs,AcAd,2c2d"):
+            assert "ok!" in u.cmd(cmd), cmd
+        compare_strategies(("r:0", "r:0:b240", "r:0:c:b100:b240", "r:0:c:c:2c:b90", "r:0:c:c:2c:b90:b240"),
+                           "partial all-in batches on flop and turn match CPU with unequal ranges")
         for cmd in ("clear_lines", "set_board 7s7h7d2c", "set_range OOP 22+,A2s+,K2s+,Q2s+,A2o+,K9o+",
                     "set_range IP " + " ".join(["1"] * 1326), "add_line 0 0 0 100", "add_line 0 0 100"):
             assert "ok!" in u.cmd(cmd), cmd

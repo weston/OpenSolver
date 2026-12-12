@@ -745,14 +745,21 @@ class ResolveIntegrationTest(unittest.TestCase):
         self.assertIsNone(first["error"])
         self.assertIsNotNone(first["result"])
         self.assertTrue(first["tree"])
-        st, d = self.req("/api/resolve/start", "POST", dict(SIZING, id="r:0", accuracy=1e-9))  # runs until stopped
-        self.assertEqual(st, 200, d)
-        st, now = self.req("/api/resolve/status")
-        self.assertTrue(now["busy"])
-        self.assertIsNone(now["result"])
-        self.assertFalse(now["tree"])
-        self.assertEqual(self.req("/api/resolve/stop", "POST", {})[0], 200)
+        # Even a tight target can finish on the river before the next HTTP request.
+        # Hold the worker at its first subgame command until Stop has cancelled it.
+        with self.mgr.rsolver.cmd_lock:
+            st, d = self.req("/api/resolve/start", "POST", dict(SIZING, id="r:0", accuracy=ACC))
+            self.assertEqual(st, 200, d)
+            st, now = self.req("/api/resolve/status")
+            self.assertEqual(st, 200, now)
+            self.assertTrue(now["busy"])
+            self.assertIsNone(now["result"])
+            self.assertFalse(now["tree"])
+            st, stopped = self.req("/api/resolve/stop", "POST", {})
+            self.assertEqual(st, 200, stopped)
+            self.assertTrue(stopped["was_busy"])
         after = self.wait_job()
+        self.assertIsNone(after["error"])
         self.assertIsNone(after["result"], after["result"])
         self.assertFalse(after["tree"])
         st, d = self.req("/api/resolve/strategy?id=r:0")

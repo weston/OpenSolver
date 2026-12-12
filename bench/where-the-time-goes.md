@@ -1268,6 +1268,29 @@ scan alone, batches of 2 / 4 / 8 gave `river_call_fold` 326 / 300 / 302 ms. Unro
 original loop by four gave 327 ms. Transposing the card lists made it worse (400 ms).
 Splitting the all-hands scan by channel among SIMD groups did not pay either.
 
+## NEON river results on the M4 (#730)
+
+The last vector pass over the hands used to put each hand's value and compatible mass back into
+the two scratch arrays. Each job then walked those arrays and the hand indices again. The pass now
+writes to each job directly. Jobs with an opponent fold occupy the first lanes. Their
+fold reaches occupy the last lanes in reverse order, giving each job a fixed source for the fold.
+Only the final loop is specialized for the common numbers of jobs, folds and compatible rows.
+
+A first attempt with a variable lane index slowed 25 steps of `threebet_mono` at one thread from
+3.78 to 4.23 s. Unrolling the stores helped. Specializing the common counts removed most of the
+branches in the hand loop. Moving the fold addition into a vector multiply-add alone saved less.
+
+M4, 16 GB, CPU (`set_algorithm auto`). Wall seconds to 0.3% of pot, including build and
+publication. Order was main (a33518e), change, change, main. The HUNL Medium preset used
+`set_info_freq auto` and the full river tree used 5. All reported EVs, best responses and
+exploitabilities matched.
+
+| Tree | Threads | Main | Change | Mean reduction | Iterations | Exploitability (chips) |
+|---|---|---|---|---|---|---|
+| HUNL 3BP Medium | 10 | 14.866 / 14.971 | 14.108 / 13.979 | 5.9% | 125 | 5.874 |
+| threebet_mono | 10 | 4.964 / 5.038 | 4.675 / 4.753 | 5.7% | 170 | 0.589 |
+| threebet_mono | 1 | 25.966 / 25.969 | 24.261 / 24.186 | 6.7% | 170 | 0.589 |
+
 ## Larger ideas measured on the M1 Ultra, 2026-11-28 (#634)
 
 M1 Ultra (16 P + 4 E cores, 64-core GPU, 128 GB), the viewer's Smart trees to 0.3% of pot with a plain `go`.

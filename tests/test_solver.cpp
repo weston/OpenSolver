@@ -1684,6 +1684,50 @@ static bool compact_rows_roundtrip() {
   return ok;
 }
 
+// Check the lane mapping independently of which batches the tree walk happens to produce (#730).
+// Distinct binary fractions keep this exact even on builds that contract multiplies differently.
+static bool showdown_job_order(const GameTree& g) {
+  if (g.showdowns.empty()) return false;
+  const ShowdownBoard& sb = g.showdowns.front();
+  for (int p = 0; p < 2; ++p) {
+    const int hp = g.num_hands(p), ho = g.num_hands(1 - p);
+    std::vector<float> reach(8 * ho), fold(8 * ho), out(8 * hp), mass(8 * hp), value(hp), compat(hp);
+    for (int i = 0; i < 8 * ho; ++i) {
+      reach[i] = (i * 7 % 31) / 64.f;
+      fold[i] = (i * 3 % 23) / 64.f;
+    }
+    for (int n = 1; n <= 8; ++n) {
+      for (int mask = 0; mask < (1 << n); ++mask) {
+        SdJob jobs[8];
+        std::fill(out.begin(), out.end(), -999.f);
+        std::fill(mass.begin(), mass.end(), -999.f);
+        for (int t = 0; t < n; ++t) {
+          const bool fused = (mask >> t) & 1;
+          jobs[t] = {reach.data() + t * ho, 24.f + t, -12.f - t, 2.f, out.data() + t * hp,
+                     !fused && t != n / 2 ? mass.data() + t * hp : nullptr,
+                     fused ? fold.data() + t * ho : nullptr, 7.f + t};
+        }
+        showdown_batch(sb, p, n, jobs, ho);
+        for (int t = 0; t < n; ++t) {
+          const SdJob& j = jobs[t];
+          const SdFold f{j.xf, j.pay};
+          std::fill(value.begin(), value.end(), 0.f);
+          std::fill(compat.begin(), compat.end(), 0.f);
+          showdown_board_scalar(sb, j.W, j.L, j.T, p, j.ro, value.data(), j.compat ? compat.data() : nullptr,
+                                j.xf ? &f : nullptr);
+          if (!std::equal(value.begin(), value.end(), j.out) ||
+              (j.compat && !std::equal(compat.begin(), compat.end(), j.compat))) {
+            std::printf("[river batch] player %d, %d jobs, fold mask %d, job %d: DIFFER\n", p, n, mask, t);
+            return false;
+          }
+        }
+      }
+    }
+  }
+  std::printf("[river batch] every fold order for 1-8 jobs matches scalar for both players\n");
+  return true;
+}
+
 // #186: the two-phase river walk (river_cfr) must reproduce walk_t exactly: same regrets and
 // strategy sums, bit for bit, after many iterations with pruning, fold pairing, the opponent's fused
 // fold and all-in tables in play. Forced on here so scalar builds test the walk logic too.
@@ -1701,6 +1745,7 @@ static bool river_batch_matches() {
   cfg.lines.add = {{0, 50, 50, 150, 150}, {0, 0, 50, 150, 400}, {50, 150, 150, 400}, {0, 0, 0, 100, 100}, {0, 100, 400}};
   GameTree g1, g2;
   if (!g1.build(cfg, err) || !g2.build(cfg, err)) { std::printf("build: %s\n", err.c_str()); return false; }
+  if (!showdown_job_order(g1)) return false;
   Solver s1(g1), s2(g2);
   s1.river_batch = false;
   s2.river_batch = true;

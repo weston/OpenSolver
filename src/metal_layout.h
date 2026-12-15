@@ -38,9 +38,9 @@ struct PrefixEntry {
 };
 WSOLVER_ANON_ENUM { empty_prefix = 0, total_prefix = 1, first_card_prefix = 2, first_rank_prefix = first_card_prefix + 52 };
 // Metal packs four hand/slot pairs into each uint4. On Metal start[0] is
-// the all-hands length and start[1..52] hold offset | (length << 16).
+// the padded all-hands length and start[1..52] hold offset | (length << 16).
 // The discrete backends use the same records with cumulative offsets.
-WSOLVER_ANON_ENUM { metal_card_batch = 4 };
+WSOLVER_ANON_ENUM { metal_card_batch = 4, metal_hand_batch = 32 };
 struct BoardPrefixes {
   unsigned index_offset, hand_offset, start[54], prefix_count;
 };

@@ -182,11 +182,8 @@ void river_prefixes(device const BoardPrefixes& b, device const PrefixEntry* ind
       }
     }
     for (; base < count; base += 32) {
-      uint j = base + lane;
-      PrefixEntry entry = {};
-      if (j < count) entry = indices[b.index_offset + j];
-      Sum w = j < count ? Sum(reach[entry.hand]) : Sum(0);
-      Sum t = simd_prefix_inclusive_sum(w) + carry;
+      PrefixEntry entry = indices[b.index_offset + base + lane];
+      Sum t = simd_prefix_inclusive_sum(Sum(reach[entry.hand])) + carry;
       carry = simd_broadcast(t, 31);
       if (entry.slot) prefix[entry.slot] = t;
     }

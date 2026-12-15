@@ -3404,6 +3404,16 @@ def check_solve_device(exe):
                 assert "ok!" in u.cmd(f"set_range {player} " + ",".join(hands))
             compare_strategies([river + branch for branch in branches],
                                f"river showdown scans match CPU with 256 and 257 live hands at step {steps}", steps)
+        # Leave the last 32-hand scan just short, or give a new scan one
+        # hand, with nonzero reach on the hand read by the padding (#771).
+        for stride, left, right in ((11, 95, 97), (8, 127, 129)):
+            for player, count in (("OOP", left), ("IP", right)):
+                hands = live[::stride][:count]
+                assert len(hands) == count
+                hands[0] += ":0.625"
+                assert "ok!" in u.cmd(f"set_range {player} " + ",".join(hands))
+            compare_strategies([river + branch for branch in branches],
+                               f"partial river scans match CPU with {left} and {right} live hands", 2)
         # As is the final card span. It has five hands here, four after a 2c
         # river and none after As. A partial scan must not change a fold total.
         assert "ok!" in u.cmd("set_range OOP AsKh,As6d,2s2h,9c9d,AhKh:0.75,AcTc,5d3s,KhKd,AdKc")

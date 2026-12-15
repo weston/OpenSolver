@@ -74,6 +74,13 @@ class Upi:
         self.send_raw(line)
         return self.read_response(timeout)
 
+    def wait_for_iterations(self, minimum, timeout=10):
+        deadline = time.monotonic() + timeout
+        while int(self.cmd("show_iters")) < minimum:
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"solver did not reach iteration {minimum}")
+            time.sleep(0.002)
+
     def close(self):
         try:
             self.send_raw("exit")
@@ -3099,20 +3106,24 @@ def check_sampled_averaging(exe):
                 run(f'load_tree "{paired}" full')
                 u.solver_msgs.clear()
                 run("set_info_freq 8")
-                run("go 124 steps")
-                deadline = time.monotonic() + 15
-                while int(run("show_iters")) < 98:
-                    if time.monotonic() >= deadline:
-                        raise AssertionError("compact GPU solve did not reach the hold")
-                    time.sleep(.001)
+                # A fast solve can finish step 124 before the hold arrives (#773). A timed
+                # solve keeps the saved precision flags at zero accuracy, just as a step solve does.
+                run("go 60 seconds")
+                u.wait_for_iterations(98, timeout=15)
                 run("hold")
                 held = int(run("show_iters"))
-                assert 98 <= held < 124
+                assert held >= 98 and ["SOLVER: device gpu"] in u.solver_msgs
                 run(f'dump_tree "{mid}" lossless')
+                # After step 1024 a continuation keeps compact regrets and uses full-precision sums.
+                mode = 16 | 64 | (128 if held < 1024 else 0)
+                check(saved_mode(mid) == mode, "the held checkpoint preserves the GPU precision at the pause")
                 original = run("calc_results")
                 run("lock_node r:0:c:b30")
                 run("release")
-                run("wait_for_solver")
+                u.wait_for_iterations(held + 26, timeout=15)
+                run("stop")
+                remaining = int(run("show_iters")) - held
+                assert remaining >= 26
                 fallback = run("show_strategy r:0:c"), run("calc_results")
                 check(any(m[0].startswith("SOLVER: device cpu") for m in u.solver_msgs),
                       "editing a held compact GPU solve uses CPU for the remaining sweeps")
@@ -3120,7 +3131,7 @@ def check_sampled_averaging(exe):
                 run(f'load_tree "{mid}" full')
                 check(run("calc_results") == original, "the held lossless checkpoint contains the committed regrets")
                 run("lock_node r:0:c:b30")
-                resumed = steps(124 - held), run("calc_results")
+                resumed = steps(remaining), run("calc_results")
                 check(resumed == fallback, "a CPU reload and the live GPU fallback finish identically")
 
             run("set_algorithm v4_large")
@@ -3247,13 +3258,6 @@ def check_solve_device(exe):
         for cmd in setup:
             assert "ERROR" not in u.cmd(cmd), cmd
 
-        def wait_for_iterations(minimum):
-            deadline = time.monotonic() + 10
-            while int(u.cmd("show_iters")) < minimum:
-                if time.monotonic() >= deadline:
-                    raise AssertionError(f"solver did not reach iteration {minimum}")
-                time.sleep(0.002)
-
         def run(algorithm=None):
             if algorithm:
                 assert "ok!" in u.cmd("set_algorithm " + algorithm)
@@ -3284,7 +3288,7 @@ def check_solve_device(exe):
                   "ok!" in u.cmd("load_tree " + path) and floats(u.cmd("show_strategy r:0")) == gpu,
                   "lossless save and lazy load retain GPU strategies")
             u.cmd("go")
-            wait_for_iterations(9)
+            u.wait_for_iterations(9)
             u.cmd("hold")
             tick = int(u.cmd("show_iters"))
             edited = " ".join(["1"] * 1326 + ["0"] * 1326)
@@ -3292,7 +3296,7 @@ def check_solve_device(exe):
             snapshot = os.path.join(tmp, "edited.cfr")
             assert "ok!" in u.cmd("dump_tree " + snapshot + " lossless")
             u.cmd("release")
-            wait_for_iterations(tick + 3)
+            u.wait_for_iterations(tick + 3)
             u.cmd("stop")
             remaining = int(u.cmd("show_iters")) - tick
             live = u.cmd("show_strategy r:0:c:b50")
@@ -3304,13 +3308,13 @@ def check_solve_device(exe):
             tick = int(u.cmd("show_iters"))
             u.solver_msgs.clear()
             u.cmd("go")
-            wait_for_iterations(tick + 1)
+            u.wait_for_iterations(tick + 1)
             u.cmd("hold")
             u.cmd("lock_node r:0")
             locked = u.cmd("show_strategy r:0")
             tick = int(u.cmd("show_iters"))
             u.cmd("release")
-            wait_for_iterations(tick + 1)
+            u.wait_for_iterations(tick + 1)
             u.cmd("stop")
             check(["SOLVER: device gpu"] in u.solver_msgs and
                   any(m[0].startswith("SOLVER: device cpu") for m in u.solver_msgs) and

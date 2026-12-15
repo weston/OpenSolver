@@ -1156,15 +1156,14 @@ static float expand_regret(uint16_t value) { return std::bit_cast<float>(bfloat_
 // Regret matching for a decision with A actions, 8 hands a step with every action's two vectors in
 // registers (the run-time-A loop in Solver::current_strategy keeps its rows on the stack and pays a loop
 // per action). The same operations in the same order as that loop: max(r, +0) (FMAX orders -0 below +0, so
-// this is its r + 0 then max), the sum over actions in order, 1/sum, add + v * inv. Returns the hands done.
+// this is its r + 0 then max), optional square root, sum in action order, 1/sum, add + v * inv.
 template <int A, bool Q16>
-static int match_neon(const float* R, const int16_t* Q, float qs, size_t stride, int H, float* out) {
+static void match_neon(const float* R, const int16_t* Q, float qs, int H, float* out, bool square_root) {
   const float32x4_t z = vdupq_n_f32(0.0f), one = vdupq_n_f32(1.0f), uni = vdupq_n_f32(1.0f / static_cast<float>(A));
-  int h = 0;
-  for (; h + 8 <= H; h += 8) {
+  auto block = [&](int h) {
     float32x4_t v0[A], v1[A];
     for (int a = 0; a < A; ++a) {
-      const size_t off = static_cast<size_t>(a) * stride + static_cast<size_t>(h);
+      const size_t off = static_cast<size_t>(a) * H + h;
       float32x4_t x0, x1;
       if constexpr (Q16) {
         const int16x8_t q = vld1q_s16(Q + off);
@@ -1177,6 +1176,12 @@ static int match_neon(const float* R, const int16_t* Q, float qs, size_t stride,
       v0[a] = vmaxq_f32(x0, z);
       v1[a] = vmaxq_f32(x1, z);
     }
+    if (square_root) {
+      for (int a = 0; a < A; ++a) {
+        v0[a] = vsqrtq_f32(v0[a]);
+        v1[a] = vsqrtq_f32(v1[a]);
+      }
+    }
     float32x4_t s0 = v0[0], s1 = v1[0];  // 0 + v0[0] is v0[0]: it is >= +0
     for (int a = 1; a < A; ++a) {
       s0 = vaddq_f32(s0, v0[a]);
@@ -1186,12 +1191,16 @@ static int match_neon(const float* R, const int16_t* Q, float qs, size_t stride,
     const float32x4_t i0 = vbslq_f32(p0, vdivq_f32(one, s0), z), i1 = vbslq_f32(p1, vdivq_f32(one, s1), z);
     const float32x4_t d0 = vbslq_f32(p0, z, uni), d1 = vbslq_f32(p1, z, uni);
     for (int a = 0; a < A; ++a) {
-      float* o = out + static_cast<size_t>(a) * static_cast<size_t>(H) + h;
+      float* o = out + static_cast<size_t>(a) * H + h;
       vst1q_f32(o, vfmaq_f32(d0, v0[a], i0));
       vst1q_f32(o + 4, vfmaq_f32(d1, v1[a], i1));
     }
-  }
-  return h;
+  };
+  int h = 0;
+  for (; h + 8 <= H; h += 8) block(h);
+  // A separate output row lets the last eight hands overlap the previous block. Each hand uses
+  // only its own regrets, so the overlapping lanes store identical values without reading past H.
+  if (h < H) block(H - 8);
 }
 #endif
 
@@ -1204,6 +1213,30 @@ void Solver::current_strategy(uint32_t ni, float* out) const {
     std::fill_n(out, H, 1.f);
     return;
   }
+#if PIO_SHOWDOWN_NEON
+  const bool fixed_actions = A <= 6 && H >= 8;
+  auto match_rows = [&](const float* R, const int16_t* Q, float qs) {
+    switch ((Q ? 16 : 0) + A) {
+      case 2: return match_neon<2, false>(R, Q, qs, H, out, sqrt_weights_);
+      case 3: return match_neon<3, false>(R, Q, qs, H, out, sqrt_weights_);
+      case 4: return match_neon<4, false>(R, Q, qs, H, out, sqrt_weights_);
+      case 5: return match_neon<5, false>(R, Q, qs, H, out, sqrt_weights_);
+      case 6: return match_neon<6, false>(R, Q, qs, H, out, sqrt_weights_);
+      case 18: return match_neon<2, true>(R, Q, qs, H, out, sqrt_weights_);
+      case 19: return match_neon<3, true>(R, Q, qs, H, out, sqrt_weights_);
+      case 20: return match_neon<4, true>(R, Q, qs, H, out, sqrt_weights_);
+      case 21: return match_neon<5, true>(R, Q, qs, H, out, sqrt_weights_);
+      case 22: return match_neon<6, true>(R, Q, qs, H, out, sqrt_weights_);
+    }
+  };
+  // Full rows in the ordinary solve need no scratch storage. Leave locks, predictive regrets
+  // and rows requiring a temporary conversion to the paths below.
+  if (fixed_actions && !n.flags && !predictive && !report_bfloat16_regrets_ && (!g_.compressed || !n.pad)) {
+    g_.ensure_loaded(n);
+    if (g_.compressed) return match_rows(nullptr, g_.regrets_q.data() + g_.qo(n), g_.rscale[n.aux]);
+    return match_rows(g_.regrets.data() + n.storage, nullptr, 0.f);
+  }
+#endif
   ArenaScope sc;
   const bool need_s = (n.flags & (GF_LOCKED | GF_COMBO_LOCKED)) != 0;
   const float* S = need_s ? g_.strat_ro(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * H) : nullptr) : nullptr;
@@ -1336,13 +1369,11 @@ void Solver::current_strategy(uint32_t ni, float* out) const {
   } else
 #endif
 #if PIO_SHOWDOWN_NEON
-  if (!P && !sqrt_weights_ && A <= 16) {
+  if (!P && A <= 16) {
     // NEON form of the AVX-512 single pass above (#175): 4 hands at a time with every action's row in
     // registers, instead of three passes through arena rows. The generic loops' operations in the same
     // order (r + 0, max with 0, sum over actions in order, 1/sum, fma(v, inv, add)): identical floats.
     // M4, 10 threads: -2 to -5% on every bench tree (threebet_mono 6.12 -> 5.95 s).
-    // A = 2..6 go to match_neon (8 hands a step, the rows in registers): M4, 10 threads, threebet_mono
-    // 60 steps 1.671 -> 1.577 s float32, 1.828 -> 1.709 s 16-bit.
     g_.ensure_loaded(n);
     // 16-bit full rows decode in registers; compact ones (#239) are expanded into scratch by regrets_ro
     // first (dropped hands read 0, as stored zeros would), then matched like float32 rows.
@@ -1355,18 +1386,9 @@ void Solver::current_strategy(uint32_t ni, float* out) const {
     const float32x4_t z = vdupq_n_f32(0.0f), one = vdupq_n_f32(1.0f), uni = vdupq_n_f32(1.0f / static_cast<float>(A));
     float32x4_t v[16];
     int h = 0;
-    switch ((q16 ? 16 : 0) + A) {
-      case 2: h = match_neon<2, false>(R, Q, qs, H, H, out); break;
-      case 3: h = match_neon<3, false>(R, Q, qs, H, H, out); break;
-      case 4: h = match_neon<4, false>(R, Q, qs, H, H, out); break;
-      case 5: h = match_neon<5, false>(R, Q, qs, H, H, out); break;
-      case 6: h = match_neon<6, false>(R, Q, qs, H, H, out); break;
-      case 18: h = match_neon<2, true>(R, Q, qs, H, H, out); break;
-      case 19: h = match_neon<3, true>(R, Q, qs, H, H, out); break;
-      case 20: h = match_neon<4, true>(R, Q, qs, H, H, out); break;
-      case 21: h = match_neon<5, true>(R, Q, qs, H, H, out); break;
-      case 22: h = match_neon<6, true>(R, Q, qs, H, H, out); break;
-      default: break;
+    if (fixed_actions) {
+      match_rows(R, Q, qs);
+      h = H;
     }
     for (; h + 4 <= H; h += 4) {
       float32x4_t sum = z;
@@ -1375,6 +1397,7 @@ void Solver::current_strategy(uint32_t ni, float* out) const {
         float32x4_t x = q16 ? vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(Q + off))), qs) : vld1q_f32(R + off);
         x = vaddq_f32(x, z);   // the generic loop's r + 0 (turns -0 into +0)
         x = vmaxq_f32(x, z);   // v > 0 ? v : 0
+        if (sqrt_weights_) x = vsqrtq_f32(x);
         v[a] = x;
         sum = vaddq_f32(sum, x);
       }
@@ -1389,6 +1412,7 @@ void Solver::current_strategy(uint32_t ni, float* out) const {
         const size_t off = static_cast<size_t>(a) * H + h;
         float x = (q16 ? static_cast<float>(Q[off]) * qs : R[off]) + 0.0f;
         x = x > 0.0f ? x : 0.0f;
+        if (sqrt_weights_) x = std::sqrt(x);
         vv[a] = x;
         sum += x;
       }

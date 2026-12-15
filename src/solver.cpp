@@ -1846,7 +1846,7 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
   };
   if (actor == p) {
     current_strategy(ni, sigma);
-    // Start fetching this node's strategy-sum rows now: traverser_update reads and writes them on the
+    // Start fetching this node's strategy-sum rows now: the update reads and writes them on the
     // way back up, after the whole subtree and its showdown batch, and by then they have arrived
     // instead of stalling the update (threebet_mono, M4: -6% at 1 and 10 threads; Zen 5: -9% at 1
     // and 8 threads, -7% at 32). The regrets need no hint: current_strategy has just read them.
@@ -2008,16 +2008,69 @@ bool all_zero_flags(const uint8_t* f, int A) {
     if (f[a]) return false;
   return true;
 }
-// A traverser node's value, sum over a of sigma_a * cfv_a, in one pass: per hand the statements of
-// river_cfr's row-by-row loop (0 + s0 * c0, then += s_a * c_a in action order), so the same floats.
+// Sum strategy times action value in river_cfr's action order. Keep the
+// initial addition to +0 too, so negative zeros match the row-by-row loop.
+template <int A>
+inline float hand_value(const float* sg, const float* cv, size_t H, size_t h) {
+  float x = 0.0f + sg[h] * cv[h];
+  for (int a = 1; a < A; ++a) x += sg[a * H + h] * cv[a * H + h];
+  return x;
+}
+
 template <int A>
 void back_up_own(const float* __restrict sg, const float* __restrict cv, int Hp, float* __restrict out) {
   const size_t H = static_cast<size_t>(Hp);
-  for (size_t h = 0; h < H; ++h) {
-    float x = 0.0f + sg[h] * cv[h];
-    for (int a = 1; a < A; ++a) x += sg[a * H + h] * cv[a * H + h];
-    out[h] = x;
-  }
+  for (size_t h = 0; h < H; ++h) out[h] = hand_value<A>(sg, cv, H, h);
+}
+
+struct Discounts {
+  float positive, negative, average;
+};
+
+// Combine back_up_own and traverser_update in one pass over the hands.
+// Full 16-bit rows need floats until the per-node maxima are known. Once
+// a hand's value is computed, each action's last use of cv and sg is its
+// own update. Reuse those slots for the new regrets and sums until commit.
+template <bool Q, bool ACC>
+void update_river(GameTree& g, const GNode& n, size_t H, float* __restrict sg, float* __restrict cv,
+                  const float* __restrict rp, float* __restrict out, Discounts d) {
+  g.ensure_loaded(n);
+  const size_t off = Q ? g.qo(n) : n.storage;
+  float* const r = Q ? cv : g.regrets.data() + off;
+  float* const s = ACC ? (Q ? sg : g.strat.data() + off) : nullptr;
+  const int16_t* qr = Q ? g.regrets_q.data() + off : nullptr;
+  const uint16_t* qs = Q && ACC ? g.strat_q.data() + off : nullptr;
+  const float rs = Q ? g.rscale[n.aux] : 0.f, ss = Q && ACC ? g.sscale[n.aux] : 0.f;
+  auto run = [&]<int A>() {
+    uint32_t mr = 0, ms = 0;
+    for (size_t h = 0; h < H; ++h) {
+      const float value = hand_value<A>(sg, cv, H, h);
+      out[h] = value;
+      for (int a = 0; a < A; ++a) {
+        const size_t j = a * H + h;
+        float x = Q ? static_cast<float>(qr[j]) * rs : r[j];
+        x *= x > 0.0f ? d.positive : d.negative;
+        x += cv[j] - value;
+        r[j] = x;
+        if constexpr (Q) mr = std::max(mr, abs_bits(x));
+        if constexpr (ACC) {
+          const float prior = Q ? static_cast<float>(qs[j]) * ss : s[j];
+          // Match regret_row directly. Moving the products to a shared
+          // helper made GCC fuse the other multiplication on x86.
+          const float y = prior * d.average + rp[h] * sg[j];
+          s[j] = y;
+          if constexpr (Q) ms = std::max(ms, nonneg_bits(y));
+        }
+      }
+    }
+    if constexpr (Q) {
+      g.regrets_commit(n, r, std::bit_cast<float>(mr));
+      if constexpr (ACC) g.strat_commit(n, s, std::bit_cast<float>(ms));
+    }
+  };
+  if (n.num_children == 2) run.template operator()<2>();
+  else if (n.num_children == 3) run.template operator()<3>();
+  else run.template operator()<4>();
 }
 }  // namespace
 
@@ -2042,8 +2095,21 @@ void Solver::river_cfr(uint32_t root, int p, const float* rp, const float* ro, f
     bool first = true;
     if (r.own && A >= 2 && A <= 4 && !(r.flag && !all_zero_flags(r.flag, A))) {
       // every row: the loop below's sums in one pass over the hands (the same statements per value)
-      const float* sg = r.sigma;
-      const float* cv = r.rows;
+      float* sg = r.sigma;
+      float* cv = r.rows;
+      // Leave edits, predictive regrets and compact rows to traverser_update.
+      if (!n.flags && g_.preds.empty() && (!g_.compressed || !n.pad)) {
+        const Discounts d{pos_mult_, neg_mult_, strat_mult_};
+        const bool accum = accumulates(n);
+        if (g_.compressed) {
+          if (accum) update_river<true, true>(g_, n, Hp, sg, cv, r.rp, r.out, d);
+          else update_river<true, false>(g_, n, Hp, sg, cv, r.rp, r.out, d);
+        } else {
+          if (accum) update_river<false, true>(g_, n, Hp, sg, cv, r.rp, r.out, d);
+          else update_river<false, false>(g_, n, Hp, sg, cv, r.rp, r.out, d);
+        }
+        continue;
+      }
       switch (A) {
         case 2: back_up_own<2>(sg, cv, Hp, r.out); break;
         case 3: back_up_own<3>(sg, cv, Hp, r.out); break;

@@ -7,6 +7,7 @@ By default the multi-street checks run on a small tree (tens of MB) so `make tes
 < 4 GB of RAM. With --big they run on the real 25bb fixture tree instead (~6.4 GB float32,
 ~3.3 GB with small_strats) — use that on a large-RAM machine.
 """
+import filecmp
 import math
 import random
 import shutil
@@ -2506,6 +2507,46 @@ def check_exit_while_parked(exe):
             check(False, f"{what} after hold during a solve ends the process (hung for 30 s)")
 
 
+def check_parallel_save(exe):
+    """#775: parallel compression must preserve every member, index offset and trailer byte."""
+    print("[parallel saves]")
+    with tempfile.TemporaryDirectory() as td:
+        for storage in ("off", "compact"):
+            u = Upi(exe)
+            try:
+                def run(line):
+                    reply = u.cmd(line)
+                    if reply.startswith("ERROR"):
+                        raise AssertionError(f"{line}: {reply}")
+                    return reply
+
+                run("set_algorithm v4_large")
+                run("set_threads 4")
+                run("small_strats " + storage)
+                set_small_tree(u)
+                # Enough hands for several batches, even with 16-bit rows.
+                run("set_range IP 22+,A2s+,K9s+,Q9s+,J9s+,T9s,98s,ATo+,KTo+")
+                run("build_tree")
+                run("go 7 steps")
+                run("wait_for_solver")
+                check(run("show_iters") == "7", f"solved {storage} rows to save")
+                before = run("calc_results")
+                for i, flags in enumerate(("", "lossless", "no_compress", "lossless no_compress", "no_rivers")):
+                    pair = []
+                    for threads in (1, 4):
+                        run(f"set_threads {threads}")
+                        path = os.path.join(td, f"{storage}-{i}-{threads}.cfr")
+                        run(f'dump_tree "{path}" {flags}'.rstrip())
+                        pair.append(path)
+                    check(filecmp.cmp(*pair, shallow=False),
+                          f"{storage} {flags or 'default'} saves byte-identical on one and four threads")
+                    for path in pair:
+                        os.remove(path)
+                check(run("calc_results") == before, "saving left the solve unchanged")
+            finally:
+                u.close()
+
+
 def check_save_robustness(exe):
     """#360: corrupt or crafted saves give an ERROR, never a crash or a huge allocation, and a tree loaded
     from a truncated save is dumped no deeper than it has solved data."""
@@ -3685,6 +3726,7 @@ def main(exe, big=False):
     check_sampled_averaging(exe)
     check_framing(exe)
     check_save_robustness(exe)
+    check_parallel_save(exe)
     check_tree_construction_edges(exe)
     check_compact_rows(exe)
     check_free_memory(exe)

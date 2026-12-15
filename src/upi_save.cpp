@@ -20,12 +20,18 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <memory>
+#include <span>
 #include <sstream>
+#include <utility>
 
+#include "parallel.hpp"
 #include "solver.hpp"
 #include "upi.hpp"
 #include "version.hpp"
@@ -111,6 +117,7 @@ uint64_t file_size(FILE* f) {
 
 struct File {
   FILE* f = nullptr;
+  File() = default;
   File(const std::string& path, const char* mode) : f(std::fopen(path.c_str(), mode)) {}
   ~File() {
     if (f) std::fclose(f);
@@ -119,17 +126,18 @@ struct File {
   File& operator=(const File&) = delete;
 };
 
-// gzip writer that can end the current member (so the next one starts a fresh, independently decodable
-// stream) and knows the exact byte offset of the file it has written.
+// The file writer tracks offsets. Each worker has the same encoder, writing
+// independent gzip members to memory for the caller to append in order.
 class GzOut {
  public:
-  GzOut(const std::string& path, int level) : file_(path, "wb"), path_(path) {
+  GzOut(const std::string& path, int level) : file_(path, "wb") {
     if (!file_.f) throw CmdError{"cannot open " + path + " for writing"};
-    zs_ = {};
-    if (deflateInit2(&zs_, std::clamp(level, 0, 9), Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
-      throw CmdError{"out of memory"};
-    buf_.resize(1 << 20);
+    // A large tree can have hundreds of thousands of small members.
+    file_buf_.reset(new char[kBuffer]);
+    std::setvbuf(file_.f, file_buf_.get(), _IOFBF, kBuffer);
+    init(level);
   }
+  explicit GzOut(int level) { init(level); }
   ~GzOut() { deflateEnd(&zs_); }
   void write(const void* p, size_t n) {
     const Bytef* c = static_cast<const Bytef*>(p);
@@ -156,10 +164,20 @@ class GzOut {
     deflateReset(&zs_);
     dirty_ = false;
   }
-  uint64_t offset() const { return offset_; }  // bytes in the file so far (call after finish_member)
+  uint64_t offset() const { return offset_; }  // bytes written to the file or current memory slot
+  size_t bound(size_t n) { return deflateBound(&zs_, static_cast<uLong>(n)); }
+  void into(std::span<Bytef> dest) {
+    member_ = dest;
+    offset_ = 0;
+  }
   void write_raw(const void* p, size_t n) {
-    if (std::fwrite(p, 1, n, file_.f) != n) throw CmdError{"write error"};
-    offset_ += n;
+    if (!n) return;
+    if (file_.f) {
+      if (std::fwrite(p, 1, n, file_.f) != n) throw CmdError{"write error"};
+    } else if (offset_ + n <= member_.size()) {
+      std::memcpy(member_.data() + offset_, p, n);
+    }
+    offset_ += n;  // count overflow too, so the caller can retry to the file
   }
   void close() {
     finish_member();
@@ -169,18 +187,26 @@ class GzOut {
   }
 
  private:
+  // Keep the output space per deflate call identical on both paths, including level zero.
+  static constexpr uInt kBuffer = 1u << 20;
+  void init(int level) {
+    buf_.reset(new Bytef[kBuffer]);
+    if (deflateInit2(&zs_, std::clamp(level, 0, 9), Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+      throw CmdError{"out of memory"};
+  }
   int pump(int flush) {
-    zs_.next_out = buf_.data();
-    zs_.avail_out = static_cast<uInt>(buf_.size());
+    zs_.next_out = buf_.get();
+    zs_.avail_out = kBuffer;
     int r = deflate(&zs_, flush);
     if (r == Z_STREAM_ERROR) throw CmdError{"write error"};
-    write_raw(buf_.data(), buf_.size() - zs_.avail_out);
+    write_raw(buf_.get(), kBuffer - zs_.avail_out);
     return r;
   }
+  std::unique_ptr<char[]> file_buf_;  // outlives the file even on a write error
   File file_;
-  std::string path_;
-  z_stream zs_;
-  std::vector<Bytef> buf_;
+  std::span<Bytef> member_;
+  z_stream zs_{};
+  std::unique_ptr<Bytef[]> buf_;
   uint64_t offset_ = 0;
   bool dirty_ = false;
 };
@@ -701,6 +727,115 @@ bool segment_saved(const GameTree& t, const StreetSegments& sg, size_t s, uint32
   return t.nodes[sg.segs[s][0]].board_len <= max_len;
 }
 
+// The paused, fully loaded tree is read-only. A segment is a complete gzip
+// member. One task writes the preceding batch in order while the others encode.
+std::vector<uint64_t> write_segments(GzOut& out, const GameTree& g, const Solver& solver, uint32_t max_len,
+                                     uint8_t mode, int prec, int level) {
+  const auto sg = g.street_segments();
+  std::vector<uint64_t> offsets;
+  struct Scratch {
+    std::vector<float> qf, qb;
+    std::vector<uint16_t> qq;
+  } scratch;
+  auto encode = [&](GzOut& dst, size_t s, Scratch& tmp) {
+    for (uint32_t ni : sg.segs[s]) {
+      if (mode & kModeQuant) write_record_quant(dst, g, solver, ni, prec, tmp.qf, tmp.qb, tmp.qq);
+      else write_record(dst, g, g.nodes[ni]);
+    }
+    dst.finish_member();
+  };
+  auto stream = [&](size_t s) {
+    offsets.push_back(out.offset());
+    encode(out, s, scratch);
+  };
+
+  // Two bounded buffers plus at most 24 encoders (1 MiB scratch and zlib
+  // state each). Don't allocate them for a single thread or a tight machine.
+  constexpr size_t max_bytes = 16u << 20, max_members = 4096;
+  const int threads = std::min(24, pool().threads());
+  if (threads == 1 || available_memory_bytes() < 2 * max_bytes + (size_t(threads) << 21)) {
+    for (size_t s = 0; s < sg.segs.size(); ++s)
+      if (segment_saved(g, sg, s, max_len)) stream(s);
+    return offsets;
+  }
+
+  // Reuse each encoder across batches. zlib keeps a pointer to its stream,
+  // so the encoders must stay at stable addresses as new ones are added.
+  struct Worker {
+    explicit Worker(int level) : zip(level) {}
+    GzOut zip;
+    Scratch tmp;
+  };
+  struct Member {
+    size_t segment, start, capacity, size;
+  };
+  struct Batch {
+    std::vector<Member> members;
+    std::unique_ptr<Bytef[]> data;
+  } pending, batch;
+  std::deque<Worker> workers;
+  auto publish = [&] {
+    for (const auto& m : pending.members) {
+      // If zlib ever needs more than the reserved space, stream this member.
+      if (m.size > m.capacity) {
+        stream(m.segment);
+      } else {
+        offsets.push_back(out.offset());
+        out.write_raw(pending.data.get() + m.start, m.size);
+      }
+    }
+    pending.members.clear();
+  };
+
+  size_t bytes = 0;
+  auto encode_batch = [&] {
+    if (batch.members.empty()) return;
+    const int count = std::min(threads, int(batch.members.size()));
+    if (count == 1 || bytes < (128u << 10)) {
+      publish();
+      for (const auto& m : batch.members) stream(m.segment);
+      batch.members.clear();
+    } else {
+      if (!batch.data) batch.data.reset(new Bytef[max_bytes]);
+      while (int(workers.size()) < count) workers.emplace_back(level);
+      std::atomic<size_t> next{0};
+      pool().parallel_for(count, [&](int i) {
+        if (i == 0) publish();
+        auto& w = workers[i];
+        for (;;) {
+          const size_t j = next.fetch_add(1, std::memory_order_relaxed);
+          if (j >= batch.members.size()) break;
+          auto& m = batch.members[j];
+          w.zip.into({batch.data.get() + m.start, m.capacity});
+          encode(w.zip, m.segment, w.tmp);
+          m.size = w.zip.offset();
+        }
+      });
+      std::swap(pending, batch);
+    }
+    bytes = 0;
+  };
+
+  for (size_t s = 0; s < sg.segs.size(); ++s) {
+    if (!segment_saved(g, sg, s, max_len)) continue;
+    size_t n = 0;
+    for (uint32_t ni : sg.segs[s]) n += record_bytes(g, g.nodes[ni], mode);
+    // Reserve disjoint slots up front. Only small sizes reach zlib's uLong.
+    if (n <= max_bytes) n = out.bound(n);
+    if (batch.members.size() == max_members || n > max_bytes - bytes) encode_batch();
+    if (n > max_bytes) {
+      publish();
+      stream(s);
+      continue;
+    }
+    batch.members.push_back({s, bytes, n, 0});
+    bytes += n;
+  }
+  encode_batch();
+  publish();
+  return offsets;
+}
+
 void lazy_load_segment(const GameTree& ct, const LazyStore& L, uint32_t s) {
   GameTree& t = const_cast<GameTree&>(ct);  // storage is logically present already; this fills it in
   size_t bytes = 0;
@@ -797,7 +932,8 @@ std::string Upi::cmd_dump_tree(const Args& a) {
   std::string lerr;
   if (!tree_->load_all(lerr)) throw CmdError{"cannot read the loaded tree's file: " + lerr};
   const auto& g = *tree_;
-  GzOut out(a[0], compress ? std::clamp(compression_level_ * 9 / 21, 1, 9) : 0);
+  const int level = compress ? std::clamp(compression_level_ * 9 / 21, 1, 9) : 0;
+  GzOut out(a[0], level);
   out.write(kMagic, 8);
   out.put(g.cfg.zero_sum_subset ? kVersion : g.checkdowns ? kVersionCollapsed : kVersionPlain);
   out.put(truncate);
@@ -851,20 +987,7 @@ std::string Upi::cmd_dump_tree(const Args& a) {
   out.put(static_cast<uint64_t>(m.buf.size()));
   out.write(m.buf.data(), m.buf.size());
   out.finish_member();
-  uint32_t max_len = truncate ? truncate : 5;
-  StreetSegments sg = g.street_segments();
-  std::vector<uint64_t> offsets;
-  std::vector<float> qf, qb;
-  std::vector<uint16_t> qq;
-  for (size_t s = 0; s < sg.segs.size(); ++s) {
-    if (!segment_saved(g, sg, s, max_len)) continue;
-    offsets.push_back(out.offset());
-    for (uint32_t ni : sg.segs[s]) {
-      if (lossless) write_record(out, g, g.nodes[ni]);
-      else write_record_quant(out, g, *solver_, ni, prec, qf, qb, qq);
-    }
-    out.finish_member();
-  }
+  const auto offsets = write_segments(out, g, *solver_, truncate ? truncate : 5, mode, prec, level);
   uint64_t index_off = out.offset();
   out.put(static_cast<uint64_t>(offsets.size()));
   out.write(offsets.data(), offsets.size() * sizeof(uint64_t));

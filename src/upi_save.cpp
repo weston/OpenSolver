@@ -211,33 +211,64 @@ class GzOut {
   bool dirty_ = false;
 };
 
-// Decodes the single gzip member starting at `off`; it must decompress to exactly `expect` bytes.
-std::vector<char> inflate_member(FILE* f, uint64_t off, size_t expect) {
-  if (fseek64(f, off) != 0) throw CmdError{"file format error (seek)"};
-  z_stream zs{};
-  if (inflateInit2(&zs, 15 + 16) != Z_OK) throw CmdError{"out of memory"};
-  std::vector<char> out(expect + 1);
-  std::vector<Bytef> in(1 << 18);
-  zs.next_out = reinterpret_cast<Bytef*>(out.data());
-  zs.avail_out = static_cast<uInt>(out.size());
-  int r = Z_OK;
-  while (r != Z_STREAM_END) {
-    if (zs.avail_in == 0) {
-      size_t got = std::fread(in.data(), 1, in.size(), f);
-      if (got == 0) break;
-      zs.next_in = in.data();
-      zs.avail_in = static_cast<uInt>(got);
-    }
-    r = inflate(&zs, Z_NO_FLUSH);
-    if (r != Z_OK && r != Z_STREAM_END) break;
-    if (zs.avail_out == 0) break;  // more data than expected
+// One reader per run of neighboring gzip members. A member must end with
+// exactly the expected number of bytes before any of its rows are published.
+class MemberIn {
+ public:
+  explicit MemberIn(FILE* f) : file_(f) {}
+  ~MemberIn() {
+    if (ready_) inflateEnd(&zs_);
   }
-  size_t produced = out.size() - zs.avail_out;
-  inflateEnd(&zs);
-  if (r != Z_STREAM_END || produced != expect) throw CmdError{"file format error (corrupted segment)"};
-  out.resize(expect);
-  return out;
-}
+
+  std::span<const char> read(uint64_t off, size_t expect) {
+    // Keep unused compressed bytes. The next member usually starts in this
+    // buffer, even if some of the neighboring segments were loaded earlier.
+    if (!buffered_ || off < end_ - buffered_ || off > end_) {
+      if (fseek64(file_, off) != 0) throw CmdError{"file format error (seek)"};
+      buffered_ = 0;
+      end_ = off;
+    }
+    if (!ready_) {
+      input_.reset(new Bytef[kInput]);
+      if (inflateInit2(&zs_, 15 + 16) != Z_OK) throw CmdError{"out of memory"};
+      ready_ = true;
+    } else {
+      inflateReset(&zs_);
+    }
+    zs_.avail_in = static_cast<uInt>(end_ - off);
+    zs_.next_in = input_.get() + (buffered_ - zs_.avail_in);
+    const size_t limit = expect + 1;  // detect excess data even at the end of a full buffer
+    if (output_.size() < limit) output_.resize(limit);
+    size_t produced = 0;
+    int r = Z_OK;
+    while (r == Z_OK && produced < limit) {
+      if (zs_.avail_in == 0) {
+        buffered_ = std::fread(input_.get(), 1, kInput, file_);
+        if (buffered_ == 0) break;
+        end_ += buffered_;
+        zs_.next_in = input_.get();
+        zs_.avail_in = static_cast<uInt>(buffered_);
+      }
+      const auto space = static_cast<uInt>(std::min<size_t>(limit - produced, 1u << 30));
+      zs_.next_out = reinterpret_cast<Bytef*>(output_.data() + produced);
+      zs_.avail_out = space;
+      r = inflate(&zs_, Z_NO_FLUSH);
+      produced += space - zs_.avail_out;
+    }
+    if (r != Z_STREAM_END || produced != expect) throw CmdError{"file format error (corrupted segment)"};
+    return {output_.data(), expect};
+  }
+
+ private:
+  static constexpr size_t kInput = 64u << 10;
+  FILE* file_;
+  std::unique_ptr<Bytef[]> input_;
+  uint64_t end_ = 0;  // file offset just past the buffered data
+  size_t buffered_ = 0;
+  std::vector<char> output_;
+  z_stream zs_{};
+  bool ready_ = false;
+};
 
 // The final member: a stored deflate block with [u64 index offset][trailer], always 39 bytes.
 constexpr size_t kTailSize = 39;
@@ -836,17 +867,33 @@ std::vector<uint64_t> write_segments(GzOut& out, const GameTree& g, const Solver
   return offsets;
 }
 
-void lazy_load_segment(const GameTree& ct, const LazyStore& L, uint32_t s) {
-  GameTree& t = const_cast<GameTree&>(ct);  // storage is logically present already; this fills it in
-  size_t bytes = 0;
-  for (uint32_t ni : L.seg.segs[s]) bytes += record_bytes(t, t.nodes[ni], L.file_mode);
-  File f(L.path, "rb");
-  if (!f.f) throw CmdError{"cannot open " + L.path};
-  std::vector<char> data = inflate_member(f.f, L.offset[s], bytes);
-  MemIn in{data.data(), data.data() + data.size()};
-  std::vector<float> fr, fs;
-  for (uint32_t ni : L.seg.segs[s]) read_record(in, t, t.nodes[ni], L.file_mode, L.precision, fr, fs);
-}
+class SegmentReader final : public LazyStore::Reader {
+ public:
+  SegmentReader(const GameTree& t, const LazyStore& store)
+      : tree_(const_cast<GameTree&>(t)), store_(store), file_(store.path, "rb"), in_(file_.f) {
+    if (!file_.f) throw std::runtime_error("cannot open " + store.path);
+  }
+
+  void read(uint32_t s) override {
+    const auto& nodes = store_.seg.segs[s];
+    size_t bytes = 0;
+    for (uint32_t ni : nodes) bytes += record_bytes(tree_, tree_.nodes[ni], store_.file_mode);
+    try {
+      auto data = in_.read(store_.offset[s], bytes);
+      MemIn in{data.data(), data.data() + data.size()};
+      for (uint32_t ni : nodes) read_record(in, tree_, tree_.nodes[ni], store_.file_mode, store_.precision, fr_, fs_);
+    } catch (const CmdError& e) {
+      throw std::runtime_error(e.msg);
+    }
+  }
+
+ private:
+  GameTree& tree_;  // logically present already, filled on first access
+  const LazyStore& store_;
+  File file_;
+  MemberIn in_;
+  std::vector<float> fr_, fs_;
+};
 
 // Sets up lazy loading from a v4 file. False (nothing changed) if the index is missing or invalid.
 bool open_lazy(GameTree& t, const std::string& path, uint8_t file_mode, uint8_t precision, uint32_t max_len,
@@ -865,9 +912,10 @@ bool open_lazy(GameTree& t, const std::string& path, uint8_t file_mode, uint8_t 
   std::vector<size_t> present;
   for (size_t s = 0; s < sg.segs.size(); ++s)
     if (segment_saved(t, sg, s, max_len)) present.push_back(s);
-  std::vector<char> idx;
+  MemberIn reader(f.f);
+  std::span<const char> idx;
   try {
-    idx = inflate_member(f.f, index_off, 8 + 8 * present.size());
+    idx = reader.read(index_off, 8 + 8 * present.size());
   } catch (const CmdError&) {
     return false;
   }
@@ -891,14 +939,8 @@ bool open_lazy(GameTree& t, const std::string& path, uint8_t file_mode, uint8_t 
     remaining += in_file;
   }
   L->remaining = remaining;
-  // lazy_touch catches std::exception (game.cpp knows nothing of CmdError): convert, or a corrupt
-  // segment read in a pool worker ends in std::terminate (#360)
-  L->load_fn = [](const GameTree& ct, const LazyStore& ls, uint32_t s) {
-    try {
-      lazy_load_segment(ct, ls, s);
-    } catch (const CmdError& e) {
-      throw std::runtime_error(e.msg);
-    }
+  L->open = [](const GameTree& tree, const LazyStore& store) -> std::unique_ptr<LazyStore::Reader> {
+    return std::make_unique<SegmentReader>(tree, store);
   };
   L->seg = std::move(sg);
   t.lazy = std::move(L);

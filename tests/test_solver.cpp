@@ -2040,7 +2040,6 @@ static bool compact_rows_roundtrip() {
 // Distinct binary fractions keep this exact even on builds that contract multiplies differently.
 static bool showdown_job_order(const GameTree& g) {
   if (g.showdowns.empty()) return false;
-  const ShowdownBoard& sb = g.showdowns.front();
   for (int p = 0; p < 2; ++p) {
     const int hp = g.num_hands(p), ho = g.num_hands(1 - p);
     constexpr int jobs_max = 16;
@@ -2053,6 +2052,28 @@ static bool showdown_job_order(const GameTree& g) {
     // Each half of a pair must still contribute when the other reach is empty.
     std::fill_n(reach.data() + 3 * ho, ho, 0.f);
     std::fill_n(fold.data() + 5 * ho, ho, 0.f);
+    SdJob jobs[jobs_max];
+    auto check = [&](const ShowdownBoard& sb, int n, int mask) {
+      std::fill(out.begin(), out.end(), -999.f);
+      std::fill(mass.begin(), mass.end(), -999.f);
+      showdown_batch(sb, p, n, jobs, ho);
+      for (int t = 0; t < n; ++t) {
+        const SdJob& j = jobs[t];
+        const SdFold f{j.xf, j.pay};
+        std::fill(value.begin(), value.end(), 0.f);
+        std::fill(compat.begin(), compat.end(), 0.f);
+        showdown_board_scalar(sb, j.W, j.L, j.T, p, j.ro, value.data(), j.compat ? compat.data() : nullptr,
+                              j.xf ? &f : nullptr);
+        const bool value_ok = std::memcmp(value.data(), j.out, hp * sizeof(float)) == 0;
+        const bool mass_ok = !j.compat || std::memcmp(compat.data(), j.compat, hp * sizeof(float)) == 0;
+        if (!value_ok || !mass_ok) {
+          std::printf("[river batch] player %d, %d jobs, fold mask %d, job %d: %s DIFFER\n",
+                      p, n, mask, t, value_ok ? "mass" : "value");
+          return false;
+        }
+      }
+      return true;
+    };
     for (int n = 1; n <= jobs_max; ++n) {
       // Exhaust all fold orders through eight jobs. Repeat the mask's low byte for wider
       // batches, exercising folds in the second half and splits across multiple sweeps.
@@ -2062,9 +2083,6 @@ static bool showdown_job_order(const GameTree& g) {
         const bool all_masses = pattern >= orders;
         const int bits = pattern % orders;
         const int mask = (bits | (bits << 8)) & ((1 << n) - 1);
-        SdJob jobs[jobs_max];
-        std::fill(out.begin(), out.end(), -999.f);
-        std::fill(mass.begin(), mass.end(), -999.f);
         for (int t = 0; t < n; ++t) {
           const bool fused = (mask >> t) & 1;
           const bool want_mass = all_masses || (!fused && t != n / 2) || (bits == 255 && t == 0);
@@ -2072,26 +2090,30 @@ static bool showdown_job_order(const GameTree& g) {
                      want_mass ? mass.data() + t * hp : nullptr,
                      fused ? fold.data() + t * ho : nullptr, 7.f + t};
         }
-        showdown_batch(sb, p, n, jobs, ho);
-        for (int t = 0; t < n; ++t) {
-          const SdJob& j = jobs[t];
-          const SdFold f{j.xf, j.pay};
-          std::fill(value.begin(), value.end(), 0.f);
-          std::fill(compat.begin(), compat.end(), 0.f);
-          showdown_board_scalar(sb, j.W, j.L, j.T, p, j.ro, value.data(), j.compat ? compat.data() : nullptr,
-                                j.xf ? &f : nullptr);
-          const bool value_ok = std::equal(value.begin(), value.end(), j.out);
-          const bool mass_ok = !j.compat || std::equal(compat.begin(), compat.end(), j.compat);
-          if (!value_ok || !mass_ok) {
-            std::printf("[river batch] player %d, %d jobs, fold mask %d, job %d: %s DIFFER\n",
-                        p, n, mask, t, value_ok ? "mass" : "value");
-            return false;
-          }
-        }
+        if (!check(g.showdowns.front(), n, mask)) return false;
       }
+    }
+
+    // Exercise every river with reaches whose sums depend on addition order
+    // (#782). Unit coefficients for both rank terms keep the comparison exact
+    // even when scalar and vector code contract different products.
+    for (int i = 0; i < jobs_max * ho; ++i) {
+      reach[i] = (i * 7 % 31) / 37.f;
+      fold[i] = (i * 3 % 23) / 29.f;
+    }
+    for (int n : {3, 4, 5, 7, 9, 11, 12, 16}) {
+      const int folds = n < 12 ? n / 2 : 0;
+      for (int t = 0; t < n; ++t) {
+        jobs[t] = {reach.data() + t * ho, 2.f, 0.f, 1.f, out.data() + t * hp,
+                   t < folds ? nullptr : mass.data() + t * hp,
+                   t < folds ? fold.data() + t * ho : nullptr, 7.f + t};
+      }
+      for (const ShowdownBoard& sb : g.showdowns)
+        if (!check(sb, n, (1 << folds) - 1)) return false;
     }
   }
   std::printf("[river batch] 1-16 jobs match scalar for both players, every fold order through 8 jobs\n");
+  std::printf("[river batch] rank and card sums match scalar on all %zu boards\n", g.showdowns.size());
   return true;
 }
 

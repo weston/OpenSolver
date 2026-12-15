@@ -255,6 +255,9 @@ struct CsRegs {
 
 void showdown_board_avx512(const ShowdownBoard& sb, float W, float L, float T, int p, const float* ro, float* out,
                            float* compat_out, const SdFold* fold) {
+  // The walk requests these separately. The AVX-512 scratch row can hold only one
+  // mass, so use the scalar implementation for a direct request for both (#762).
+  if (fold && compat_out) return showdown_board_scalar(sb, W, L, T, p, ro, out, compat_out, fold);
   const int o = 1 - p;
   const SdEntry* pe = sb.ent[p].data();
   const SdEntry* oe = sb.ent[o].data();

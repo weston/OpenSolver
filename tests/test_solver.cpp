@@ -653,6 +653,12 @@ static bool showdown_kernels_match() {
 #if PIO_SHOWDOWN_AVX512
           showdown_board_avx512(sb, W, L, T, p, ro.data(), fb.data(), nullptr, &fd);
           bad += std::memcmp(fa.data(), fb.data(), sizeof(float) * Hp) != 0;
+          // Asking for the showdown's mass as well must preserve both results.
+          std::fill(fb.begin(), fb.end(), 0.0f);
+          std::fill(cb.begin(), cb.end(), 0.0f);
+          showdown_board_avx512(sb, W, L, T, p, ro.data(), fb.data(), cb.data(), &fd);
+          bad += std::memcmp(fa.data(), fb.data(), sizeof(float) * Hp) != 0;
+          bad += std::memcmp(ca.data(), cb.data(), sizeof(float) * Hp) != 0;
 #endif
           showdown_board_scalar(sb, W, L, T, p, ro.data(), plain.data());
           for (const SdEntry& e : sb.ent[p]) {

@@ -2591,6 +2591,68 @@ def check_bulk_load(exe):
         u.close()
 
 
+def check_full_load(exe):
+    """#779: a full load reads in stream order even when the optional index is stale."""
+    import gzip
+    import struct
+    import zlib
+    print("[full tree loading]")
+    u = Upi(exe)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            source = os.path.join(td, "source.cfr")
+            altered = os.path.join(td, "altered.cfr")
+            for line in ("set_threads 4", "set_algorithm v4_large", "small_strats off", "set_board Kh9h4h2c",
+                         "set_range OOP QQ+,AKs,A5s,ATo+", "set_range IP JJ+,KQs,A8s+,KQo", "set_pot 0 0 100",
+                         "set_eff_stack 400", "set_isomorphism 0 0", "clear_lines", "add_line 0 0 33 33",
+                         "add_line 0 0 0 33 33", "build_tree", "go 7 steps", "wait_for_solver"):
+                if u.cmd(line).startswith("ERROR"):
+                    raise RuntimeError(line)
+            check(u.cmd(f'dump_tree "{source}" lossless') == "dump_tree ok!", "save turn with separate river members")
+            with open(source, "rb") as f:
+                data = f.read()
+            pos = struct.unpack_from("<Q", data, -24)[0]
+            index = gzip.decompress(data[pos:-39])
+            count = struct.unpack_from("<Q", index)[0]
+            offsets = list(struct.unpack_from(f"<{count}Q", index, 8))
+
+            def indexed(body, starts):
+                table = struct.pack(f"<{count + 1}Q", count, *starts)
+                tail = struct.pack("<Q8s", len(body), b"OUPIEND!")
+                return body + gzip.compress(table) + data[-39:-24] + tail + struct.pack("<II", zlib.crc32(tail), 16)
+
+            # A stale offset names a different, valid member of the same uncompressed size.
+            stale = offsets.copy()
+            stale[1] = offsets[-1]
+            copies = []
+            for label, contents in (("original", data), ("stale", indexed(data[:pos], stale)),
+                                    ("flat", gzip.compress(gzip.decompress(data)))):
+                with open(altered, "wb") as f:
+                    f.write(contents)
+                check(u.cmd(f'load_tree "{altered}" full') == "load_tree ok!"
+                      and "FAST_LOAD" not in u.cmd("show_node r"),
+                      f"full load with {label} stream")
+                copy = os.path.join(td, label + ".cfr")
+                check(u.cmd(f'dump_tree "{copy}" lossless no_compress') == "dump_tree ok!", f"save {label} rows")
+                copies.append(copy)
+            check(all(filecmp.cmp(copies[0], p, shallow=False) for p in copies[1:]),
+                  "full load preserves all rows with a stale index or a single gzip member")
+
+            # All offsets still point to the right rows, but the stream has an extra byte.
+            gap = gzip.compress(b"x")
+            for where, at in (("after metadata", offsets[0]), ("between rows", offsets[2]), ("before index", pos)):
+                body = data[:at] + gap + data[at:pos]
+                with open(altered, "wb") as f:
+                    f.write(indexed(body, [s if s < at else s + len(gap) for s in offsets]))
+                check(u.cmd(f'load_tree "{altered}" full').startswith("ERROR"),
+                      f"full load rejects unindexed row data {where}")
+            with open(altered, "wb") as f:
+                f.write(data[:-39] + gap + data[-39:])
+            check(u.cmd(f'load_tree "{altered}" full').startswith("ERROR"), "full load rejects data after the index")
+    finally:
+        u.close()
+
+
 def check_save_robustness(exe):
     """#360: corrupt or crafted saves give an ERROR, never a crash or a huge allocation, and a tree loaded
     from a truncated save is dumped no deeper than it has solved data."""
@@ -3772,6 +3834,7 @@ def main(exe, big=False):
     check_save_robustness(exe)
     check_parallel_save(exe)
     check_bulk_load(exe)
+    check_full_load(exe)
     check_tree_construction_edges(exe)
     check_compact_rows(exe)
     check_free_memory(exe)

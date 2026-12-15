@@ -220,6 +220,8 @@ class MemberIn {
     if (ready_) inflateEnd(&zs_);
   }
 
+  uint64_t position() const { return end_ - zs_.avail_in; }  // exclude compressed read-ahead
+
   std::span<const char> read(uint64_t off, size_t expect) {
     // Keep unused compressed bytes. The next member usually starts in this
     // buffer, even if some of the neighboring segments were loaded earlier.
@@ -296,6 +298,7 @@ class GzIn {
   ~GzIn() {
     if (f_) gzclose(f_);
   }
+  z_off_t position() const { return gztell(f_); }  // uncompressed bytes read by the caller
   void read(void* p, size_t n) {
     char* c = static_cast<char*>(p);
     while (n) {
@@ -758,6 +761,12 @@ bool segment_saved(const GameTree& t, const StreetSegments& sg, size_t s, uint32
   return t.nodes[sg.segs[s][0]].board_len <= max_len;
 }
 
+size_t segment_bytes(const GameTree& t, const std::vector<uint32_t>& nodes, uint8_t mode) {
+  size_t bytes = 0;
+  for (uint32_t ni : nodes) bytes += record_bytes(t, t.nodes[ni], mode);
+  return bytes;
+}
+
 // The paused, fully loaded tree is read-only. A segment is a complete gzip
 // member. One task writes the preceding batch in order while the others encode.
 std::vector<uint64_t> write_segments(GzOut& out, const GameTree& g, const Solver& solver, uint32_t max_len,
@@ -849,8 +858,7 @@ std::vector<uint64_t> write_segments(GzOut& out, const GameTree& g, const Solver
 
   for (size_t s = 0; s < sg.segs.size(); ++s) {
     if (!segment_saved(g, sg, s, max_len)) continue;
-    size_t n = 0;
-    for (uint32_t ni : sg.segs[s]) n += record_bytes(g, g.nodes[ni], mode);
+    size_t n = segment_bytes(g, sg.segs[s], mode);
     // Reserve disjoint slots up front. Only small sizes reach zlib's uLong.
     if (n <= max_bytes) n = out.bound(n);
     if (batch.members.size() == max_members || n > max_bytes - bytes) encode_batch();
@@ -876,10 +884,16 @@ class SegmentReader final : public LazyStore::Reader {
 
   void read(uint32_t s) override {
     const auto& nodes = store_.seg.segs[s];
-    size_t bytes = 0;
-    for (uint32_t ni : nodes) bytes += record_bytes(tree_, tree_.nodes[ni], store_.file_mode);
+    const size_t bytes = segment_bytes(tree_, nodes, store_.file_mode);
     try {
       auto data = in_.read(store_.offset[s], bytes);
+      if (store_.index_offset) {
+        // A truncated street has no member. Check the next saved segment.
+        size_t next = size_t(s) + 1;
+        while (next < store_.offset.size() && !store_.offset[next]) ++next;
+        const uint64_t end = next < store_.offset.size() ? store_.offset[next] : store_.index_offset;
+        if (in_.position() != end) throw CmdError{"file format error (segment boundary)"};
+      }
       MemIn in{data.data(), data.data() + data.size()};
       for (uint32_t ni : nodes) read_record(in, tree_, tree_.nodes[ni], store_.file_mode, store_.precision, fr_, fs_);
     } catch (const CmdError& e) {
@@ -895,12 +909,17 @@ class SegmentReader final : public LazyStore::Reader {
   std::vector<float> fr_, fs_;
 };
 
-// Sets up lazy loading from a v4 file. False (nothing changed) if the index is missing or invalid.
-bool open_lazy(GameTree& t, const std::string& path, uint8_t file_mode, uint8_t precision, uint32_t max_len,
-               StreetSegments& sg) {
+// Open the index for on-demand reads, or for a full read in parallel. A
+// sequential read ignores the offsets, so a full read must also verify that
+// the indexed members cover the stream in order from metadata to trailer.
+bool open_indexed(GameTree& t, const std::string& path, uint8_t file_mode, uint8_t precision, uint32_t max_len,
+                  StreetSegments& sg, const GzIn* full) {
+  if (full && (pool().threads() == 1 || sg.segs.size() < 2)) return false;
   File f(path, "rb");
   if (!f.f) return false;
   uint64_t size = file_size(f.f);
+  // Opening a file per worker costs more than streaming a small uncompressed save.
+  if (full && !(file_mode & kModeCompressed) && size < (4u << 20)) return false;
   if (size < kTailSize || fseek64(f.f, size - kTailSize) != 0) return false;
   unsigned char tail[kTailSize];
   if (std::fread(tail, 1, kTailSize, f.f) != kTailSize) return false;
@@ -913,9 +932,35 @@ bool open_lazy(GameTree& t, const std::string& path, uint8_t file_mode, uint8_t 
   for (size_t s = 0; s < sg.segs.size(); ++s)
     if (segment_saved(t, sg, s, max_len)) present.push_back(s);
   MemberIn reader(f.f);
+  const size_t index_bytes = 8 + 8 * present.size();
   std::span<const char> idx;
+  uint64_t first = 0;
+  size_t readers = 0;
   try {
-    idx = reader.read(index_off, 8 + 8 * present.size());
+    if (full) {
+      // Leave large members to gzread, which can stream them one row at a time.
+      constexpr size_t limit = 8u << 20;
+      const auto header = full->position();
+      if (present.size() < 2 || header <= 0 || static_cast<uint64_t>(header) >= limit ||
+          index_bytes >= limit)
+        return false;
+      size_t total = 0;
+      for (size_t s : present) {
+        const size_t bytes = segment_bytes(t, sg.segs[s], file_mode);
+        if (bytes >= limit) return false;
+        total += bytes;
+      }
+      // Aim for 256 KiB per worker on small trees. Allow twice the member
+      // limit per reader for buffer growth, including the index reader.
+      const size_t target = std::max<size_t>(4, total / (256u << 10));
+      readers = std::min({size_t(pool().threads()), present.size(), target});
+      if (available_memory_bytes() < (readers + 1) * (2 * limit)) return false;
+      // The stream is already at the first row. Leave it there for fallback.
+      reader.read(0, static_cast<size_t>(header));
+      first = reader.position();
+    }
+    idx = reader.read(index_off, index_bytes);
+    if (full && reader.position() != size - kTailSize) return false;
   } catch (const CmdError&) {
     return false;
   }
@@ -929,8 +974,11 @@ bool open_lazy(GameTree& t, const std::string& path, uint8_t file_mode, uint8_t 
   L->offset.assign(sg.segs.size(), 0);
   for (size_t i = 0; i < present.size(); ++i) {
     std::memcpy(&L->offset[present[i]], idx.data() + 8 + 8 * i, 8);
-    if (L->offset[present[i]] >= index_off) return false;
+    const uint64_t off = L->offset[present[i]];
+    if (off >= index_off) return false;
+    if (full && (i == 0 ? off != first : off <= L->offset[present[i - 1]])) return false;
   }
+  if (full) L->index_offset = index_off;
   L->loaded = std::make_unique<std::atomic<uint8_t>[]>(sg.segs.size());
   size_t remaining = 0;
   for (size_t s = 0; s < sg.segs.size(); ++s) {
@@ -944,7 +992,14 @@ bool open_lazy(GameTree& t, const std::string& path, uint8_t file_mode, uint8_t 
   };
   L->seg = std::move(sg);
   t.lazy = std::move(L);
-  return true;
+  std::string err;
+  if (!full || t.load_all(err, readers)) return true;
+
+  // A stale index or a read error can leave some rows filled. Re-read
+  // every saved row in stream order, as for a file without an index.
+  sg = std::move(t.lazy->seg);
+  t.lazy.reset();
+  return false;
 }
 
 }  // namespace
@@ -1135,9 +1190,7 @@ std::string Upi::cmd_load_tree(const Args& a) {
   std::vector<float> fr, fs;
   if (lc.h.version >= 4) {
     StreetSegments sg = t->street_segments();
-    // Fast (default): read segments on first access. Falls back to a full read if the index is unusable.
-    if (full_load || !open_lazy(*t, a[0], lc.h.mode, lc.h.precision, max_len, sg)) {
-      if (sg.segs.empty()) sg = t->street_segments();
+    if (!open_indexed(*t, a[0], lc.h.mode, lc.h.precision, max_len, sg, full_load ? &in : nullptr)) {
       size_t present = 0;
       for (size_t s = 0; s < sg.segs.size(); ++s) {
         if (!segment_saved(*t, sg, s, max_len)) continue;

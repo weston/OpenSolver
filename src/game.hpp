@@ -285,15 +285,15 @@ struct StreetSegments {
   std::vector<std::vector<uint32_t>> segs;  // decision nodes of each segment, in save order
 };
 
-// Lazy-load state for a tree loaded with `load_tree` (fast). Segments are read from the save file the
-// first time any accessor touches one of their nodes. Thread-safe; loads never throw (errors are
-// recorded and reported by the next command).
+// Indexed tree reads. A fast load reads a segment on first access. A full load can
+// use the same readers for all segments at once. Errors are recorded for the caller.
 struct LazyStore {
   std::string path;
   uint8_t file_mode = 0;           // save's mode byte (see upi_save.cpp)
   uint8_t precision = 0;           // bits per value of quantised records (mode bit 2)
   StreetSegments seg;
   std::vector<uint64_t> offset;    // per segment: byte offset of its gzip member (0 = not in file)
+  uint64_t index_offset = 0;       // full read: members must be contiguous up to the index
   std::unique_ptr<std::atomic<uint8_t>[]> loaded;
   std::atomic<size_t> remaining{0};
   std::mutex mu[64];
@@ -428,7 +428,7 @@ class GameTree {
   void lazy_touch(uint32_t node) const;
   // Loads every segment (in parallel) and drops the lazy state. Not concurrent with other tree access.
   // Returns false (with err) if a segment could not be read.
-  bool load_all(std::string& err);
+  bool load_all(std::string& err, size_t max_readers = SIZE_MAX);
   bool take_lazy_error(std::string& err);  // true (and clears it) if a lazy load failed since the last call
   // Quantise into 16-bit storage without the lazy-load hook (used by the loader itself).
   void regrets_store(const GNode& n, const float* data, float maxabs = -1.0f);

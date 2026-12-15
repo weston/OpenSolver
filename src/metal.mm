@@ -283,9 +283,7 @@ struct BoardTables {
       total += 53 + 3 * board_at(i).ent[1 - p].size();
     }
     indices.resize(total);
-    HandPrefixes blocked{};
-    blocked.same = -1;
-    heroes.resize(boards.size() * H, blocked);
+    heroes.resize(boards.size() * H);
     pool().parallel_for(int(boards.size()), [&](int index) {
       auto& b = boards[index];
       const auto& sd = board_at(index);
@@ -307,8 +305,6 @@ struct BoardTables {
         for (unsigned j = hero_start; j < hero_end; ++j) {
           auto h = sd.ent[p][j];
           auto& m = heroes[b.hand_offset + h.idx];
-          m.same = h.same;
-          m.live = 1;
           unsigned c[3] = {0, 1u + h.c1, 1u + h.c2};
           for (int k = 0; k < 3; ++k) {
             m.lo[k] = position[c[k]];
@@ -346,8 +342,21 @@ struct BoardTables {
           }
         }
       }
+      // Fused rounds put opponent reaches immediately after the prefix slots.
+      // A missing match points back to empty_prefix, also for a blocked hand.
+      const short absent = short(int(empty_prefix) - int(b.prefix_count));
+      for (auto h : sd.blocked[p]) {
+        auto& m = heroes[b.hand_offset + h];
+        m = {};
+        m.card[0] = g.hcard[p][0][h] | blocked_card_bit;
+        m.card[1] = g.hcard[p][1][h];
+        m.same = absent;
+      }
       for (const auto& h : sd.ent[p]) {
         auto& m = heroes[b.hand_offset + h.idx];
+        m.card[0] = h.c1;
+        m.card[1] = h.c2;
+        m.same = h.same >= 0 ? h.same : absent;
         for (int c = 0; c < 3; ++c) {
           m.lo[c] = slots[m.lo[c]];
           m.hi[c] = slots[m.hi[c]];

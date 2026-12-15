@@ -81,6 +81,11 @@ FN void update_average(G SumWord* sums, uint index, float reach, float probabili
 FN float discounted(float r, float delta, const IterationParams q) {
   return r * (r > 0 ? q.positive_discount : q.negative_discount) + delta;
 }
+FN uchar2 hole_cards(HandPrefixes m) {
+  const uchar2 c = {(uchar)(m.card[0] & ~blocked_card_bit), m.card[1]};
+  return c;
+}
+FN bool hand_blocked(HandPrefixes m) { return m.card[0] & blocked_card_bit; }
 FN bool dead(uchar2 c, uint card) { return c.x == card || c.y == card; }
 FN bool blocked(uchar2 c, uint board) { return board && (dead(c, (board & 255) - 1) || dead(c, (board >> 8) - 1)); }
 
@@ -184,7 +189,7 @@ RIVER_PREFIXES(river_prefixes_l4, L, 4, float4, F4S(0.f))
   }                                                                                                          \
   FN T showdown_payoff##N(HandPrefixes m, L const float* prefix, T same, T mass, T win, T loss, T tie,       \
                           T zero) {                                                                          \
-    const T compat = m.live ? mass : zero;                                                                   \
+    const T compat = hand_blocked(m) ? zero : mass;                                                         \
     const T weaker = vload##N(m.lo[0], prefix) - vload##N(m.lo[1], prefix) - vload##N(m.lo[2], prefix);      \
     const T weaker_or_tied =                                                                                 \
         vload##N(m.hi[0], prefix) - vload##N(m.hi[1], prefix) - vload##N(m.hi[2], prefix) + same;           \
@@ -333,9 +338,9 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
     count_fold_reach(b, indices, live, prefix, O, tmp);
     BARRIER();
     for (uint h = tid; h < H; h += width) {
-      const uchar2 c = cards[q.p * q.stride + h];
-      const short same = heroes[b->hand_offset + h].same;
-      values[n.value_row * q.stride + h] = PICK(n.win, q.p) * compatible_fold_reach(prefix, live, c, same);
+      const HandPrefixes m = heroes[b->hand_offset + h];
+      const uchar2 c = hole_cards(m);
+      values[n.value_row * q.stride + h] = PICK(n.win, q.p) * compatible_fold_reach(prefix, live, c, m.same);
     }
     return;
   }
@@ -344,7 +349,7 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
   for (uint h = tid; h < H; h += width) {
     const HandPrefixes m = heroes[b->hand_offset + h];
     const float same = m.same >= 0 ? reach[m.same] : 0.f;
-    const uchar2 c = cards[q.p * q.stride + h];
+    const uchar2 c = hole_cards(m);
     const float mass = compatible_mass1(prefix, c, same);
     values[n.value_row * q.stride + h] =
         showdown_payoff1(m, prefix, same, mass, PICK(n.win, q.p), PICK(n.loss, q.p), PICK(n.tie, q.p), 0.f);
@@ -417,8 +422,8 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
     PREFIXES(b, indices, reach, prefix, starts, heads, tmp);                                                   \
     for (uint h = tid; h < H; h += width) {                                                                    \
       const HandPrefixes m = heroes[b->hand_offset + h];                                                       \
-      const uchar2 cd = cards[q.p * q.stride + h];                                                             \
-      const T same = m.same < 0 ? ZERO : vload##N(m.same, reach);                                              \
+      const uchar2 cd = hole_cards(m);                                                                         \
+      const T same = vload##N(b->prefix_count + m.same, prefix);                                               \
       const T compat = compatible_mass##N(prefix, cd, same);                                                   \
       const T cv = showdown_payoff##N(m, prefix, same, compat, win, loss, tie, ZERO);                          \
       const T folds = updating ? ZERO : compatible_fold_reach##N(fold_mass, fold_reach, cd, m.same);           \
@@ -436,7 +441,7 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
           if (!q.mode) {                                                                                       \
             regrets[j] = store_regret(discounted(rc, call_value - v, q));                                      \
             regrets[j + H] = store_regret(discounted(rf, fv - v, q));                                          \
-            const float own = blocked(cd, n.public_cards) ? 0.f : (q.p ? ip_reach : oop_reach)[own_row[c] + h];\
+            const float own = hand_blocked(m) ? 0.f : (q.p ? ip_reach : oop_reach)[own_row[c] + h];            \
             update_average(strategy_sums, j, own, sc, q, true);                                                \
             update_average(strategy_sums, j + H, own, sf, q, true);                                            \
           }                                                                                                    \
@@ -484,7 +489,7 @@ CALL_FOLD_BATCH(river_call_fold2, 2, float2, F2S(0.f), river_prefixes_l2)
     for (uint h = tid; h < H; h += width) {                                                                    \
       const HandPrefixes m = heroes[b->hand_offset + h];                                                       \
       const T same = m.same >= 0 ? vload##N(m.same, reach) : ZERO;                                             \
-      const uchar2 c = cards[q.p * q.stride + h];                                                              \
+      const uchar2 c = hole_cards(m);                                                                          \
       const T mass = compatible_mass##N(prefix, c, same);                                                      \
       const T v = showdown_payoff##N(m, prefix, same, mass, win, loss, tie, ZERO);                             \
       for (uint i = 0; i < count; ++i) values[vrow[i] * q.stride + h] = ((const float*)&v)[i];                 \
@@ -528,7 +533,7 @@ KERNEL void river_call_fold(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
   }
   for (uint h = tid; h < H; h += width) {
     const HandPrefixes m = heroes[b->hand_offset + h];
-    const uchar2 c = cards[q.p * q.stride + h];
+    const uchar2 c = hole_cards(m);
     const float same = m.same < 0 ? 0.f : updating ? opp[m.same] : call_reach[m.same];
     const float compat = compatible_mass1(prefix, c, same);
     const float cv = showdown_payoff1(m, prefix, same, compat, PICK(call.win, q.p), PICK(call.loss, q.p), PICK(call.tie, q.p), 0.f);
@@ -547,7 +552,7 @@ KERNEL void river_call_fold(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
       }
       regrets[j] = store_regret(discounted(rc, cv - v, q));
       regrets[j + H] = store_regret(discounted(rf, fv - v, q));
-      const float reach = blocked(c, n.public_cards) ? 0.f : (q.p ? ip_reach : oop_reach)[PICK(n.reach_offset, q.p) + h];
+      const float reach = hand_blocked(m) ? 0.f : (q.p ? ip_reach : oop_reach)[PICK(n.reach_offset, q.p) + h];
       update_average(strategy_sums, j, reach, sc, q, true);
       update_average(strategy_sums, j + H, reach, sf, q, true);
     } else {
@@ -743,13 +748,13 @@ KERNEL void river_bet_check(TRAVERSAL_ARGS, TABLE_ARGS, G const RiverRound* roun
   const float2 tie = F2(r->tie[0][p], r->tie[1][p]);
   for (uint h = tid; h < H; h += width) {
     const HandPrefixes m = heroes[b->hand_offset + h];
-    const float2 same = m.same >= 0 ? vload2(m.same, reaches) : F2S(0.f);
-    const uchar2 c = cards[p * q.stride + h];
+    const float2 same = vload2(b->prefix_count + m.same, prefix);
+    const uchar2 c = hole_cards(m);
     const float2 mass = compatible_mass2(prefix, c, same);
     const float2 sd = showdown_payoff2(m, prefix, same, mass, win, loss, tie, F2S(0.f));
     const uint j = r->storage[bettor ? 0 : 1] + h;
     const float2 policy = binary_strategy(regrets, j, H, sw);
-    const float reach = blocked(c, n.public_cards) ? 0.f : own[h];
+    const float reach = hand_blocked(m) ? 0.f : own[h];
     const float2 cfv = bettor ? F2(sd.x + r->fold[0][p] * (mass.y - mass.x), sd.y) : F2(sd.x, r->fold[0][p] * mass.x);
     const float value = update2(regrets, strategy_sums, q, j, H, reach, policy, cfv);
     values[n.value_row * q.stride + h] = bettor ? value : value + sd.y;
@@ -844,8 +849,9 @@ FN float update_two_bet_river(G const TwoBetRiver* r, const IterationParams q, G
       count_fold_reach(b, indices, folds, totals, O, tmp);                                                     \
       BARRIER();                                                                                               \
       for (uint h = tid; h < H; h += width) {                                                                  \
-        const uchar2 c = cards[p * q.stride + h];                                                              \
-        fold_value[h / width] = r->fold[3][p] * compatible_fold_reach(totals, folds, c, heroes[b->hand_offset + h].same); \
+        const HandPrefixes m = heroes[b->hand_offset + h];                                                     \
+        const uchar2 c = hole_cards(m);                                                                        \
+        fold_value[h / width] = r->fold[3][p] * compatible_fold_reach(totals, folds, c, m.same);               \
       }                                                                                                        \
       BARRIER();                                                                                               \
     }                                                                                                          \
@@ -864,8 +870,8 @@ FN float update_two_bet_river(G const TwoBetRiver* r, const IterationParams q, G
       }                                                                                                        \
       for (uint h = tid; h < H; h += width) {                                                                  \
         const HandPrefixes m = heroes[b->hand_offset + h];                                                     \
-        const uchar2 c = cards[p * q.stride + h];                                                              \
-        const T same = m.same >= 0 ? vload##N(m.same, reaches) : ZERO;                                        \
+        const uchar2 c = hole_cards(m);                                                                        \
+        const T same = vload##N(b->prefix_count + m.same, prefix);                                            \
         const T mass = compatible_mass##N(prefix, c, same);                                                    \
         const T sd = showdown_payoff##N(m, prefix, same, mass, win, loss, tie, ZERO);                          \
         float4 all_mass, all_payoff;                                                                           \
@@ -887,7 +893,7 @@ FN float update_two_bet_river(G const TwoBetRiver* r, const IterationParams q, G
             ((float*)&all_payoff)[lane] = ((const float*)&sd)[lane];                                           \
           }                                                                                                    \
         }                                                                                                      \
-        const float reach = blocked(c, n.public_cards) ? 0.f : own[h];                                         \
+        const float reach = hand_blocked(m) ? 0.f : own[h];                                                    \
         const float fold = can_fold && !bettor ? fold_value[h / width] : 0.f;                                  \
         values[n.value_row * q.stride + h] = update_two_bet_river(r, q, regrets, strategy_sums, h, H, reach,   \
                                                                   bettor, can_fold, fold, all_payoff, all_mass); \
@@ -942,8 +948,8 @@ TWO_BET_KERNEL(river_two_bets_wide, 2, float2, F2S(0.f), river_prefixes_l2)
         }                                                                                                      \
         for (uint h = tid; h < H; h += width) {                                                                \
           const HandPrefixes hero = heroes[b->hand_offset + h];                                                \
-          const uchar2 c = cards[p * q.stride + h];                                                            \
-          const T same = hero.same < 0 ? ZERO : vload##N(hero.same, reaches);                                  \
+          const uchar2 c = hole_cards(hero);                                                                   \
+          const T same = vload##N(b->prefix_count + hero.same, prefix);                                        \
           const T mass = compatible_mass##N(prefix, c, same);                                                  \
           const T sd = showdown_payoff##N(hero, prefix, same, mass, win, loss, tie, ZERO);                     \
           for (uint lane = 0; lane < N; ++lane) {                                                              \
@@ -954,7 +960,7 @@ TWO_BET_KERNEL(river_two_bets_wide, 2, float2, F2S(0.f), river_prefixes_l2)
           const float3 all_mass = F3(partial_mass[h / width][0], partial_mass[h / width][1], partial_mass[h / width][2]); \
           const float3 all_payoff =                                                                            \
               F3(partial_payoff[h / width][0], partial_payoff[h / width][1], partial_payoff[h / width][2]);    \
-          const float reach = blocked(c, root.public_cards) ? 0.f : own[h];                                    \
+          const float reach = hand_blocked(hero) ? 0.f : own[h];                                               \
           const float2 policy = PAIRED && !leading ? binary_strategy(regrets, root.storage + h, H, sw) : F2S(1.f); \
           const float value = update_river_round(r, q, regrets, strategy_sums, h, H,                           \
                                                  reach * (branch ? policy.y : policy.x), leading, all_payoff, all_mass); \

@@ -268,6 +268,25 @@ struct SumCheckpoint {
   }
 };
 
+static_assert(metal_card_batch == 4 && sizeof(PrefixEntry) == sizeof(uint32_t));
+
+constexpr unsigned padded_span(unsigned n) {
+  return (n + metal_card_batch - 1u) & ~(metal_card_batch - 1u);
+}
+
+// Every board removes hands from these spans. Use the actual root range to
+// bound their padded lengths, including the extra all-hands table for folds.
+unsigned board_stride(const GameTree& g, int player) {
+  unsigned count[52]{};
+  for (int h = 0; h < g.num_hands(player); ++h) {
+    ++count[g.hcard[player][0][h]];
+    ++count[g.hcard[player][1][h]];
+  }
+  unsigned length = padded_span(g.num_hands(player));
+  for (unsigned n : count) length += padded_span(n);
+  return length;
+}
+
 struct BoardTables {
   vector<BoardPrefixes> boards;
   vector<PrefixEntry> indices;
@@ -276,16 +295,13 @@ struct BoardTables {
     const unsigned H = g.num_hands(p);
     boards.resize(g.showdowns.size() + 1);
     auto board_at = [&](size_t i) -> const ShowdownBoard& { return i < g.showdowns.size() ? g.showdowns[i] : fold; };
-    unsigned total = 0;
-    for (size_t i = 0; i < boards.size(); ++i) {
-      boards[i].index_offset = total;
-      boards[i].hand_offset = i * H;
-      total += 53 + 3 * board_at(i).ent[1 - p].size();
-    }
-    indices.resize(total);
+    const unsigned stride = board_stride(g, 1 - p);
+    indices.resize(boards.size() * stride);
     heroes.resize(boards.size() * H);
     pool().parallel_for(int(boards.size()), [&](int index) {
       auto& b = boards[index];
+      b.index_offset = index * stride;
+      b.hand_offset = index * H;
       const auto& sd = board_at(index);
       const auto& opponents = sd.ent[1 - p];
       unsigned count[53]{}, position[53];
@@ -294,12 +310,18 @@ struct BoardTables {
         ++count[1 + o.c1];
         ++count[1 + o.c2];
       }
-      for (int c = 0; c < 53; ++c) {
-        position[c] = b.start[c];
-        b.start[c + 1] = b.start[c] + 1 + count[c];
+      // Each span needs an empty prefix before the first hand. Keep it in
+      // slots only, so position[c] is c ahead of the next entry. The unused
+      // entries of a final block stay zero from indices.resize above.
+      unsigned offset[53], used = 0;
+      for (unsigned c = 0; c < 53; ++c) {
+        offset[c] = used;
+        position[c] = used + c;
+        b.start[c] = c ? (used | (count[c] << 16)) : count[c];
+        used += padded_span(count[c]);
       }
       auto* entries = indices.data() + b.index_offset;
-      vector<uint16_t> slots(b.start[53]);
+      vector<uint16_t> slots(used + 53);
       unsigned hero_start = 0, opp_start = 0;
       for (auto [hero_end, opp_end] : sd.groups[p]) {
         for (unsigned j = hero_start; j < hero_end; ++j) {
@@ -313,9 +335,7 @@ struct BoardTables {
         }
         for (unsigned j = opp_start; j < opp_end; ++j) {
           auto o = opponents[j];
-          entries[++position[0]].hand = o.idx;
-          entries[++position[1 + o.c1]].hand = o.idx;
-          entries[++position[1 + o.c2]].hand = o.idx;
+          for (unsigned c : {0u, 1u + o.c1, 1u + o.c2}) entries[position[c]++ - c].hand = o.idx;
         }
         for (unsigned j = hero_start; j < hero_end; ++j) {
           auto h = sd.ent[p][j];
@@ -330,15 +350,15 @@ struct BoardTables {
       }
       b.prefix_count = first_rank_prefix;
       for (unsigned c = 0; c < 53; ++c) {
-        const unsigned first = b.start[c], last = b.start[c + 1] - 1;
+        const unsigned first = offset[c] + c, last = first + count[c];
         slots[first] = empty_prefix;
         if (first == last) continue;
         slots[last] = total_prefix + c;
-        entries[last].slot = slots[last];
+        entries[last - c - 1].slot = slots[last];
         for (unsigned j = first + 1; j < last; ++j) {
           if (slots[j]) {
             slots[j] = b.prefix_count++;
-            entries[j].slot = slots[j];
+            entries[j - c - 1].slot = slots[j];
           }
         }
       }
@@ -446,16 +466,17 @@ class PostflopSolve final : public MetalSolve {
                        uint64_t mappings, uint64_t round_storage, uint64_t batches, uint64_t equity_bytes) {
     const size_t N = g.nodes.size();
     uint64_t hands = g.num_hands(0) + g.num_hands(1);
-    uint64_t boardBytes =
+    const uint64_t entries0 = board_stride(g, 0), entries1 = board_stride(g, 1);
+    const uint64_t boardBytes =
         (g.showdowns.size() + 1) *
-        (2 * sizeof(BoardPrefixes) + hands * (sizeof(HandPrefixes) + 3 * sizeof(PrefixEntry)) +
-         106 * sizeof(PrefixEntry));
+        (2 * sizeof(BoardPrefixes) + hands * sizeof(HandPrefixes) + (entries0 + entries1) * sizeof(PrefixEntry));
     uint64_t workspace = (value_rows * stride + reach_floats) * sizeof(float) + 2 * state_bytes;
     uint64_t peak = workspace + equity_bytes +
                     2 * (boardBytes + N * (sizeof(TraversalNode) + 4 * sizeof(unsigned)) +
                          mappings * 2 * sizeof(unsigned) + round_storage + batches * sizeof(AllinBatch)) +
                     128 * stride;
-    if (mappings > UINT32_MAX || (g.showdowns.size() + 1) * (3 * stride + 53) > UINT32_MAX)
+    if (mappings > UINT32_MAX ||
+        (g.showdowns.size() + 1) * std::max(entries0, entries1) > UINT32_MAX)
       throw std::runtime_error("tree exceeds Metal board index limits");
     const uint64_t limit = m.dev.recommendedMaxWorkingSetSize;
     workspace_peak = peak;

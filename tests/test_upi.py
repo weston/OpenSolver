@@ -3404,6 +3404,15 @@ def check_solve_device(exe):
                 assert "ok!" in u.cmd(f"set_range {player} " + ",".join(hands))
             compare_strategies([river + branch for branch in branches],
                                f"river showdown scans match CPU with 256 and 257 live hands at step {steps}", steps)
+        # As is the final card span. It has five hands here, four after a 2c
+        # river and none after As. A partial scan must not change a fold total.
+        assert "ok!" in u.cmd("set_range OOP AsKh,As6d,2s2h,9c9d,AhKh:0.75,AcTc,5d3s,KhKd,AdKc")
+        assert "ok!" in u.cmd("set_range IP As2c,As3s,As6c,AsQd,AsKs,2c2s,9h9d,AdKs:0.625,Kd8d")
+        for first in ("OOP", "IP"):
+            u.cmd("set_first_iteration_player " + first)
+            compare_strategies([f"r:0:c:c:{card}" + path for card in ("5h", "2c", "As")
+                                for path in ("", ":c", ":c:b50:b240", ":b20:b65")],
+                               f"empty and uneven final card spans match CPU with {first} first")
         assert "ok!" in u.cmd("set_range OOP 22+,AJs:0.4,AKo")
         assert "ok!" in u.cmd("set_range IP 22+,T9s:0.7,AQo")
 

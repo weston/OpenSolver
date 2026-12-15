@@ -121,33 +121,31 @@ kernel void update_values(TRAVERSAL_BUFFERS, device const uint2* iso [[buffer(9)
   }
 }
 
-// One lane sums the opponent hands holding one card. Load four independent hand indices
-// and weights together, then add in the original order. A fold needs only the final sum.
+// One lane sums the opponent hands holding one card, in hand order. Each
+// aligned uint4 holds four entries, with the hand in the low 16 bits.
 template <bool showdown, typename Sum, typename Reach, typename Entry>
 Sum scan_card(device const BoardPrefixes& b, device const PrefixEntry* indices, Reach reach,
               threadgroup Entry* prefix, uint card) {
-  uint j = b.start[card + 1] + 1, end = b.start[card + 2];
+  // The final showdown block may read padding. Slot zero never publishes a
+  // prefix. A fold uses its final sum, so it must stop at the real last hand.
+  constexpr uint block = metal_card_batch, batch = 2 * block;
+  uint span = b.start[card + 1];
+  uint j = span & 0xffffu, end = j + (span >> 16);
   Sum sum = 0;
   if constexpr (showdown)
     if (j == end) prefix[first_card_prefix + card] = 0;
-  constexpr uint batch = 4;
-  for (; j + batch <= end; j += batch) {
-    PrefixEntry entries[batch];
+  for (; j < end; j += batch) {
+    device const uint4* quads = reinterpret_cast<device const uint4*>(indices + b.index_offset + j);
+    uint4 words[2] = {quads[0], j + block < end ? quads[1] : uint4(0)};
     Sum weights[batch];
 #pragma clang loop unroll(full)
-    for (uint k = 0; k < batch; ++k) entries[k] = indices[b.index_offset + j + k];
+    for (uint i = 0; i < batch; ++i) weights[i] = Sum(reach[words[i / block][i % block] & 0xffffu]);
 #pragma clang loop unroll(full)
-    for (uint k = 0; k < batch; ++k) weights[k] = Sum(reach[entries[k].hand]);
-#pragma clang loop unroll(full)
-    for (uint k = 0; k < batch; ++k) {
-      sum += weights[k];
-      if (showdown && entries[k].slot) prefix[entries[k].slot] = sum;
+    for (uint i = 0; i < batch; ++i) {
+      if (showdown || j + i < end) sum += weights[i];
+      uint slot = words[i / block][i % block] >> 16;
+      if (showdown && slot) prefix[slot] = sum;
     }
-  }
-  for (; j < end; ++j) {
-    PrefixEntry entry = indices[b.index_offset + j];
-    sum += Sum(reach[entry.hand]);
-    if (showdown && entry.slot) prefix[entry.slot] = sum;
   }
   return sum;
 }
@@ -161,13 +159,14 @@ void river_prefixes(device const BoardPrefixes& b, device const PrefixEntry* ind
     Sum carry = 0;
     if (!lane) {
       prefix[empty_prefix] = 0;
-      if (b.start[1] == 1) prefix[total_prefix] = 0;
+      if (b.start[0] == 0) prefix[total_prefix] = 0;
     }
     // Each 32-hand scan is independent until we add the preceding group's last
     // value. Batch the reads and scans, then apply those carries in order.
     constexpr uint batch = 4;
-    uint base = 1;
-    for (; base + 32 * batch <= b.start[1]; base += 32 * batch) {
+    const uint count = b.start[0];
+    uint base = 0;
+    for (; base + 32 * batch <= count; base += 32 * batch) {
       PrefixEntry entries[batch];
       Sum sums[batch];
 #pragma clang loop unroll(full)
@@ -182,11 +181,11 @@ void river_prefixes(device const BoardPrefixes& b, device const PrefixEntry* ind
         if (entries[k].slot) prefix[entries[k].slot] = t;
       }
     }
-    for (; base < b.start[1]; base += 32) {
+    for (; base < count; base += 32) {
       uint j = base + lane;
       PrefixEntry entry = {};
-      if (j < b.start[1]) entry = indices[b.index_offset + j];
-      Sum w = j < b.start[1] ? Sum(reach[entry.hand]) : Sum(0);
+      if (j < count) entry = indices[b.index_offset + j];
+      Sum w = j < count ? Sum(reach[entry.hand]) : Sum(0);
       Sum t = simd_prefix_inclusive_sum(w) + carry;
       carry = simd_broadcast(t, 31);
       if (entry.slot) prefix[entry.slot] = t;

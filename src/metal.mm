@@ -269,9 +269,10 @@ struct SumCheckpoint {
 };
 
 static_assert(metal_card_batch == 4 && sizeof(PrefixEntry) == sizeof(uint32_t));
+static_assert(metal_hand_batch == 32);  // one Metal SIMD group
 
-constexpr unsigned padded_span(unsigned n) {
-  return (n + metal_card_batch - 1u) & ~(metal_card_batch - 1u);
+constexpr unsigned padded_span(unsigned n, unsigned block = metal_card_batch) {
+  return (n + block - 1u) & ~(block - 1u);
 }
 
 // Every board removes hands from these spans. Use the actual root range to
@@ -282,7 +283,7 @@ unsigned board_stride(const GameTree& g, int player) {
     ++count[g.hcard[player][0][h]];
     ++count[g.hcard[player][1][h]];
   }
-  unsigned length = padded_span(g.num_hands(player));
+  unsigned length = padded_span(g.num_hands(player), metal_hand_batch);
   for (unsigned n : count) length += padded_span(n);
   return length;
 }
@@ -317,8 +318,9 @@ struct BoardTables {
       for (unsigned c = 0; c < 53; ++c) {
         offset[c] = used;
         position[c] = used + c;
-        b.start[c] = c ? (used | (count[c] << 16)) : count[c];
-        used += padded_span(count[c]);
+        const unsigned length = padded_span(count[c], c ? metal_card_batch : metal_hand_batch);
+        b.start[c] = c ? (used | (count[c] << 16)) : length;
+        used += length;
       }
       auto* entries = indices.data() + b.index_offset;
       vector<uint16_t> slots(used + 53);

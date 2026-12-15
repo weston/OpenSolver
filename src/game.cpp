@@ -1523,12 +1523,13 @@ bool GameTree::take_lazy_error(std::string& err) {
   return true;
 }
 
-bool GameTree::load_all(std::string& err) {
+bool GameTree::load_all(std::string& err, size_t max_readers) {
   if (!lazy) return true;
   LazyStore& L = *lazy;
   // Each worker reuses a reader for runs of adjacent segments. Short runs
   // balance large members, and a limit of 31 spreads the starts across mu[64].
-  const size_t n = L.seg.segs.size(), threads = pool().threads();
+  const size_t n = L.seg.segs.size();
+  const size_t threads = std::clamp<size_t>(max_readers, 1, pool().threads());
   const int jobs = static_cast<int>(std::min(L.remaining.load(), threads));
   const size_t chunk = std::clamp<size_t>(n / (4 * threads), 1, 31);
   std::atomic<size_t> next{0};

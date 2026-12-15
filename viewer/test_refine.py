@@ -25,6 +25,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -92,40 +93,61 @@ class RefineIntegrationTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
-    def test_preview_follows_the_main_solve(self):
+    def test_preview_during_an_open_solve(self):
         self.assertEqual(self.req("/api/build", "POST")[0], 200)
-        # no target: no progress line
         st, d = self.req("/api/solve", "POST", {"accuracy": 0, "preview": True})
-        self.assertNotIn("preview", d)
-        self.req("/api/stop", "POST")
-        self.main.cmd("wait_for_solver")
+        self.assertEqual(st, 200, d)
+        try:
+            # No target means no progress line. Attach one just for this check so the
+            # solver keeps running past the hand-off, even if the first poll is late.
+            self.assertNotIn("preview", d)
+            st, p = self.req("/api/progress")
+            self.assertEqual(st, 200, p)
+            self.assertNotIn("preview", p)
+            with patch.object(vsrv, "_preview", (0.2, None, None)):
+                deadline = time.monotonic() + 120
+                while True:
+                    # The browse lease needs polls at two different solver reports.
+                    with self.main.progress_cv:
+                        seen = len(self.main.series)
+                        ready = self.main.progress_cv.wait_for(
+                            lambda: len(self.main.series) > seen or self.main.dead,
+                            timeout=deadline - time.monotonic())
+                    self.assertTrue(ready, "no new progress report")
+                    st, p = self.req("/api/progress")
+                    self.assertEqual(st, 200, p)
+                    self.assertTrue(p["solving"])
+                    pg = p["preview"]
+                    self.assertEqual(pg["target"], 0.2)
+                    self.assertAlmostEqual(pg["preview_at"], vrefine.PREVIEW_FACTOR * 0.2)
+                    self.assertIsNotNone(pg["explo"])
+                    self.assertEqual(pg["early"], pg["explo"] <= pg["preview_at"])
+                    if pg["early"] and self.main.iter_seconds is not None:
+                        break
+                self.assertGreater(self.main.iter_seconds, 0)
+        finally:
+            self.req("/api/stop", "POST")
+            self.main.cmd("wait_for_solver")
+
+    def test_preview_follows_the_main_solve(self):
         self.assertEqual(self.req("/api/build", "POST")[0], 200)
         st, d = self.req("/api/solve", "POST", {"accuracy": 0.2, "preview": True})
         self.assertEqual(st, 200, d)
         self.assertTrue(d["preview"])
-        early_while_solving = False
-        deadline = time.time() + 120
-        while time.time() < deadline:
-            p = self.req("/api/progress")[1]
-            pg = p["preview"]
-            self.assertEqual(pg["target"], 0.2)
-            self.assertAlmostEqual(pg["preview_at"], vrefine.PREVIEW_FACTOR * 0.2)
-            if pg["early"] and p["solving"]:
-                early_while_solving = True
-            if not p["solving"]:
-                break
-            time.sleep(0.02)
+        # A client can miss every intermediate report on a fast solve (#763).
         self.main.cmd("wait_for_solver", timeout=600)
-        time.sleep(0.2)
-        p = self.req("/api/progress")[1]
-        self.assertLessEqual(p["preview"]["explo"], 0.2)
-        self.assertTrue(p["preview"]["early"])
-        self.assertGreaterEqual(p["preview"]["first"], p["preview"]["explo"])
-        if len(self.main.series) > 2:   # the hand-off point came before the end
-            self.assertTrue(early_while_solving or self.main.series[-2]["explo"] <= 0.2)
-        # seconds per iteration measured from the reports (the browse lease uses it)
-        self.assertIsNotNone(self.main.iter_seconds)
-        self.assertGreater(self.main.iter_seconds, 0)
+        st, p = self.req("/api/progress")
+        self.assertEqual(st, 200, p)
+        self.assertFalse(p["solving"])
+        pg = p["preview"]
+        self.assertFalse(pg["starting"])
+        self.assertEqual(pg["target"], 0.2)
+        self.assertAlmostEqual(pg["preview_at"], vrefine.PREVIEW_FACTOR * 0.2)
+        self.assertLessEqual(pg["explo"], 0.2)
+        self.assertTrue(pg["early"])
+        self.assertEqual(pg["first"], self.main.series[0]["explo"])
+        self.assertEqual(pg["explo"], self.main.series[-1]["explo"])
+        self.assertGreaterEqual(pg["first"], pg["explo"])
         # Resume on a solved tree: no progress line again
         st, d = self.req("/api/solve", "POST", {"accuracy": 0.1, "preview": True})
         self.assertNotIn("preview", d)

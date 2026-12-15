@@ -1936,6 +1936,23 @@ static bool one_action_rows() {
   return ok;
 }
 
+// #780: 16-bit storage of a very small, finite row. Its reciprocal scale
+// overflows a float. Check the codes themselves, including ties and zero.
+static bool row_codes(GameTree& g, const GNode& n, float peak) {
+  const uint16_t* keep = g.keep_of(n);
+  const float values[] = {0, peak, peak / 2, -peak / 2, -peak, peak / 4};
+  const int16_t regrets[] = {0, 32767, 16384, -16384, -32767, 8192};
+  const uint16_t sums[] = {0, 65535, 32768, 0, 0, 16384};
+  std::vector<float> row(g.node_size(n));
+  for (size_t i = 0; i < 6; ++i) row[keep ? keep[i] : i] = values[i];
+  g.regrets_store(n, row.data());
+  row[keep ? keep[4] : 4] = std::bit_cast<float>(0xff800001u);  // negative NaN, masked as for the max
+  g.strat_store(n, row.data());
+  return g.rscale[n.aux] == peak / 32767.0f && g.sscale[n.aux] == peak / 65535.0f &&
+         std::memcmp(g.regrets_q.data() + g.qo(n), regrets, sizeof(regrets)) == 0 &&
+         std::memcmp(g.strat_q.data() + g.qo(n), sums, sizeof(sums)) == 0;
+}
+
 // #568: compact 16-bit rows on every CPU build. Each compact river row stored and read back gives the floats a
 // twin tree with full rows gives (random values, zeros at the dropped hands as a solve leaves them, every
 // keep pattern of the tree's river cards), regrets and strategy sums (stochastically rounded, same seed).
@@ -2001,7 +2018,17 @@ static bool compact_rows_roundtrip() {
     bad += !same(gc.strat_ro(n, a.data()), gf.strat_ro(gf.nodes[ni], b.data()), len);
     ++rows;
   }
-  const bool ok = gc.compact_rows && !gf.compact_rows && gc.storage_q < gf.storage_q && rows > 100 && bad == 0;
+  bool tiny = false;
+  for (uint32_t ni : compact) {
+    const GNode& n = gc.nodes[ni];
+    if (GameTree::shares_row(n) || gc.row_len(n) < 6) continue;
+    tiny = true;
+    for (float peak : {1.0f, 0x1p-118f})
+      tiny &= row_codes(gc, n, peak) && row_codes(gf, gf.nodes[ni], peak);
+    break;
+  }
+  std::printf("[tiny rows] signed and unsigned codes in full and compact rows: %s\n", tiny ? "ok" : "FAILED");
+  const bool ok = gc.compact_rows && !gf.compact_rows && gc.storage_q < gf.storage_q && rows > 100 && bad == 0 && tiny;
   std::printf("[compact rows] %ld compact river nodes, 16-bit rows %llu -> %llu values, stored and read back like full "
               "rows: %ld differ: %s\n",
               rows, static_cast<unsigned long long>(gf.storage_q), static_cast<unsigned long long>(gc.storage_q), bad,

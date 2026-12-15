@@ -2288,17 +2288,24 @@ static bool fp16_fit_untouched_pages() {
   ZVec<float> sums(n);
   check(fp16_sums_fit(sums.data(), n), "zeros fit");
 #ifdef __APPLE__
-  size_t page = 0;
-  auto with_data = [&] {
-    const std::vector<char> flags = pages_with_data(sums.data(), n * sizeof(float), page);
-    return size_t(std::count(flags.begin(), flags.end(), char(1)));
+  auto pages = [&] {
+    size_t page = 0;
+    return pages_with_data(sums.data(), n * sizeof(float), page);
   };
-  check(with_data() == 0, "the check leaves a fresh array untouched");
+  const auto fresh = pages();
+  check(!fresh.empty() && std::count(fresh.begin(), fresh.end(), char(1)) == 0,
+        "the check leaves a fresh array untouched");
 #endif
   sums[n / 2] = 2000.f;
+#ifdef __APPLE__
+  // Under Rosetta one write can make four 4 KiB pages resident at once.
+  // Compare the actual flags on either side of the scan.
+  const auto written = pages();
+  check(!written.empty() && written[written.size() / 2], "the middle page holds data");
+#endif
   check(!fp16_sums_fit(sums.data(), n), "a sum past fp16's range found");
 #ifdef __APPLE__
-  check(with_data() == 1, "one page touched");
+  check(pages() == written, "the check leaves other pages untouched");
 #endif
   sums[n / 2] = 1024.f;
   sums[3] = 5.f;

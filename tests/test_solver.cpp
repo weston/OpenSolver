@@ -2010,20 +2010,32 @@ static bool showdown_job_order(const GameTree& g) {
   const ShowdownBoard& sb = g.showdowns.front();
   for (int p = 0; p < 2; ++p) {
     const int hp = g.num_hands(p), ho = g.num_hands(1 - p);
-    std::vector<float> reach(8 * ho), fold(8 * ho), out(8 * hp), mass(8 * hp), value(hp), compat(hp);
-    for (int i = 0; i < 8 * ho; ++i) {
+    constexpr int jobs_max = 16;
+    std::vector<float> reach(jobs_max * ho), fold(jobs_max * ho), out(jobs_max * hp), mass(jobs_max * hp);
+    std::vector<float> value(hp), compat(hp);
+    for (int i = 0; i < jobs_max * ho; ++i) {
       reach[i] = (i * 7 % 31) / 64.f;
       fold[i] = (i * 3 % 23) / 64.f;
     }
-    for (int n = 1; n <= 8; ++n) {
-      for (int mask = 0; mask < (1 << n); ++mask) {
-        SdJob jobs[8];
+    // Each half of a pair must still contribute when the other reach is empty.
+    std::fill_n(reach.data() + 3 * ho, ho, 0.f);
+    std::fill_n(fold.data() + 5 * ho, ho, 0.f);
+    for (int n = 1; n <= jobs_max; ++n) {
+      // Exhaust all fold orders through eight jobs. Repeat the mask's low byte for wider
+      // batches, exercising folds in the second half and splits across multiple sweeps.
+      const int orders = 1 << std::min(8, n);
+      for (int bits = 0; bits <= orders; ++bits) {
+        // Repeat the all-fold batch with compatible mass requested on every job.
+        const bool all_masses = bits == orders;
+        const int mask = all_masses ? (1 << n) - 1 : (bits | (bits << 8)) & ((1 << n) - 1);
+        SdJob jobs[jobs_max];
         std::fill(out.begin(), out.end(), -999.f);
         std::fill(mass.begin(), mass.end(), -999.f);
         for (int t = 0; t < n; ++t) {
           const bool fused = (mask >> t) & 1;
+          const bool want_mass = all_masses || (!fused && t != n / 2) || (bits == 255 && t == 0);
           jobs[t] = {reach.data() + t * ho, 24.f + t, -12.f - t, 2.f, out.data() + t * hp,
-                     !fused && t != n / 2 ? mass.data() + t * hp : nullptr,
+                     want_mass ? mass.data() + t * hp : nullptr,
                      fused ? fold.data() + t * ho : nullptr, 7.f + t};
         }
         showdown_batch(sb, p, n, jobs, ho);
@@ -2043,7 +2055,7 @@ static bool showdown_job_order(const GameTree& g) {
       }
     }
   }
-  std::printf("[river batch] every fold order for 1-8 jobs matches scalar for both players\n");
+  std::printf("[river batch] 1-16 jobs match scalar for both players, every fold order through 8 jobs\n");
   return true;
 }
 

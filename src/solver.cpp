@@ -614,16 +614,15 @@ static void showdown_lanes_256(const ShowdownBoard& sb, int p, int n, const SdJo
 #endif
 
 #if PIO_SHOWDOWN_NEON
-// The x86 lanes kernel (showdown_lanes_256) for AArch64, one lane per job plus one per fused fold.
-// W = 8: two 128-bit halves; W = 4: one, for packs of up to 4 lanes (most river batches: 3-4 lanes
-// is 50-65% of the kernel's work on srp_big and threebet_mono), which halves their vector work.
-// Same operations per lane as showdown_board_scalar, in the same order (clang and GCC contract its
-// value line to fma(L, compat, fma(a, lt, b*le)); the fold is its explicit fma), so the outputs are
-// bit-identical whatever the width; test_solver's [river batch] check covers both.
-template <int W>
+// The first n of W lanes hold showdown reaches. Paired folds occupy lanes at the
+// other end, in reverse order. Compute compatible mass across all W lanes, but if
+// the last four hold only folds or padding, omit that vector from both rank rows
+// (R = W - 4). Keep the scalar kernel's accumulation and payoff order in each lane.
+template <int W, int R = W>
 static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJob* job, int ho, int folds) {
-  static_assert(W == 4 || W == 8);
-  constexpr int NH = W / 4;  // 128-bit halves
+  static_assert(W == 4 || W == 8 || W == 12 || W == 16);
+  static_assert(R > 0 && (R == W || R == W - 4));
+  constexpr int NH = W / 4, NR = R / 4;  // vectors in each reach row and each rank row
   const int o = 1 - p;
   const SdEntry* pe = sb.ent[p].data();
   const SdEntry* oe = sb.ent[o].data();
@@ -631,12 +630,12 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
   const auto* gr = sb.groups[p].data();
   const int ng = static_cast<int>(sb.groups[p].size());
   const float* src[W];
-  alignas(16) float va[W] = {}, vb[W] = {}, vl[W] = {};
+  alignas(16) float va[R] = {}, vb[R] = {}, vl[R] = {};
   // Put jobs with a fused fold first, ordinary jobs next and those returning compatible mass
   // last. The fold reach for job j goes in lane W - 1 - j. This makes both source lanes known at
   // compile time in the final pass, regardless of the order in which the walk queued the jobs.
-  float* out[W] = {};
-  float* cmp[W] = {};
+  float* out[R] = {};
+  float* cmp[R] = {};
   float pay[W / 2] = {};
   int f = 0, regular = folds, last = n;
   bool fold_with_compat = false;
@@ -657,10 +656,11 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
     }
   }
   ArenaScope sc;
-  float* buf = sc.a.alloc(static_cast<size_t>(2 * np + ho + 1) * W + 4);
+  const size_t rank_size = static_cast<size_t>(np) * R;
+  float* buf = sc.a.alloc(2 * rank_size + (static_cast<size_t>(ho) + 1) * W + 4);
   float* ltT = reinterpret_cast<float*>((reinterpret_cast<uintptr_t>(buf) + 15) & ~uintptr_t(15));
-  float* leT = ltT + static_cast<size_t>(np) * W;
-  float* roH = leT + static_cast<size_t>(np) * W;  // (ho + 1) x W: each lane's reach by opponent hand; row ho = 0
+  float* leT = ltT + rank_size;
+  float* roH = leT + rank_size;  // (ho + 1) x W: each lane's reach by opponent hand; row ho = 0
   int h0 = 0;
   for (; h0 + 4 <= ho; h0 += 4) {
     for (int half = 0; half < NH; ++half) {
@@ -691,7 +691,7 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
   for (int g = 0; g < ng; ++g) {
     const int i1 = gr[g].first, j1 = gr[g].second;
     for (int i = i0; i < i1; ++i)
-      for (int k = 0; k < NH; ++k) vst1q_f32(ltT + W * i + 4 * k, qh(pe[i], k));
+      for (int k = 0; k < NR; ++k) vst1q_f32(ltT + R * i + 4 * k, qh(pe[i], k));
     for (int j = j0; j < j1; ++j) {
       const SdEntry q = oe[j];
       for (int k = 0; k < NH; ++k) {
@@ -702,12 +702,12 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
       }
     }
     for (int i = i0; i < i1; ++i)
-      for (int k = 0; k < NH; ++k) vst1q_f32(leT + W * i + 4 * k, qh(pe[i], k));
+      for (int k = 0; k < NR; ++k) vst1q_f32(leT + R * i + 4 * k, qh(pe[i], k));
     i0 = i1;
     j0 = j1;
   }
-  float32x4_t Av[NH], Bv[NH], Lv[NH];
-  for (int k = 0; k < NH; ++k) {
+  float32x4_t Av[NR], Bv[NR], Lv[NR];
+  for (int k = 0; k < NR; ++k) {
     Av[k] = vld1q_f32(va + 4 * k);
     Bv[k] = vld1q_f32(vb + 4 * k);
     Lv[k] = vld1q_f32(vl + 4 * k);
@@ -720,28 +720,30 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
     if (n != count || folds != paired || (compat_count >= 0 && (fold_with_compat || n - last != compat_count)))
       return false;
     for (int i = 0; i < np; ++i) {
-      float32x4_t val[NH], mass[NH];
+      float32x4_t val[NR], mass[NH];
       const SdEntry q = pe[i];
       const float* sr = roH + W * (q.same >= 0 ? q.same : ho);
-      for (int k = 0; k < NH; ++k) {
+      for (int k = 0; k < NR; ++k) {
         const float32x4_t srk = vld1q_f32(sr + 4 * k);
-        const float32x4_t le = vaddq_f32(vld1q_f32(leT + W * i + 4 * k), srk);
+        const float32x4_t le = vaddq_f32(vld1q_f32(leT + R * i + 4 * k), srk);
         const float32x4_t c = vaddq_f32(qh(q, k), srk);
         // fma(L, compat, fma(a, lt, b*le)), then 0 + v (the scalar kernel adds into a zeroed row)
         const float32x4_t v = vfmaq_f32(
-            vfmaq_f32(vmulq_f32(Bv[k], le), Av[k], vld1q_f32(ltT + W * i + 4 * k)), Lv[k], c);
+            vfmaq_f32(vmulq_f32(Bv[k], le), Av[k], vld1q_f32(ltT + R * i + 4 * k)), Lv[k], c);
         val[k] = vaddq_f32(Z, v);
         mass[k] = c;
       }
+      for (int k = NR; k < NH; ++k) mass[k] = vaddq_f32(qh(q, k), vld1q_f32(sr + 4 * k));
 #if defined(__clang__)
 #pragma clang loop unroll(full)
 #elif defined(__GNUC__)
-#pragma GCC unroll 8
+#pragma GCC unroll 16
 #endif
-      for (int t = 0; t < W; ++t) {
+      for (int t = 0; t < R; ++t) {
         if (t >= count) continue;
         float v = val[t / 4][t % 4];
-        if (t < W / 2 && t < paired) v = std::fma(pay[t], mass[NH - 1][3 - t], v);
+        const int fold_lane = W - 1 - t;
+        if (t < W / 2 && t < paired) v = std::fma(pay[t], mass[fold_lane / 4][fold_lane % 4], v);
         out[t][q.idx] = v;
         if (compat_count < 0 ? cmp[t] != nullptr : t >= count - compat_count) cmp[t][q.idx] = mass[t / 4][t % 4];
       }
@@ -750,9 +752,16 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
   };
   if constexpr (W == 4) {
     if (finish(2, 1, 0) || finish(3, 1, 1) || finish(2, 0, 1)) return;
-  } else {
-    if (finish(5, 2, 3) || finish(5, 3, 2) || finish(4, 1, 2) || finish(4, 2, 1) ||
-        finish(6, 2, 4) || finish(5, 2, 2)) return;
+  } else if constexpr (W == 8 && R == 4) {
+    if (finish(4, 1, 2) || finish(4, 2, 1) || finish(3, 2, 0)) return;
+  } else if constexpr (W == 8) {
+    if (finish(5, 2, 2) || finish(6, 2, 3) || finish(5, 2, 3) ||
+        finish(5, 3, 2) || finish(6, 2, 4) || finish(5, 3, 1)) return;
+  } else if constexpr (W == 12 && R == 8) {
+    if (finish(7, 3, 3) || finish(6, 3, 2) || finish(8, 4, 3) || finish(8, 3, 4) || finish(6, 4, 1)) return;
+  } else if constexpr (W == 16 && R == 12) {
+    if (finish(11, 5, 6) || finish(11, 5, 5) || finish(9, 4, 4) ||
+        finish(10, 5, 5) || finish(10, 5, 4) || finish(10, 4, 5)) return;
   }
   finish(n, folds, -1);  // any mix, including a job with both outputs and a fused fold
 }
@@ -802,22 +811,27 @@ void showdown_batch(const ShowdownBoard& sb, int p, int n, const SdJob* job, int
     k += m;
   }
 #elif PIO_SHOWDOWN_NEON || PIO_SHOWDOWN_AVX2
-  // Packs of up to 8 lanes; a lone job without a fold stays on the scalar kernel (the lanes kernel's
-  // fixed cost is larger than one job's work).
+  // ARM can batch up to sixteen lanes including folds. Even with full ranges,
+  // avoiding another board pass pays for the larger scratch rows (#762).
+  // A lone job without a fold stays on the scalar kernel.
+  constexpr int max_lanes = PIO_SHOWDOWN_NEON ? 16 : 8;
   int k = 0;
   while (k < n) {
     int lanes = 0, m = 0;
-    while (k + m < n && lanes + 1 + (job[k + m].xf ? 1 : 0) <= 8) {
+    while (k + m < n && lanes + 1 + (job[k + m].xf ? 1 : 0) <= max_lanes) {
       lanes += 1 + (job[k + m].xf ? 1 : 0);
       ++m;
     }
     zero_rows(sb, p, job + k, m, lanes >= 2);
     if (lanes >= 2) {
 #if PIO_SHOWDOWN_NEON
-      // Half width for up to 4 lanes. On Zen 5 the same split (a 128-bit showdown_lanes_256) measured
-      // no faster, so the x86 builds keep one width.
       if (lanes <= 4) showdown_lanes_neon<4>(sb, p, m, job + k, ho, lanes - m);
-      else showdown_lanes_neon<8>(sb, p, m, job + k, ho, lanes - m);
+      else if (lanes <= 8 && m <= 4) showdown_lanes_neon<8, 4>(sb, p, m, job + k, ho, lanes - m);
+      else if (lanes <= 8) showdown_lanes_neon<8>(sb, p, m, job + k, ho, lanes - m);
+      else if (lanes <= 12 && m <= 8) showdown_lanes_neon<12, 8>(sb, p, m, job + k, ho, lanes - m);
+      else if (lanes <= 12) showdown_lanes_neon<12>(sb, p, m, job + k, ho, lanes - m);
+      else if (m <= 12) showdown_lanes_neon<16, 12>(sb, p, m, job + k, ho, lanes - m);
+      else showdown_lanes_neon<16>(sb, p, m, job + k, ho, lanes - m);
 #else
       showdown_lanes_256(sb, p, m, job + k, ho);
 #endif

@@ -2,6 +2,7 @@
 """Tests for bench/run.py, the time-to-accuracy harness: it measures the solve the viewer runs (#635).
 usage: python3 tests/test_bench.py [./solver]"""
 
+import math
 import os
 import sys
 import time
@@ -31,6 +32,25 @@ def main():
           [l for l in plain if not l.startswith("go")] == [l for l in timed if not l.startswith("go")],
           "--timed sends go <max-seconds> seconds, as before, and nothing else changes")
 
+    print("[bench reports]")
+    # A stop can fall before the first report or between two reports. The
+    # following calc_results gives the final value but no time to target.
+    stopped = "SOLVER: stopped (requested)\nstop ok!\nwait_for_solver ok!\n"
+    result = "EV OOP: 50.000\nExploitable for: 0.125\n"
+    report = "SOLVER:\nrunning time: 0.500\nExploitable for: 1.250\nEND\n"
+    check(bench.parse_results(stopped + result) == ([], 0.125),
+          "the final value is read even if there was no periodic report")
+    check(bench.parse_results(report + stopped + result) == ([(0.5, 1.25)], 0.125),
+          "the last timed report and the final value can differ")
+    check(bench.parse_results("running time: 0.500\n" + stopped + result) == ([], 0.125),
+          "a missing report value cannot give calc_results a time")
+    check(bench.parse_results(report + stopped) == ([(0.5, 1.25)], 1.25),
+          "a timed value is still available without calc_results")
+    check(bench.parse_results(report + result) == ([(0.5, 1.25)], 0.125),
+          "the last value is available even without a stop marker")
+    progress, final = bench.parse_results(stopped)
+    check(not progress and math.isnan(final), "no value leaves the final result unknown")
+
     print("[bench runs]")
     # the river reaches 0.2% of the pot: a plain go stops by itself, the answers after it are read
     done = bench.run_one(exe, "river", 2, (0.01, 0.002), 5, 300)
@@ -42,8 +62,8 @@ def main():
     capped = bench.run_one(exe, "deep", 2, (1e-6,), 5, 1)
     took = time.monotonic() - start
     check(capped["error"] is None and capped["reached"]["1e-06"] is None and capped["iterations"] > 0 and
-          capped["final_exploitability"] == capped["final_exploitability"] and took < 30,
-          f"--max-seconds stops a plain go, and its iterations and last report are read "
+          math.isfinite(capped["final_exploitability"]) and took < 30,
+          f"--max-seconds stops a plain go, and its iterations and final result are read "
           f"({capped['iterations']} iterations, {took:.1f} s)")
     # a build that fails: go never starts, and the run ends at once with the error, not at the cap
     start = time.monotonic()

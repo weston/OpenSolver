@@ -212,6 +212,17 @@ def parse_progress(out: str) -> list[tuple[float, float]]:
     return list(zip(times, expls))
 
 
+def parse_results(out: str) -> tuple[list[tuple[float, float]], float]:
+    """Timed reports for target crossings and the final exploitability."""
+    reports, stopped, tail = out.partition("SOLVER: stopped")
+    progress = parse_progress(reports)
+    # calc_results has no running time. It can be the only result on a capped solve.
+    values = BLOCK_EXPL.findall(tail if stopped else out)
+    if values:
+        return progress, float(values[-1])
+    return progress, progress[-1][1] if progress else float("nan")
+
+
 def run_one(exe: str, name: str, threads: int, targets: tuple[float, ...],
             info_freq: int | str, max_seconds: int, extra: tuple[str, ...] = (),
             pre: tuple[str, ...] = (), timed: bool = False) -> dict:
@@ -226,9 +237,7 @@ def run_one(exe: str, name: str, threads: int, targets: tuple[float, ...],
     wall = time.monotonic() - t0
     sampler.join(timeout=2)
 
-    progress = parse_progress(out)
-    # Final exploitability: calc_results prints one last block after the solve.
-    final = progress[-1][1] if progress else float("nan")
+    progress, final = parse_results(out)
     # show_iters is the only command here whose whole response is a bare integer
     # (solver_time prints a float, node_count prefixes "TOTAL:").
     m = re.findall(r"^(\d+)$", out, re.M)

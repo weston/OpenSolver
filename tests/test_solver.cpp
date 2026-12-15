@@ -27,6 +27,62 @@ static bool same_bytes(const V& a, const V& b) {
          (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0);
 }
 
+// Check the hand counts either side of a vector and every possible short last block, including
+// hands with no positive regrets. Use the game's decoded values so 16-bit rounding is part of the input.
+static bool regret_matching_rows() {
+  for (bool small : {false, true}) {
+    for (int A = 2; A <= 7; ++A) {
+      for (int H = 7; H <= 17; ++H) {
+        GameConfig cfg;
+        parse_cards("AsAhAdAcKs", cfg.board);
+        cfg.pot[2] = 100;
+        cfg.eff_stack = 200;
+        for (int a = 1; a < A; ++a) cfg.lines.add.push_back({10 * a});
+        cfg.range[0].fill(0.f);
+        std::fill_n(cfg.range[0].begin(), H, 1.f);
+        cfg.range[1] = cfg.range[0];
+        GameTree g;
+        g.compressed = small;
+        std::string err;
+        if (!g.build(cfg, err) || g.num_hands(0) != H || g.nodes[0].num_children != A) return false;
+        const auto& n = g.nodes[0];
+        std::vector<float> scratch(A * H), expected(A * H), actual(A * H);
+        float* row = g.regrets_rw(n, scratch.data());
+        for (int a = 0; a < A; ++a)
+          for (int h = 0; h < H; ++h)
+            row[a * H + h] = h % 5 == 0 ? -0.f : float((h * 3 + a * 7) % 13 - 5) * .37f;
+        g.regrets_commit(n, row);
+        const float* r = g.regrets_ro(n, scratch.data());
+        Solver s(g);
+        s.flop_ip_first = true;
+        s.set_flop_opening(FlopOpening::SquareRoot);
+        for (int iter : {7, 8}) {
+          g.iterations = iter;
+          s.update_flop_opening();
+          for (int h = 0; h < H; ++h) {
+            float sum = 0.f;
+            for (int a = 0; a < A; ++a) {
+              const float v = std::max(0.f, r[a * H + h]);
+              expected[a * H + h] = iter < 8 ? std::sqrt(v) : v;
+              sum += expected[a * H + h];
+            }
+            const float inv = sum > 0.f ? 1.f / sum : 0.f;
+            for (int a = 0; a < A; ++a)
+              expected[a * H + h] = sum > 0.f ? expected[a * H + h] * inv : 1.f / A;
+          }
+          s.current_strategy(0, actual.data());
+          if (!same_bytes(expected, actual)) {
+            std::printf("[regret matching] mismatch at %d actions, %d hands, small=%d, iter=%d\n", A, H, small, iter);
+            return false;
+          }
+        }
+      }
+    }
+  }
+  std::puts("[regret matching] 2-7 actions, 7-17 hands, float32 and 16-bit match scalar across the opening");
+  return true;
+}
+
 static bool bfloat_regret_reports() {
   if (fp16_sum_word(-0.f) != 0x8000u ||
       std::bit_cast<uint32_t>(fp16_sum_value(0x8000u)) != std::bit_cast<uint32_t>(-0.f)) return false;
@@ -2223,6 +2279,7 @@ int main(int argc, char** argv) {
   init_cards();
   bool big = argc > 1 && std::string(argv[1]) == "big";
   int fails = 0;
+  fails += !regret_matching_rows();
   fails += !bfloat_regret_reports();
   if (!equity_prior_startup()) {
     std::puts("[equity prior] FAILED");

@@ -104,8 +104,8 @@ struct SdJob {
   float pay;
 };
 // Jobs on one board, each bit-identical to its own showdown_board call. ho = the opponent's hand count
-// (the length of every ro / xf row). On AVX-512, AVX2 and NEON builds the jobs run as SIMD lanes, up to
-// eight lanes per sweep over the board (showdown_lanes_256 in solver.cpp; NEON: showdown_lanes_neon).
+// (the length of every ro / xf row). The jobs run as SIMD lanes, up to eight per sweep on AVX2 and AVX-512
+// (showdown_lanes_256), and up to sixteen on NEON (showdown_lanes_neon).
 void showdown_batch(const ShowdownBoard& sb, int p, int n, const SdJob* jobs, int ho);
 #if PIO_SHOWDOWN_AVX512
 void showdown_board_avx512(const ShowdownBoard& sb, float W, float L, float T, int p, const float* ro, float* out,

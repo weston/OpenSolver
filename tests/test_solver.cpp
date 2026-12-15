@@ -653,6 +653,12 @@ static bool showdown_kernels_match() {
 #if PIO_SHOWDOWN_AVX512
           showdown_board_avx512(sb, W, L, T, p, ro.data(), fb.data(), nullptr, &fd);
           bad += std::memcmp(fa.data(), fb.data(), sizeof(float) * Hp) != 0;
+          // Asking for the showdown's mass as well must preserve both results.
+          std::fill(fb.begin(), fb.end(), 0.0f);
+          std::fill(cb.begin(), cb.end(), 0.0f);
+          showdown_board_avx512(sb, W, L, T, p, ro.data(), fb.data(), cb.data(), &fd);
+          bad += std::memcmp(fa.data(), fb.data(), sizeof(float) * Hp) != 0;
+          bad += std::memcmp(ca.data(), cb.data(), sizeof(float) * Hp) != 0;
 #endif
           showdown_board_scalar(sb, W, L, T, p, ro.data(), plain.data());
           for (const SdEntry& e : sb.ent[p]) {
@@ -2010,20 +2016,33 @@ static bool showdown_job_order(const GameTree& g) {
   const ShowdownBoard& sb = g.showdowns.front();
   for (int p = 0; p < 2; ++p) {
     const int hp = g.num_hands(p), ho = g.num_hands(1 - p);
-    std::vector<float> reach(8 * ho), fold(8 * ho), out(8 * hp), mass(8 * hp), value(hp), compat(hp);
-    for (int i = 0; i < 8 * ho; ++i) {
+    constexpr int jobs_max = 16;
+    std::vector<float> reach(jobs_max * ho), fold(jobs_max * ho), out(jobs_max * hp), mass(jobs_max * hp);
+    std::vector<float> value(hp), compat(hp);
+    for (int i = 0; i < jobs_max * ho; ++i) {
       reach[i] = (i * 7 % 31) / 64.f;
       fold[i] = (i * 3 % 23) / 64.f;
     }
-    for (int n = 1; n <= 8; ++n) {
-      for (int mask = 0; mask < (1 << n); ++mask) {
-        SdJob jobs[8];
+    // Each half of a pair must still contribute when the other reach is empty.
+    std::fill_n(reach.data() + 3 * ho, ho, 0.f);
+    std::fill_n(fold.data() + 5 * ho, ho, 0.f);
+    for (int n = 1; n <= jobs_max; ++n) {
+      // Exhaust all fold orders through eight jobs. Repeat the mask's low byte for wider
+      // batches, exercising folds in the second half and splits across multiple sweeps.
+      const int orders = 1 << std::min(8, n);
+      // Repeat each order requesting compatible mass even on jobs paired with a fold.
+      for (int pattern = 0; pattern < 2 * orders; ++pattern) {
+        const bool all_masses = pattern >= orders;
+        const int bits = pattern % orders;
+        const int mask = (bits | (bits << 8)) & ((1 << n) - 1);
+        SdJob jobs[jobs_max];
         std::fill(out.begin(), out.end(), -999.f);
         std::fill(mass.begin(), mass.end(), -999.f);
         for (int t = 0; t < n; ++t) {
           const bool fused = (mask >> t) & 1;
+          const bool want_mass = all_masses || (!fused && t != n / 2) || (bits == 255 && t == 0);
           jobs[t] = {reach.data() + t * ho, 24.f + t, -12.f - t, 2.f, out.data() + t * hp,
-                     !fused && t != n / 2 ? mass.data() + t * hp : nullptr,
+                     want_mass ? mass.data() + t * hp : nullptr,
                      fused ? fold.data() + t * ho : nullptr, 7.f + t};
         }
         showdown_batch(sb, p, n, jobs, ho);
@@ -2034,16 +2053,18 @@ static bool showdown_job_order(const GameTree& g) {
           std::fill(compat.begin(), compat.end(), 0.f);
           showdown_board_scalar(sb, j.W, j.L, j.T, p, j.ro, value.data(), j.compat ? compat.data() : nullptr,
                                 j.xf ? &f : nullptr);
-          if (!std::equal(value.begin(), value.end(), j.out) ||
-              (j.compat && !std::equal(compat.begin(), compat.end(), j.compat))) {
-            std::printf("[river batch] player %d, %d jobs, fold mask %d, job %d: DIFFER\n", p, n, mask, t);
+          const bool value_ok = std::equal(value.begin(), value.end(), j.out);
+          const bool mass_ok = !j.compat || std::equal(compat.begin(), compat.end(), j.compat);
+          if (!value_ok || !mass_ok) {
+            std::printf("[river batch] player %d, %d jobs, fold mask %d, job %d: %s DIFFER\n",
+                        p, n, mask, t, value_ok ? "mass" : "value");
             return false;
           }
         }
       }
     }
   }
-  std::printf("[river batch] every fold order for 1-8 jobs matches scalar for both players\n");
+  std::printf("[river batch] 1-16 jobs match scalar for both players, every fold order through 8 jobs\n");
   return true;
 }
 

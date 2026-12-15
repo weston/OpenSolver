@@ -801,8 +801,11 @@ void showdown_batch(const ShowdownBoard& sb, int p, int n, const SdJob* job, int
       lanes += 1 + (job[k + m].xf ? 1 : 0);
       ++m;
     }
-    zero_rows(sb, p, job + k, m, lanes >= 4);
-    switch (lanes >= 4 ? 0 : m) {
+    // The small AVX-512 kernel reuses the compatible mass row for the fold.
+    // If a job needs both, the lanes kernel keeps the two masses separate.
+    const bool use_lanes = lanes >= 4 || (fi >= 0 && job[k + fi].compat);
+    zero_rows(sb, p, job + k, m, use_lanes);
+    switch (use_lanes ? 0 : m) {
       case 1: showdown_batch_avx512<1>(sb, p, job + k, fi); break;
       case 2: showdown_batch_avx512<2>(sb, p, job + k, fi); break;
       case 3: showdown_batch_avx512<3>(sb, p, job + k, fi); break;

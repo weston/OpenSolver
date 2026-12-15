@@ -2024,10 +2024,11 @@ static bool showdown_job_order(const GameTree& g) {
       // Exhaust all fold orders through eight jobs. Repeat the mask's low byte for wider
       // batches, exercising folds in the second half and splits across multiple sweeps.
       const int orders = 1 << std::min(8, n);
-      for (int bits = 0; bits <= orders; ++bits) {
-        // Repeat the all-fold batch with compatible mass requested on every job.
-        const bool all_masses = bits == orders;
-        const int mask = all_masses ? (1 << n) - 1 : (bits | (bits << 8)) & ((1 << n) - 1);
+      // Repeat each order requesting compatible mass even on jobs paired with a fold.
+      for (int pattern = 0; pattern < 2 * orders; ++pattern) {
+        const bool all_masses = pattern >= orders;
+        const int bits = pattern % orders;
+        const int mask = (bits | (bits << 8)) & ((1 << n) - 1);
         SdJob jobs[jobs_max];
         std::fill(out.begin(), out.end(), -999.f);
         std::fill(mass.begin(), mass.end(), -999.f);
@@ -2046,9 +2047,11 @@ static bool showdown_job_order(const GameTree& g) {
           std::fill(compat.begin(), compat.end(), 0.f);
           showdown_board_scalar(sb, j.W, j.L, j.T, p, j.ro, value.data(), j.compat ? compat.data() : nullptr,
                                 j.xf ? &f : nullptr);
-          if (!std::equal(value.begin(), value.end(), j.out) ||
-              (j.compat && !std::equal(compat.begin(), compat.end(), j.compat))) {
-            std::printf("[river batch] player %d, %d jobs, fold mask %d, job %d: DIFFER\n", p, n, mask, t);
+          const bool value_ok = std::equal(value.begin(), value.end(), j.out);
+          const bool mass_ok = !j.compat || std::equal(compat.begin(), compat.end(), j.compat);
+          if (!value_ok || !mass_ok) {
+            std::printf("[river batch] player %d, %d jobs, fold mask %d, job %d: %s DIFFER\n",
+                        p, n, mask, t, value_ok ? "mass" : "value");
             return false;
           }
         }

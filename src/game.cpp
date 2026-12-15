@@ -1294,6 +1294,26 @@ void GameTree::regrets_commit(const GNode& n, const float* data, float maxabs) {
   regrets_store(n, data, maxabs);
 }
 
+// Use the same sign mask as the strategy maximum. Negative entries, even a
+// negative NaN in an unfinished stream, must contribute exactly zero.
+static float nonnegative_sum(float x) {
+  return std::bit_cast<float>(nonneg_bits(x));
+}
+
+// A finite, positive maximum can be so small that the float multiplier
+// overflows. Multiply first in double so even zero and half steps round
+// correctly. The stored scale and layout are the same as for ordinary rows.
+template <class Q>
+static void store_tiny_row(const GameTree& g, const GNode& n, const float* data, float peak, Q* q) {
+  const size_t len = g.node_size(n);
+  Q* dst = g.keep_of(n) ? full_rows_tmp<Q>(len) : q;
+  for (size_t i = 0; i < len; ++i) {
+    const double x = std::is_unsigned_v<Q> ? nonnegative_sum(data[i]) : data[i];
+    dst[i] = static_cast<Q>(std::round(x * std::numeric_limits<Q>::max() / peak));
+  }
+  if (dst != q) compress_rows(g, n, dst, q);
+}
+
 void GameTree::regrets_store(const GNode& n, const float* data, float maxabs) {
   if (shares_row(n)) return;
   const size_t len = node_size(n);
@@ -1311,6 +1331,7 @@ void GameTree::regrets_store(const GNode& n, const float* data, float maxabs) {
   }
   rscale[n.aux] = m / 32767.0f;
   const float inv = 32767.0f / m;
+  if (!std::isfinite(inv)) [[unlikely]] return store_tiny_row(*this, n, data, m, q);
   const bool compact = keep_of(n) != nullptr;
   int16_t* dst = compact ? full_rows_tmp<int16_t>(len) : q;
   for (size_t i = 0; i < len; ++i) {
@@ -1430,9 +1451,10 @@ void GameTree::strat_store(const GNode& n, const float* data, float maxval) {
   }
   sscale[n.aux] = m / 65535.0f;
   const float inv = 65535.0f / m;
+  if (!std::isfinite(inv)) [[unlikely]] return store_tiny_row(*this, n, data, m, q);
   const bool compact = keep_of(n) != nullptr;
   uint16_t* dst = compact ? full_rows_tmp<uint16_t>(len) : q;
-  for (size_t i = 0; i < len; ++i) dst[i] = static_cast<uint16_t>(std::max(0.0f, data[i]) * inv + 0.5f);
+  for (size_t i = 0; i < len; ++i) dst[i] = static_cast<uint16_t>(nonnegative_sum(data[i]) * inv + 0.5f);
   if (compact) compress_rows(*this, n, dst, q);
 }
 

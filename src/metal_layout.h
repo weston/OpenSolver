@@ -25,9 +25,13 @@ struct TraversalNode {
       public_cards;
   float chance_weight, win[2], loss[2], tie[2];
 };
+// The first card's high bit marks a hand blocked by this board. Folds still
+// need the real cards for removal. Keep the whole record at 16 bytes.
+WSOLVER_ANON_ENUM { blocked_card_bit = 128 };
 struct HandPrefixes {
-  unsigned short lo[3], hi[3], live;
-  short same;
+  unsigned short lo[3], hi[3];
+  unsigned char card[2];
+  short same;  // matching opponent index or -prefix_count (at most 54 + 3 * 1326 slots)
 };
 struct PrefixEntry {
   unsigned short hand, slot;

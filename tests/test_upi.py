@@ -3370,6 +3370,18 @@ def check_solve_device(exe):
             compare_strategies([river + branch for branch in branches],
                                f"both river sizes and the response to a small raise match CPU with {first} first")
 
+        # Hand zero (2d2c) is shared in just the first case. Include blocked hands and
+        # live hands without a match on both sides of the river (#751).
+        assert "ok!" in u.cmd("set_range OOP 2c2d,2s2h,9c9d,AhKh,AsQs,AcTc,5d3s,KhKd,AdKc")
+        for label, hands in (("overlapping", "2c2d,3c2s,9c9d,AdKs,AsQs,AhQd,AcTc,Kd8d"),
+                             ("disjoint", "2c2s,3c2s,9h9d,AdKs,AsQd,AhQd,AcTs,Kd8d")):
+            assert "ok!" in u.cmd("set_range IP " + hands)
+            for first in ("OOP", "IP"):
+                u.cmd("set_first_iteration_player " + first)
+                compare_strategies([f"r:0:c:c:{card}" + path for card in ("2s", "2c", "Ac", "As")
+                                    for path in ("", ":c", ":c:b50:b240", ":b20", ":b20:b65")],
+                                   f"river card removal matches CPU with {label} ranges and {first} first")
+
         # The 2h span on the 2s river has two batches of four for OOP and one more hand for IP.
         # Also cover cards in a single hand and board cards in no hands (#728).
         assert "ok!" in u.cmd("set_range OOP AcAs,AhAd,KhKd,QhQd,6c6s,5c5h,3c3d,9c9d,"

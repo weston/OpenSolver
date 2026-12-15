@@ -663,7 +663,8 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
   float* buf = sc.a.alloc(2 * rank_size + (static_cast<size_t>(ho) + 1) * W + 4);
   float* ltT = reinterpret_cast<float*>((reinterpret_cast<uintptr_t>(buf) + 15) & ~uintptr_t(15));
   float* leT = ltT + rank_size;
-  float* roH = leT + rank_size;  // (ho + 1) x W: each lane's reach by opponent hand; row ho = 0
+  // Put the zero row at index -1, the same sentinel as SdEntry::same.
+  float* roH = leT + rank_size + W;
   int h0 = 0;
   for (; h0 + 4 <= ho; h0 += 4) {
     for (int half = 0; half < NH; ++half) {
@@ -681,7 +682,7 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
   }
   for (; h0 < ho; ++h0)
     for (int t = 0; t < W; ++t) roH[W * h0 + t] = src[t][h0];
-  for (int t = 0; t < W; ++t) roH[W * ho + t] = 0.0f;
+  for (int t = 0; t < W; ++t) roH[t - W] = 0.0f;
 
   alignas(16) float cs[NUM_CARDS][W];
   std::memset(cs, 0, sizeof(cs));
@@ -693,19 +694,40 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
   int i0 = 0, j0 = 0;
   for (int g = 0; g < ng; ++g) {
     const int i1 = gr[g].first, j1 = gr[g].second;
-    for (int i = i0; i < i1; ++i)
-      for (int k = 0; k < NR; ++k) vst1q_f32(ltT + R * i + 4 * k, qh(pe[i], k));
-    for (int j = j0; j < j1; ++j) {
-      const SdEntry q = oe[j];
-      for (int k = 0; k < NH; ++k) {
-        const float32x4_t v = vld1q_f32(roH + W * q.idx + 4 * k);
-        cum[k] = vaddq_f32(cum[k], v);
-        vst1q_f32(cs[q.c1] + 4 * k, vaddq_f32(vld1q_f32(cs[q.c1] + 4 * k), v));
-        vst1q_f32(cs[q.c2] + 4 * k, vaddq_f32(vld1q_f32(cs[q.c2] + 4 * k), v));
-      }
+    if (j0 == j1) {
+      // No opponent tied this strength, so the two rank queries are identical.
+      for (int i = i0; i < i1; ++i)
+        for (int k = 0; k < NR; ++k) {
+          const float32x4_t v = qh(pe[i], k);
+          vst1q_f32(ltT + R * i + 4 * k, v);
+          vst1q_f32(leT + R * i + 4 * k, v);
+        }
+    } else {
+      for (int i = i0; i < i1; ++i)
+        for (int k = 0; k < NR; ++k) vst1q_f32(ltT + R * i + 4 * k, qh(pe[i], k));
+      // Hands of the same strength often share the high card (#782). Keep
+      // its sum in registers for each run. Every low card in the run differs
+      // from hi, so its updates cannot read or overwrite that sum.
+      int j = j0;
+      do {
+        const int hi = oe[j].c1;
+        float32x4_t high[NH];
+        for (int k = 0; k < NH; ++k) high[k] = vld1q_f32(cs[hi] + 4 * k);
+        do {
+          const SdEntry q = oe[j];
+          for (int k = 0; k < NH; ++k) {
+            const float32x4_t v = vld1q_f32(roH + W * q.idx + 4 * k);
+            cum[k] = vaddq_f32(cum[k], v);
+            high[k] = vaddq_f32(high[k], v);
+            vst1q_f32(cs[q.c2] + 4 * k, vaddq_f32(vld1q_f32(cs[q.c2] + 4 * k), v));
+          }
+          ++j;
+        } while (j < j1 && oe[j].c1 == hi);
+        for (int k = 0; k < NH; ++k) vst1q_f32(cs[hi] + 4 * k, high[k]);
+      } while (j < j1);
+      for (int i = i0; i < i1; ++i)
+        for (int k = 0; k < NR; ++k) vst1q_f32(leT + R * i + 4 * k, qh(pe[i], k));
     }
-    for (int i = i0; i < i1; ++i)
-      for (int k = 0; k < NR; ++k) vst1q_f32(leT + R * i + 4 * k, qh(pe[i], k));
     i0 = i1;
     j0 = j1;
   }
@@ -725,7 +747,7 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
     for (int i = 0; i < np; ++i) {
       float32x4_t val[NR], mass[NH];
       const SdEntry q = pe[i];
-      const float* sr = roH + W * (q.same >= 0 ? q.same : ho);
+      const float* sr = roH + W * q.same;
       for (int k = 0; k < NR; ++k) {
         const float32x4_t srk = vld1q_f32(sr + 4 * k);
         const float32x4_t le = vaddq_f32(vld1q_f32(leT + R * i + 4 * k), srk);

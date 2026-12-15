@@ -2166,13 +2166,15 @@ static bool river_reach_rows() {
       s->flop_ip_first = true;
       s->set_flop_opening(FlopOpening::SquareRoot);
     }
-    for (int t = 1; t <= 9; ++t) {
+    for (int t = 1; t <= 12; ++t) {
+      // Exercise the regret-only update with populated sums, then resume averaging.
+      plain.sums_above_river = batch.sums_above_river = t == 10 || t == 11;
       plain.iterate(t);
       batch.iterate(t);
       if (!same_bytes(a.regrets, b.regrets) || !same_bytes(a.strat, b.strat) ||
           !same_bytes(a.regrets_q, b.regrets_q) || !same_bytes(a.strat_q, b.strat_q) ||
           !same_bytes(a.rscale, b.rscale) || !same_bytes(a.sscale, b.sscale)) {
-        std::printf("[river batch] opponent reaches differ at step %d, storage mode %d\n", t, mode);
+        std::printf("[river batch] reaches or updates differ at step %d, storage mode %d\n", t, mode);
         return false;
       }
       a.iterations = b.iterations = t;
@@ -2180,7 +2182,7 @@ static bool river_reach_rows() {
       batch.update_flop_opening();
     }
   }
-  std::printf("[river batch] opponent reaches match walk_t through step 9 on float32, 16-bit and compact rows\n");
+  std::printf("[river batch] reaches and updates match walk_t with active, skipped and resumed sums on all three layouts\n");
   return true;
 }
 

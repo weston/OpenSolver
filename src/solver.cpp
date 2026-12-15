@@ -37,6 +37,18 @@ inline bool all_zero(const float* v, int n) {
   return true;
 }
 
+struct Discounts {
+  float positive, negative, average;
+
+  float regret(float old, float delta) const {
+    old *= old > 0.0f ? positive : negative;
+    return old + delta;
+  }
+  float sum(float old, float reach, float strategy) const {
+    return old * average + reach * strategy;
+  }
+};
+
 // Regret-update rows, one straight loop per (predictive, accumulate) combination. GCC unswitches
 // these loop-invariant conditions by itself, but clang (macOS) does not, and its cost model then
 // rejects vectorizing the predicated stores: on the Mac the update ran scalar (20% of an iteration
@@ -45,13 +57,12 @@ template <bool PR, bool ACC>
 inline void regret_row(float* __restrict r, float* __restrict s, float* __restrict pr, const float* __restrict c,
                        const float* __restrict out, const float* __restrict rp, const float* __restrict sa, int Hp,
                        float pm, float nm, float sm) {
+  const Discounts d{pm, nm, sm};
   for (int h = 0; h < Hp; ++h) {
-    float x = r[h];
-    x *= x > 0.0f ? pm : nm;
     const float inst = c[h] - out[h];
-    r[h] = x + inst;
+    r[h] = d.regret(r[h], inst);
     if constexpr (PR) pr[h] = inst;
-    if constexpr (ACC) s[h] = s[h] * sm + rp[h] * sa[h];
+    if constexpr (ACC) s[h] = d.sum(s[h], rp[h], sa[h]);
   }
 }
 
@@ -61,16 +72,15 @@ inline void regret_row_max(float* __restrict r, float* __restrict s, float* __re
                            const float* __restrict out, const float* __restrict rp, const float* __restrict sa, int Hp,
                            float pm, float nm, float sm, uint32_t& mr_out, uint32_t& ms_out) {
   uint32_t mr = mr_out, ms = ms_out;
+  const Discounts d{pm, nm, sm};
   for (int h = 0; h < Hp; ++h) {
-    float x = r[h];
-    x *= x > 0.0f ? pm : nm;
     const float inst = c[h] - out[h];
-    x = x + inst;
+    const float x = d.regret(r[h], inst);
     r[h] = x;
     if constexpr (PR) pr[h] = inst;
     mr = std::max(mr, abs_bits(x));
     if constexpr (ACC) {
-      float y = s[h] * sm + rp[h] * sa[h];
+      float y = d.sum(s[h], rp[h], sa[h]);
       s[h] = y;
       ms = std::max(ms, nonneg_bits(y));
     }
@@ -88,17 +98,17 @@ inline void regret_row_max_q(float* __restrict r, const int16_t* __restrict qr, 
                              const float* __restrict out, const float* __restrict rp, const float* __restrict sa,
                              int Hp, float pm, float nm, float sm, uint32_t& mr_out, uint32_t& ms_out) {
   uint32_t mr = mr_out, ms = ms_out;
+  const Discounts d{pm, nm, sm};
   for (int h = 0; h < Hp; ++h) {
-    float x = static_cast<float>(qr[h]) * rs;
-    x *= x > 0.0f ? pm : nm;
+    const float old = static_cast<float>(qr[h]) * rs;
     const float inst = c[h] - out[h];
-    x = x + inst;
+    const float x = d.regret(old, inst);
     r[h] = x;
     if constexpr (PR) pr[h] = inst;
     mr = std::max(mr, abs_bits(x));
     if constexpr (ACC) {
       const float sd = static_cast<float>(qs[h]) * ss;  // decode_rows' value, its own statement: no fma
-      float y = sd * sm + rp[h] * sa[h];                 // with what follows, as in regret_row_max
+      float y = d.sum(sd, rp[h], sa[h]);                 // with what follows, as in regret_row_max
       s[h] = y;
       ms = std::max(ms, nonneg_bits(y));
     }
@@ -1846,7 +1856,7 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
   };
   if (actor == p) {
     current_strategy(ni, sigma);
-    // Start fetching this node's strategy-sum rows now: traverser_update reads and writes them on the
+    // Start fetching this node's strategy-sum rows now: the update reads and writes them on the
     // way back up, after the whole subtree and its showdown batch, and by then they have arrived
     // instead of stalling the update (threebet_mono, M4: -6% at 1 and 10 threads; Zen 5: -9% at 1
     // and 8 threads, -7% at 32). The regrets need no hint: current_strategy has just read them.
@@ -2008,16 +2018,62 @@ bool all_zero_flags(const uint8_t* f, int A) {
     if (f[a]) return false;
   return true;
 }
-// A traverser node's value, sum over a of sigma_a * cfv_a, in one pass: per hand the statements of
-// river_cfr's row-by-row loop (0 + s0 * c0, then += s_a * c_a in action order), so the same floats.
+// Sum strategy times action value in river_cfr's action order. Keep the
+// initial addition to +0 too, so negative zeros match the row-by-row loop.
+template <int A>
+inline float hand_value(const float* sg, const float* cv, size_t H, size_t h) {
+  float x = 0.0f + sg[h] * cv[h];
+  for (int a = 1; a < A; ++a) x += sg[a * H + h] * cv[a * H + h];
+  return x;
+}
+
 template <int A>
 void back_up_own(const float* __restrict sg, const float* __restrict cv, int Hp, float* __restrict out) {
   const size_t H = static_cast<size_t>(Hp);
-  for (size_t h = 0; h < H; ++h) {
-    float x = 0.0f + sg[h] * cv[h];
-    for (int a = 1; a < A; ++a) x += sg[a * H + h] * cv[a * H + h];
-    out[h] = x;
-  }
+  for (size_t h = 0; h < H; ++h) out[h] = hand_value<A>(sg, cv, H, h);
+}
+
+// Combine back_up_own and traverser_update in one pass over the hands.
+// Full 16-bit rows need floats until the per-node maxima are known. Once
+// a hand's value is computed, each action's last use of cv and sg is its
+// own update. Reuse those slots for the new regrets and sums until commit.
+template <bool Q, bool ACC>
+void update_river(GameTree& g, const GNode& n, size_t H, float* __restrict sg, float* __restrict cv,
+                  const float* __restrict rp, float* __restrict out, Discounts d) {
+  g.ensure_loaded(n);
+  const size_t off = Q ? g.qo(n) : n.storage;
+  float* const r = Q ? cv : g.regrets.data() + off;
+  float* const s = ACC ? (Q ? sg : g.strat.data() + off) : nullptr;
+  const int16_t* qr = Q ? g.regrets_q.data() + off : nullptr;
+  const uint16_t* qs = Q && ACC ? g.strat_q.data() + off : nullptr;
+  const float rs = Q ? g.rscale[n.aux] : 0.f, ss = Q && ACC ? g.sscale[n.aux] : 0.f;
+  auto run = [&]<int A>() {
+    uint32_t mr = 0, ms = 0;
+    for (size_t h = 0; h < H; ++h) {
+      const float value = hand_value<A>(sg, cv, H, h);
+      out[h] = value;
+      for (int a = 0; a < A; ++a) {
+        const size_t j = a * H + h;
+        const float old = Q ? static_cast<float>(qr[j]) * rs : r[j];
+        const float x = d.regret(old, cv[j] - value);
+        r[j] = x;
+        if constexpr (Q) mr = std::max(mr, abs_bits(x));
+        if constexpr (ACC) {
+          const float prior = Q ? static_cast<float>(qs[j]) * ss : s[j];
+          const float y = d.sum(prior, rp[h], sg[j]);
+          s[j] = y;
+          if constexpr (Q) ms = std::max(ms, nonneg_bits(y));
+        }
+      }
+    }
+    if constexpr (Q) {
+      g.regrets_commit(n, r, std::bit_cast<float>(mr));
+      if constexpr (ACC) g.strat_commit(n, s, std::bit_cast<float>(ms));
+    }
+  };
+  if (n.num_children == 2) run.template operator()<2>();
+  else if (n.num_children == 3) run.template operator()<3>();
+  else run.template operator()<4>();
 }
 }  // namespace
 
@@ -2042,8 +2098,21 @@ void Solver::river_cfr(uint32_t root, int p, const float* rp, const float* ro, f
     bool first = true;
     if (r.own && A >= 2 && A <= 4 && !(r.flag && !all_zero_flags(r.flag, A))) {
       // every row: the loop below's sums in one pass over the hands (the same statements per value)
-      const float* sg = r.sigma;
-      const float* cv = r.rows;
+      float* sg = r.sigma;
+      float* cv = r.rows;
+      // Leave edits, predictive regrets and compact rows to traverser_update.
+      if (!n.flags && g_.preds.empty() && (!g_.compressed || !n.pad)) {
+        const Discounts d{pos_mult_, neg_mult_, strat_mult_};
+        const bool accum = accumulates(n);
+        if (g_.compressed) {
+          if (accum) update_river<true, true>(g_, n, Hp, sg, cv, r.rp, r.out, d);
+          else update_river<true, false>(g_, n, Hp, sg, cv, r.rp, r.out, d);
+        } else {
+          if (accum) update_river<false, true>(g_, n, Hp, sg, cv, r.rp, r.out, d);
+          else update_river<false, false>(g_, n, Hp, sg, cv, r.rp, r.out, d);
+        }
+        continue;
+      }
       switch (A) {
         case 2: back_up_own<2>(sg, cv, Hp, r.out); break;
         case 3: back_up_own<3>(sg, cv, Hp, r.out); break;

@@ -1465,24 +1465,32 @@ StreetSegments GameTree::street_segments() const {
 
 void GameTree::lazy_touch(uint32_t node) const {
   LazyStore& L = *lazy;
-  uint32_t s = L.seg.node_seg[node];
+  const uint32_t s = L.seg.node_seg[node];
   if (s == UINT32_MAX || L.loaded[s].load(std::memory_order_acquire)) return;
-  std::lock_guard<std::mutex> g(L.mu[s % 64]);
-  if (L.loaded[s].load(std::memory_order_relaxed)) return;
+  std::unique_ptr<LazyStore::Reader> reader;
+  L.touch(*this, s, reader);
+}
+
+void LazyStore::touch(const GameTree& tree, uint32_t s, std::unique_ptr<Reader>& reader) {
+  std::lock_guard<std::mutex> g(mu[s % 64]);
+  if (loaded[s].load(std::memory_order_relaxed)) return;
   try {
-    L.load_fn(*this, L, s);
+    if (!reader) reader = open(tree, *this);
+    reader->read(s);
   } catch (const std::exception& e) {
     // Leave the segment unloaded (zeros for now, retried on next access) and report via take_lazy_error.
-    std::lock_guard<std::mutex> eg(L.err_mu);
-    if (!L.failed.exchange(true)) L.error = e.what();
+    reader.reset();
+    std::lock_guard<std::mutex> eg(err_mu);
+    if (!failed.exchange(true)) error = e.what();
     return;
   } catch (...) {  // nothing may escape into a pool worker (#360)
-    std::lock_guard<std::mutex> eg(L.err_mu);
-    if (!L.failed.exchange(true)) L.error = "segment read failed";
+    reader.reset();
+    std::lock_guard<std::mutex> eg(err_mu);
+    if (!failed.exchange(true)) error = "segment read failed";
     return;
   }
-  L.loaded[s].store(1, std::memory_order_release);
-  L.remaining.fetch_sub(1);
+  loaded[s].store(1, std::memory_order_release);
+  remaining.fetch_sub(1);
 }
 
 bool GameTree::take_lazy_error(std::string& err) {
@@ -1496,9 +1504,22 @@ bool GameTree::take_lazy_error(std::string& err) {
 bool GameTree::load_all(std::string& err) {
   if (!lazy) return true;
   LazyStore& L = *lazy;
-  const int n = static_cast<int>(L.seg.segs.size());
-  pool().parallel_for(n, [&](int s) {
-    if (!L.loaded[s].load(std::memory_order_acquire)) lazy_touch(L.seg.segs[s][0]);
+  // Each worker reuses a reader for runs of adjacent segments. Short runs
+  // balance large members, and a limit of 31 spreads the starts across mu[64].
+  const size_t n = L.seg.segs.size(), threads = pool().threads();
+  const int jobs = static_cast<int>(std::min(L.remaining.load(), threads));
+  const size_t chunk = std::clamp<size_t>(n / (4 * threads), 1, 31);
+  std::atomic<size_t> next{0};
+  pool().parallel_for(jobs, [&](int) {
+    std::unique_ptr<LazyStore::Reader> reader;
+    for (;;) {
+      const size_t begin = next.fetch_add(chunk, std::memory_order_relaxed);
+      if (begin >= n) return;
+      const size_t end = std::min(n, begin + chunk);
+      for (size_t s = begin; s < end; ++s) {
+        if (!L.loaded[s].load(std::memory_order_acquire)) L.touch(*this, static_cast<uint32_t>(s), reader);
+      }
+    }
   });
   if (take_lazy_error(err)) return false;
   lazy.reset();

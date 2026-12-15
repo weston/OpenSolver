@@ -2547,6 +2547,50 @@ def check_parallel_save(exe):
                 u.close()
 
 
+def check_bulk_load(exe):
+    """#777: completing a lazy load keeps prior edits, including after a failed read and retry."""
+    print("[bulk loading]")
+    u = Upi(exe)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "source.cfr")
+            original = os.path.join(td, "original.cfr")
+            u.cmd("set_algorithm v4_large")
+            u.cmd("set_threads 4")
+            u.cmd("small_strats compact")
+            set_small_tree(u)
+            u.cmd("build_tree")
+            u.cmd("go 7 steps")
+            u.cmd("wait_for_solver")
+            check(u.cmd(f'dump_tree "{path}" lossless') == "dump_tree ok!", "save for bulk loading")
+            target = "r:0:c:c:Ks:c:c:3h"
+            expected = u.cmd("show_strategy " + target)
+            pure = "1 " * 1326 + "0 " * 2652
+            copies = []
+            for threads, option in ((4, " full"), (1, ""), (4, "")):
+                u.cmd(f"set_threads {threads}")
+                check(u.cmd(f'load_tree "{path}"{option}') == "load_tree ok!", f"open {option or 'lazy'} tree")
+                check(u.cmd("show_strategy " + target) == expected and len(expected) > 1000, "read a river out of order")
+                check(u.cmd("set_strategy r:0 " + pure) == "set_strategy ok!", "edit a loaded segment")
+                if not option:
+                    if threads == 4:
+                        # Force an error after some of the previously untouched rows have loaded.
+                        os.replace(path, original)
+                        with open(original, "rb") as src, open(path, "wb") as dst:
+                            dst.write(src.read(os.path.getsize(original) // 2))
+                        check(u.cmd("load_all_nodes").startswith("ERROR"), "file cut short during bulk load")
+                        os.replace(original, path)
+                    check(u.cmd("load_all_nodes") == "load_all_nodes ok!" and "FAST_LOAD" not in u.cmd("show_node r"),
+                          f"complete the load with {threads} threads")
+                copy = os.path.join(td, f"copy-{len(copies)}.cfr")
+                check(u.cmd(f'dump_tree "{copy}" lossless no_compress') == "dump_tree ok!", "save edited rows")
+                copies.append(copy)
+            check(all(filecmp.cmp(copies[0], p, shallow=False) for p in copies[1:]),
+                  "full, serial and parallel loads preserve every edited and untouched row")
+    finally:
+        u.close()
+
+
 def check_save_robustness(exe):
     """#360: corrupt or crafted saves give an ERROR, never a crash or a huge allocation, and a tree loaded
     from a truncated save is dumped no deeper than it has solved data."""
@@ -3727,6 +3771,7 @@ def main(exe, big=False):
     check_framing(exe)
     check_save_robustness(exe)
     check_parallel_save(exe)
+    check_bulk_load(exe)
     check_tree_construction_edges(exe)
     check_compact_rows(exe)
     check_free_memory(exe)

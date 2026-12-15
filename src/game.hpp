@@ -300,8 +300,14 @@ struct LazyStore {
   std::atomic<bool> failed{false};
   std::mutex err_mu;
   std::string error;
-  // Reads segment `s` into the tree's storage; throws on I/O or format errors.
-  void (*load_fn)(const GameTree&, const LazyStore&, uint32_t s) = nullptr;
+  // A single lookup uses its own reader. A bulk load can reuse one for
+  // several adjacent segments, always closing it before the command returns.
+  struct Reader {
+    virtual ~Reader() = default;
+    virtual void read(uint32_t s) = 0;
+  };
+  std::unique_ptr<Reader> (*open)(const GameTree&, const LazyStore&) = nullptr;
+  void touch(const GameTree& tree, uint32_t s, std::unique_ptr<Reader>& reader);
 };
 
 class GameTree {

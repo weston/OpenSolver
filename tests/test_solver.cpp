@@ -2117,6 +2117,52 @@ static bool river_batch_matches() {
   return same && same_stats && same_deviations && same_pure && !g1.regrets.empty();
 }
 
+// Unequal, fractional ranges leave partial vectors on both sides. Match the
+// ordinary walk at every step across the square-root opening, including the
+// four-way river bet/check and the two-way call/fold below it.
+static bool river_reach_rows() {
+  GameConfig cfg;
+  parse_cards("KhQs7d", cfg.board);
+  std::string err;
+  if (!parse_range("AA:0.75,KQs,AdJd,AhJs", cfg.range[0], err) ||
+      !parse_range("JJ,AcTc:0.4,8h8s,AdKs,9c9s,8s6s", cfg.range[1], err)) return false;
+  cfg.pot[2] = 100;
+  cfg.eff_stack = 240;
+  cfg.lines.add = {{0, 0, 0, 0, 40, 120, 240}, {0, 0, 0, 0, 80, 240}, {0, 0, 0, 0, 240},
+                   {0, 0, 0, 0, 0, 50, 240}, {0, 0, 0, 0, 0, 240}};
+  for (int mode = 0; mode < 3; ++mode) {
+    GameTree a, b;
+    Solver plain(a), batch(b);
+    for (auto* g : {&a, &b}) {
+      if (!g->build(cfg, err, false)) return false;
+      g->compressed = mode > 0;
+      g->select_rows(mode == 2);
+      g->allocate_storage();
+    }
+    plain.river_batch = false;
+    batch.river_batch = true;
+    for (auto* s : {&plain, &batch}) {
+      s->flop_ip_first = true;
+      s->set_flop_opening(FlopOpening::SquareRoot);
+    }
+    for (int t = 1; t <= 9; ++t) {
+      plain.iterate(t);
+      batch.iterate(t);
+      if (!same_bytes(a.regrets, b.regrets) || !same_bytes(a.strat, b.strat) ||
+          !same_bytes(a.regrets_q, b.regrets_q) || !same_bytes(a.strat_q, b.strat_q) ||
+          !same_bytes(a.rscale, b.rscale) || !same_bytes(a.sscale, b.sscale)) {
+        std::printf("[river batch] opponent reaches differ at step %d, storage mode %d\n", t, mode);
+        return false;
+      }
+      a.iterations = b.iterations = t;
+      plain.update_flop_opening();
+      batch.update_flop_opening();
+    }
+  }
+  std::printf("[river batch] opponent reaches match walk_t through step 9 on float32, 16-bit and compact rows\n");
+  return true;
+}
+
 // set_info_freq auto across the average's restart (set_avg_delay). Replays the reports of a real
 // 115K-node flop solve (the viewer's fast-preview sketch, target 0.165 chips, delay 32): the restart
 // at iteration 33 lifts exploitability from 2.2 to 4.9, just under the previous report's 5.25. A
@@ -2350,6 +2396,7 @@ int main(int argc, char** argv) {
   fails += !reach_digits_sums();
   fails += !preflop_runout_tables();
   fails += !river_batch_matches();
+  fails += !river_reach_rows();
   fails += !checkdowns_collapse();
   fails += !one_action_rows();
   fails += !compact_rows_roundtrip();

@@ -1157,8 +1157,9 @@ static float expand_regret(uint16_t value) { return std::bit_cast<float>(bfloat_
 // registers (the run-time-A loop in Solver::current_strategy keeps its rows on the stack and pays a loop
 // per action). The same operations in the same order as that loop: max(r, +0) (FMAX orders -0 below +0, so
 // this is its r + 0 then max), optional square root, sum in action order, 1/sum, add + v * inv.
-template <int A, bool Q16>
-static void match_neon(const float* R, const int16_t* Q, float qs, int H, float* out, bool square_root) {
+template <int A, bool Q16, bool Reach = false>
+static void match_neon(const float* R, const int16_t* Q, float qs, int H, float* out, bool square_root,
+                       const float* reach = nullptr) {
   const float32x4_t z = vdupq_n_f32(0.0f), one = vdupq_n_f32(1.0f), uni = vdupq_n_f32(1.0f / static_cast<float>(A));
   auto block = [&](int h) {
     float32x4_t v0[A], v1[A];
@@ -1190,10 +1191,20 @@ static void match_neon(const float* R, const int16_t* Q, float qs, int H, float*
     const uint32x4_t p0 = vcgtq_f32(s0, z), p1 = vcgtq_f32(s1, z);
     const float32x4_t i0 = vbslq_f32(p0, vdivq_f32(one, s0), z), i1 = vbslq_f32(p1, vdivq_f32(one, s1), z);
     const float32x4_t d0 = vbslq_f32(p0, z, uni), d1 = vbslq_f32(p1, z, uni);
+    float32x4_t r0, r1;
+    if constexpr (Reach) {
+      r0 = vld1q_f32(reach + h);
+      r1 = vld1q_f32(reach + h + 4);
+    }
     for (int a = 0; a < A; ++a) {
       float* o = out + static_cast<size_t>(a) * H + h;
-      vst1q_f32(o, vfmaq_f32(d0, v0[a], i0));
-      vst1q_f32(o + 4, vfmaq_f32(d1, v1[a], i1));
+      float32x4_t x = vfmaq_f32(d0, v0[a], i0), y = vfmaq_f32(d1, v1[a], i1);
+      if constexpr (Reach) {
+        x = vmulq_f32(x, r0);
+        y = vmulq_f32(y, r1);
+      }
+      vst1q_f32(o, x);
+      vst1q_f32(o + 4, y);
     }
   };
   int h = 0;
@@ -1201,6 +1212,15 @@ static void match_neon(const float* R, const int16_t* Q, float qs, int H, float*
   // A separate output row lets the last eight hands overlap the previous block. Each hand uses
   // only its own regrets, so the overlapping lanes store identical values without reading past H.
   if (h < H) block(H - 8);
+}
+
+template <int A>
+static void river_reaches_neon(const GameTree& g, const GNode& n, const float* ro, float* out, bool square_root) {
+  const int H = g.num_hands(n.player);
+  if (g.compressed)
+    match_neon<A, true, true>(nullptr, g.regrets_q.data() + g.qo(n), g.rscale[n.aux], H, out, square_root, ro);
+  else
+    match_neon<A, false, true>(g.regrets.data() + n.storage, nullptr, 0.f, H, out, square_root, ro);
 }
 #endif
 
@@ -1798,7 +1818,6 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
   float* sigma = ar.alloc(probs + values + (A + 3) / 4);
   float* rows = sigma + probs;
   uint8_t* flags = reinterpret_cast<uint8_t*>(rows + values);
-  current_strategy(ni, sigma);
   // dst and compat go to showdown_batch unzeroed: it zeroes what its kernel needs (zero_rows).
   auto showdown_job = [&](const GNode& sd, const float* reach, float* dst, float* compat, const float* xf, float pay) {
     const GameTree::TermPay& tp = g_.term_pay(sd);
@@ -1806,6 +1825,7 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
     w.jobs.push_back({reach, tp.w[p], tp.l[p], tp.t[p], dst, compat, xf, pay});
   };
   if (actor == p) {
+    current_strategy(ni, sigma);
     // Start fetching this node's strategy-sum rows now: traverser_update reads and writes them on the
     // way back up, after the whole subtree and its showdown batch, and by then they have arrived
     // instead of stalling the update (threebet_mono, M4: -6% at 1 and 10 threads; Zen 5: -9% at 1
@@ -1864,8 +1884,8 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
     }
     return;
   }
-  // An opponent backup only sums contributions. Replace each action's probabilities
-  // with its reach in place. Each row is consumed once, including the paired fold.
+  // An opponent backup only sums contributions. Each row is consumed once,
+  // so it can hold the action reach instead of the probability.
   float* contrib = rows;
   uint8_t* used = flags;
   w.nodes.push_back({ni, false, rp, ro, nullptr, contrib, used, out});
@@ -1876,8 +1896,23 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
       if (k == ANodeKind::Fold) opp_f = a;
       else if (k == ANodeKind::Showdown) opp_s = a;
     }
-    if (opp_f < 0 || opp_s < 0) opp_f = opp_s = -1;
   }
+#if PIO_SHOWDOWN_NEON
+  // On full, unedited opponent rows, form reaches before the first store.
+  // A lone fold needs the probabilities for the identical-hand correction.
+  const bool weighted = A >= 2 && A <= 4 && Ho >= 8 && (opp_f < 0 || opp_s >= 0) &&
+                        !n.flags && !predictive && !report_bfloat16_regrets_ && (!g_.compressed || !n.pad);
+  if (weighted) {
+    g_.ensure_loaded(n);
+    if (A == 2) river_reaches_neon<2>(g_, n, ro, sigma, sqrt_weights_);
+    else if (A == 3) river_reaches_neon<3>(g_, n, ro, sigma, sqrt_weights_);
+    else river_reaches_neon<4>(g_, n, ro, sigma, sqrt_weights_);
+  }
+#else
+  constexpr bool weighted = false;
+#endif
+  if (!weighted) current_strategy(ni, sigma);
+  if (opp_f < 0 || opp_s < 0) opp_f = opp_s = -1;
   for (int a = 0; a < A; ++a) {
     used[a] = 0;
     if (a == opp_f) continue;
@@ -1887,8 +1922,10 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
     const GNode& child = g_.nodes[ci];
     if (a == opp_s) {
       float* xf = sigma + static_cast<size_t>(opp_f) * Ho;
-      for (int k = 0; k < Ho; ++k) sa[k] = ro[k] * sa[k];
-      for (int k = 0; k < Ho; ++k) xf[k] = ro[k] * xf[k];
+      if (!weighted) {
+        for (int k = 0; k < Ho; ++k) sa[k] = ro[k] * sa[k];
+        for (int k = 0; k < Ho; ++k) xf[k] = ro[k] * xf[k];
+      }
       showdown_job(child, sa, tmp, nullptr, xf,
                    g_.term_pay(g_.nodes[n.first_child + static_cast<uint32_t>(opp_f)]).w[p]);
       used[a] = 1;
@@ -1922,10 +1959,15 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
       continue;
     }
     bool any = false;
-    for (int k = 0; k < Ho; ++k) {
-      float v = ro[k] * sa[k];
-      sa[k] = v;
-      any |= v != 0.0f;
+    if (weighted) {
+      // Stop at the first live hand. A paired call and fold always run together.
+      any = !all_zero(sa, Ho);
+    } else {
+      for (int k = 0; k < Ho; ++k) {
+        float v = ro[k] * sa[k];
+        sa[k] = v;
+        any |= v != 0.0f;
+      }
     }
     if (!any) {
       strategy_only(ci, p, rp);

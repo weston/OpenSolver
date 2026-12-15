@@ -37,18 +37,6 @@ inline bool all_zero(const float* v, int n) {
   return true;
 }
 
-struct Discounts {
-  float positive, negative, average;
-
-  float regret(float old, float delta) const {
-    old *= old > 0.0f ? positive : negative;
-    return old + delta;
-  }
-  float sum(float old, float reach, float strategy) const {
-    return old * average + reach * strategy;
-  }
-};
-
 // Regret-update rows, one straight loop per (predictive, accumulate) combination. GCC unswitches
 // these loop-invariant conditions by itself, but clang (macOS) does not, and its cost model then
 // rejects vectorizing the predicated stores: on the Mac the update ran scalar (20% of an iteration
@@ -57,12 +45,13 @@ template <bool PR, bool ACC>
 inline void regret_row(float* __restrict r, float* __restrict s, float* __restrict pr, const float* __restrict c,
                        const float* __restrict out, const float* __restrict rp, const float* __restrict sa, int Hp,
                        float pm, float nm, float sm) {
-  const Discounts d{pm, nm, sm};
   for (int h = 0; h < Hp; ++h) {
+    float x = r[h];
+    x *= x > 0.0f ? pm : nm;
     const float inst = c[h] - out[h];
-    r[h] = d.regret(r[h], inst);
+    r[h] = x + inst;
     if constexpr (PR) pr[h] = inst;
-    if constexpr (ACC) s[h] = d.sum(s[h], rp[h], sa[h]);
+    if constexpr (ACC) s[h] = s[h] * sm + rp[h] * sa[h];
   }
 }
 
@@ -72,15 +61,16 @@ inline void regret_row_max(float* __restrict r, float* __restrict s, float* __re
                            const float* __restrict out, const float* __restrict rp, const float* __restrict sa, int Hp,
                            float pm, float nm, float sm, uint32_t& mr_out, uint32_t& ms_out) {
   uint32_t mr = mr_out, ms = ms_out;
-  const Discounts d{pm, nm, sm};
   for (int h = 0; h < Hp; ++h) {
+    float x = r[h];
+    x *= x > 0.0f ? pm : nm;
     const float inst = c[h] - out[h];
-    const float x = d.regret(r[h], inst);
+    x = x + inst;
     r[h] = x;
     if constexpr (PR) pr[h] = inst;
     mr = std::max(mr, abs_bits(x));
     if constexpr (ACC) {
-      float y = d.sum(s[h], rp[h], sa[h]);
+      float y = s[h] * sm + rp[h] * sa[h];
       s[h] = y;
       ms = std::max(ms, nonneg_bits(y));
     }
@@ -98,17 +88,17 @@ inline void regret_row_max_q(float* __restrict r, const int16_t* __restrict qr, 
                              const float* __restrict out, const float* __restrict rp, const float* __restrict sa,
                              int Hp, float pm, float nm, float sm, uint32_t& mr_out, uint32_t& ms_out) {
   uint32_t mr = mr_out, ms = ms_out;
-  const Discounts d{pm, nm, sm};
   for (int h = 0; h < Hp; ++h) {
-    const float old = static_cast<float>(qr[h]) * rs;
+    float x = static_cast<float>(qr[h]) * rs;
+    x *= x > 0.0f ? pm : nm;
     const float inst = c[h] - out[h];
-    const float x = d.regret(old, inst);
+    x = x + inst;
     r[h] = x;
     if constexpr (PR) pr[h] = inst;
     mr = std::max(mr, abs_bits(x));
     if constexpr (ACC) {
       const float sd = static_cast<float>(qs[h]) * ss;  // decode_rows' value, its own statement: no fma
-      float y = d.sum(sd, rp[h], sa[h]);                 // with what follows, as in regret_row_max
+      float y = sd * sm + rp[h] * sa[h];                 // with what follows, as in regret_row_max
       s[h] = y;
       ms = std::max(ms, nonneg_bits(y));
     }
@@ -2033,6 +2023,10 @@ void back_up_own(const float* __restrict sg, const float* __restrict cv, int Hp,
   for (size_t h = 0; h < H; ++h) out[h] = hand_value<A>(sg, cv, H, h);
 }
 
+struct Discounts {
+  float positive, negative, average;
+};
+
 // Combine back_up_own and traverser_update in one pass over the hands.
 // Full 16-bit rows need floats until the per-node maxima are known. Once
 // a hand's value is computed, each action's last use of cv and sg is its
@@ -2054,13 +2048,16 @@ void update_river(GameTree& g, const GNode& n, size_t H, float* __restrict sg, f
       out[h] = value;
       for (int a = 0; a < A; ++a) {
         const size_t j = a * H + h;
-        const float old = Q ? static_cast<float>(qr[j]) * rs : r[j];
-        const float x = d.regret(old, cv[j] - value);
+        float x = Q ? static_cast<float>(qr[j]) * rs : r[j];
+        x *= x > 0.0f ? d.positive : d.negative;
+        x += cv[j] - value;
         r[j] = x;
         if constexpr (Q) mr = std::max(mr, abs_bits(x));
         if constexpr (ACC) {
           const float prior = Q ? static_cast<float>(qs[j]) * ss : s[j];
-          const float y = d.sum(prior, rp[h], sg[j]);
+          // Match regret_row directly. Moving the products to a shared
+          // helper made GCC fuse the other multiplication on x86.
+          const float y = prior * d.average + rp[h] * sg[j];
           s[j] = y;
           if constexpr (Q) ms = std::max(ms, nonneg_bits(y));
         }

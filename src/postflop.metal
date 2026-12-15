@@ -150,42 +150,71 @@ Sum scan_card(device const BoardPrefixes& b, device const PrefixEntry* indices, 
   return sum;
 }
 
+// A SIMD group scans either whole entries or one part of each interleaved
+// entry. In the latter case both pointers start at that group's part.
+template <typename Sum, uint stride = 1, typename Reach, typename Entry>
+void scan_ranks(device const PrefixEntry* entries, uint count, Reach reach, threadgroup Entry* prefix, uint lane) {
+  Sum carry = 0;
+  if (!lane) {
+    prefix[stride * empty_prefix] = 0;
+    if (!count) prefix[stride * total_prefix] = 0;
+  }
+  // Batch the independent 32-hand scans. The carry is uniform across lanes,
+  // so broadcasting lane 31 before adding it preserves the order of additions
+  // and lets the broadcasts proceed independently.
+  constexpr uint batch = 4;
+  uint base = 0;
+  for (; base + 32 * batch <= count; base += 32 * batch) {
+    PrefixEntry row[batch];
+    Sum sums[batch];
+#pragma clang loop unroll(full)
+    for (uint k = 0; k < batch; ++k) {
+      row[k] = entries[base + lane + 32 * k];
+      sums[k] = simd_prefix_inclusive_sum(Sum(reach[stride * row[k].hand]));
+    }
+#pragma clang loop unroll(full)
+    for (uint k = 0; k < batch; ++k) {
+      Sum t = sums[k] + carry;
+      carry = simd_broadcast(sums[k], 31) + carry;
+      if (row[k].slot) prefix[stride * row[k].slot] = t;
+    }
+  }
+  for (; base < count; base += 32) {
+    PrefixEntry entry = entries[base + lane];
+    Sum sum = simd_prefix_inclusive_sum(Sum(reach[stride * entry.hand]));
+    Sum t = sum + carry;
+    carry = simd_broadcast(sum, 31) + carry;
+    if (entry.slot) prefix[stride * entry.slot] = t;
+  }
+}
+
 template <typename Sum = float, typename Reach, typename Entry>
 void river_prefixes(device const BoardPrefixes& b, device const PrefixEntry* indices, Reach reach,
-                    threadgroup Entry* prefix, uint tid) {
+                    threadgroup Entry* prefix, uint tid, uint width) {
   if (tid < 52) scan_card<true, Sum>(b, indices, reach, prefix, tid);
-  if (tid >= 64 && tid < 96) {
-    uint lane = tid - 64;
-    Sum carry = 0;
-    if (!lane) {
-      prefix[empty_prefix] = 0;
-      if (b.start[0] == 0) prefix[total_prefix] = 0;
-    }
-    // Each 32-hand scan is independent until we add the preceding group's last
-    // value. Batch the reads and scans, then apply those carries in order.
-    constexpr uint batch = 4;
-    const uint count = b.start[0];
-    uint base = 0;
-    for (; base + 32 * batch <= count; base += 32 * batch) {
-      PrefixEntry entries[batch];
-      Sum sums[batch];
-#pragma clang loop unroll(full)
-      for (uint k = 0; k < batch; ++k) {
-        entries[k] = indices[b.index_offset + base + lane + 32 * k];
-        sums[k] = simd_prefix_inclusive_sum(Sum(reach[entries[k].hand]));
+  // Two SIMD groups scan the cards. Give each independent rank sum its
+  // own group when possible (#786). Even a 128-thread group has room
+  // for two pairs of sums. Keep a packed triple together if it won't fit.
+  if (tid >= 64) {
+    device const PrefixEntry* entries = indices + b.index_offset;
+    constexpr uint channels = sizeof(Entry) / sizeof(float);
+    uint channel = (tid - 64) / 32, lane = tid % 32;
+    if constexpr (channels == 1) {
+      if (!channel) scan_ranks<Sum>(entries, b.start[0], reach, prefix, lane);
+    } else if (width >= 64 + channels * 32) {
+      if (channel < channels) {
+        threadgroup const float* input = reinterpret_cast<threadgroup const float*>(reach) + channel;
+        threadgroup float* output = reinterpret_cast<threadgroup float*>(prefix) + channel;
+        scan_ranks<float, channels>(entries, b.start[0], input, output, lane);
       }
-#pragma clang loop unroll(full)
-      for (uint k = 0; k < batch; ++k) {
-        Sum t = sums[k] + carry;
-        carry = simd_broadcast(t, 31);
-        if (entries[k].slot) prefix[entries[k].slot] = t;
+    } else if constexpr (channels == 4) {
+      if (channel < 2) {
+        threadgroup const float2* input = reinterpret_cast<threadgroup const float2*>(reach) + channel;
+        threadgroup float2* output = reinterpret_cast<threadgroup float2*>(prefix) + channel;
+        scan_ranks<float2, 2>(entries, b.start[0], input, output, lane);
       }
-    }
-    for (; base < count; base += 32) {
-      PrefixEntry entry = indices[b.index_offset + base + lane];
-      Sum t = simd_prefix_inclusive_sum(Sum(reach[entry.hand])) + carry;
-      carry = simd_broadcast(t, 31);
-      if (entry.slot) prefix[entry.slot] = t;
+    } else if (!channel) {
+      scan_ranks<Sum>(entries, b.start[0], reach, prefix, lane);
     }
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -244,7 +273,7 @@ kernel void terminal(TRAVERSAL_BUFFERS, device const BoardPrefixes* boards [[buf
     }
     return;
   }
-  river_prefixes(b, indices, reach, prefix, tid);
+  river_prefixes(b, indices, reach, prefix, tid, width);
   for (uint h = tid; h < H; h += width) {
     HandPrefixes m = heroes[b.hand_offset + h];
     float same = m.same >= 0 ? reach[m.same] : 0;
@@ -269,7 +298,7 @@ kernel void river_call_fold(TRAVERSAL_BUFFERS, device const BoardPrefixes* board
   threadgroup float* fold_reach = call_reach + O;
   threadgroup float* fold_mass = fold_reach + O;
   if (updating) {
-    river_prefixes(b, indices, opp, prefix, tid);
+    river_prefixes(b, indices, opp, prefix, tid, width);
   } else {
     device const RegretWord* r = q.phase ? regrets : old_regrets;
     for (uint j = tid; j < O; j += width) {
@@ -280,7 +309,7 @@ kernel void river_call_fold(TRAVERSAL_BUFFERS, device const BoardPrefixes* board
       fold_reach[j] = mass * (total > 0 ? f / total : .5f);
     }
     count_fold_reach(b, indices, fold_reach, fold_mass, O, tid);
-    river_prefixes(b, indices, call_reach, prefix, tid);
+    river_prefixes(b, indices, call_reach, prefix, tid, width);
   }
   for (uint h = tid; h < H; h += width) {
     HandPrefixes m = heroes[b.hand_offset + h];
@@ -493,7 +522,7 @@ kernel void river_bet_check(TRAVERSAL_BUFFERS, device const BoardPrefixes* board
     reaches[j] = opp[j] * (bettor ? float2(policy.x, 1.f) : policy);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  river_prefixes<float2>(b, indices, reaches, prefix, tid);
+  river_prefixes<float2>(b, indices, reaches, prefix, tid, width);
   float2 win = {r.win[0][p], r.win[1][p]}, loss = {r.loss[0][p], r.loss[1][p]}, tie = {r.tie[0][p], r.tie[1][p]};
   for (uint h = tid; h < H; h += width) {
     HandPrefixes m = heroes[b.hand_offset + h];
@@ -609,7 +638,7 @@ void solve_two_bet_river(device const TwoBetRiver& r, device const TraversalNode
       reaches[j] = row;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    river_prefixes<Vec>(b, indices, reaches, prefix, tid);
+    river_prefixes<Vec>(b, indices, reaches, prefix, tid, width);
     Vec win, loss, tie;
     for (uint lane = 0; lane < lanes; ++lane) {
       win[lane] = r.win[group + lane][p];
@@ -681,7 +710,7 @@ void solve_river_rounds(device const RiverRound* branches, device const Traversa
         else reaches[o] = all;
       }
       threadgroup_barrier(mem_flags::mem_threadgroup);
-      river_prefixes<Value>(b, indices, reaches, prefix, tid);
+      river_prefixes<Value>(b, indices, reaches, prefix, tid, width);
       Value win, loss, tie;
       if constexpr (channels == 1) {
         win = r.win[base][p];

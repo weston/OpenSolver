@@ -3574,6 +3574,24 @@ def check_solve_device(exe):
             compare_strategies([f"r:0:c:c:{card}" + path for card in ("5h", "2c", "As")
                                 for path in ("", ":c", ":c:b50:b240", ":b20:b65")],
                                f"empty and uneven final card spans match CPU with {first} first")
+
+        # These river branches have two, three and four independent showdown
+        # sums (#786). Exercise both narrow and wide ranges so Metal can use
+        # different numbers of SIMD groups to compute the sums.
+        for cmd in ("clear_lines", "set_first_iteration_player IP", "add_line 0 0 0 60",
+                    "add_line 20 20 20 70 240", "add_line 40 40 40 90 240", "add_line 40 40 40 240"):
+            assert "ERROR" not in u.cmd(cmd), cmd
+        actions = (("c", ("", ":b60")),
+                   ("b20", ("", ":b70", ":b70:b240")),
+                   ("b40", ("", ":b90", ":b90:b240", ":b240")))
+        paths = [f"r:0:{turn}:c:2s:c" + branch for turn, bets in actions for branch in bets]
+        for stride, count in ((7, 129), (3, 321)):
+            for player, size in (("OOP", count - 2), ("IP", count)):
+                hands = live[::stride][:size]
+                assert len(hands) == size
+                hands[-1] += ":0.625"
+                assert "ok!" in u.cmd(f"set_range {player} " + ",".join(hands))
+            compare_strategies(paths, f"independent river sums match CPU with {count - 2} and {count} hands", 2)
         assert "ok!" in u.cmd("set_range OOP 22+,AJs:0.4,AKo")
         assert "ok!" in u.cmd("set_range IP 22+,T9s:0.7,AQo")
 

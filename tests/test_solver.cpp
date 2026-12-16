@@ -2400,6 +2400,22 @@ static bool betting_batches_match() {
       const auto rows = batch.prepare_deals(1, false, b.init_reach[1].data());
       if (rows.empty() || !rows[deal.aux] || !same() ||
           std::memcmp(out.data(), rows[deal.aux], out.size() * sizeof(float))) return false;
+      // Even when the turn or river blocks the only OOP hand, IP
+      // must still accumulate strategy at river decisions with a choice.
+      if (mode == 2) {
+        const uint64_t blocked = combo_mask(b.hands[0][0]);
+        bool found = false;
+        std::vector<float> scratch;
+        for (const auto& n : b.nodes) {
+          if (n.kind != ANodeKind::Decision || n.player != 1 || n.board_len != 5 || n.num_children == 1 ||
+              !(b.dec_board[n.aux] & blocked)) continue;
+          scratch.resize(b.node_size(n));
+          const float* sum = b.strat_ro(n, scratch.data());
+          if (!std::any_of(sum, sum + scratch.size(), [](float x) { return x > 0; })) return false;
+          found = true;
+        }
+        if (!found) return false;
+      }
     }
     for (int t = 1; t <= 12; ++t) {
       plain.iterate(t, t % 2);

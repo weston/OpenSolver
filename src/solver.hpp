@@ -490,7 +490,7 @@ class Solver {
               const float* const* prepared = nullptr);
   template <typename F>
   void run_actions(const GNode& n, int A, F& act, bool prepared = false);
-  void strategy_only(uint32_t ni, int p, const float* rp);
+  void strategy_only(uint32_t ni, int p, const float* rp, bool prepared = false);
   // A hybrid pass (#582): both players' reaches at every turn root of the flop's turn deals, from the
   // flop's current strategies (into the device's rows or the CPU's), then the CPU's turn subtrees,
   // walked while the device solves its own.

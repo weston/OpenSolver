@@ -31,6 +31,14 @@ inline bool forced_action(const GNode& n) {
   return n.num_children == 1 && !n.flags;
 }
 
+// With no choice left on this line, every decision uses a shared
+// row (#567). Even a zero-reach walk has nothing to update.
+inline bool forced_showdown(const ActionNode& start) {
+  const ActionNode* a = &start;
+  while (a->children.size() == 1 && !a->preflop_exit) a = a->children.front().get();
+  return a->kind == ANodeKind::Showdown;
+}
+
 // A pruned call leaves its fold to be evaluated without the showdown table.
 // Match the table's zeros for that fold and for incentives. A blocked hand
 // with nonzero regret can set the scale for all hands in a 16-bit row.
@@ -2273,7 +2281,7 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
         const auto* rp2 = deal_reach(tsc.a, g_, p, card, rp);
         if (all_zero(ro2, Ho) && !(M == Walk::BestResponse && write_best_response)) {
           std::memset(rk, 0, sizeof(float) * Hp);
-          if (M == Walk::CFR) strategy_only(n.first_child + static_cast<uint32_t>(k), p, rp2);
+          if (M == Walk::CFR) strategy_only(n.first_child + static_cast<uint32_t>(k), p, rp2, prepared != nullptr);
           return;
         }
         if (M == Walk::CFR && river_batch && n.board_len == 4 && !tl_rw.busy &&
@@ -2283,7 +2291,9 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
           walk_t<M>(n.first_child + static_cast<uint32_t>(k), p, rp2, ro2, rk, prepared);
         for (uint16_t h : g_.hands_with_card[p][card]) rk[h] = 0.0f;
       };
-      if (parallel && K > 1) {
+      // The turns of a prepared pass already run in parallel. Keep
+      // any ungrouped rivers and zero-reach updates on that worker.
+      if (parallel && K > 1 && (!prepared || n.board_len != 4)) {
         std::function<void(int)> fn = task;
         pool().parallel_for(K, fn);
       } else {
@@ -2499,7 +2509,7 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
       any |= v != 0.0f;
     }
     if (!any) {
-      if (M == Walk::CFR) strategy_only(n.first_child + static_cast<uint32_t>(a), p, rp);
+      if (M == Walk::CFR) strategy_only(n.first_child + static_cast<uint32_t>(a), p, rp, prepared != nullptr);
       // set_mes writes a best response everywhere, also where the opponent never goes (like Pio).
       if (!(M == Walk::BestResponse && write_best_response)) return;
     }
@@ -2599,12 +2609,13 @@ void Solver::hybrid_turns(int p) {
 // Subtree the opponent never reaches this iteration: counterfactual values (and so instantaneous
 // regrets) are exactly zero, but the traverser's regrets must still be discounted and its average
 // strategy accumulated, otherwise the average is biased toward iterations where the opponent enters.
-void Solver::strategy_only(uint32_t ni, int p, const float* rp) {
+void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
   const GNode& n = g_.nodes[ni];
   const int Hp = g_.num_hands(p);
   if (n.kind == ANodeKind::Fold || n.kind == ANodeKind::Showdown) return;
   if (all_zero(rp, Hp)) return;
   if (n.kind == ANodeKind::Chance) {
+    if (prepared && forced_showdown(g_.an(n))) return;
     const ChanceInfo& ci = g_.chances[n.aux];
     const int K = n.num_children;
     auto task = [&](int k) {
@@ -2620,9 +2631,9 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp) {
       } else {
         for (uint16_t h : g_.hands_with_card[p][ci.cards[k]]) rp2[h] = 0.0f;
       }
-      strategy_only(n.first_child + static_cast<uint32_t>(k), p, rp2);
+      strategy_only(n.first_child + static_cast<uint32_t>(k), p, rp2, prepared);
     };
-    if (parallel && K > 1) {
+    if (parallel && K > 1 && (!prepared || n.board_len != 4)) {
       std::function<void(int)> fn = task;
       pool().parallel_for(K, fn);
     } else {
@@ -2631,12 +2642,12 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp) {
     return;
   }
   if (forced_action(n) && !g_.lazy) {
-    strategy_only(n.first_child, p, rp);
+    strategy_only(n.first_child, p, rp, prepared);
     return;
   }
   const int A = n.num_children;
   if (n.player != p) {
-    for (int a = 0; a < A; ++a) strategy_only(n.first_child + static_cast<uint32_t>(a), p, rp);
+    for (int a = 0; a < A; ++a) strategy_only(n.first_child + static_cast<uint32_t>(a), p, rp, prepared);
     return;
   }
   ArenaScope sc;
@@ -2684,7 +2695,7 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp) {
   for (int a = 0; a < A; ++a) {
     const float* sa = sigma + static_cast<size_t>(a) * Hp;
     for (int h = 0; h < Hp; ++h) rp2[h] = rp[h] * sa[h];
-    strategy_only(n.first_child + static_cast<uint32_t>(a), p, rp2);
+    strategy_only(n.first_child + static_cast<uint32_t>(a), p, rp2, prepared);
   }
 }
 
@@ -2969,9 +2980,7 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
     if (a->kind != ANodeKind::Chance || a->children.empty()) continue;
     if (a->board_len == 4) ++turn_deals;
     if (a->board_len != 5) continue;
-    const ActionNode* end = a->children.front().get();
-    while (end->kind == ANodeKind::Decision && end->children.size() == 1) end = end->children.front().get();
-    if (end->kind == ANodeKind::Showdown) {
+    if (forced_showdown(*a)) {
       forced[a->id] = 1;
       ++checks;
     } else {
@@ -3061,7 +3070,7 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
         float* out = results + (j * cards.size() + t) * Hp;
         if (all_zero(ro, Ho)) {
           std::fill_n(out, Hp, 0.f);
-          strategy_only(child, p, rp);
+          strategy_only(child, p, rp, true);
           continue;
         }
         roots.push_back({d.node, ro, rp, out});

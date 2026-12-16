@@ -2297,14 +2297,14 @@ static bool checkdown_batches_match() {
     }
     Solver plain(a), batch(b);
     plain.river_batch = batch.river_batch = false;
-    plain.batch_checkdowns = false;
-    batch.batch_checkdowns = true;
+    plain.batch_river_lines = false;
+    batch.batch_river_lines = true;
     plain.parallel = false;
     batch.parallel = mode != 1;
     uint32_t edited = 0, deal = 0;
     {
       ArenaScope sc;
-      const auto rows = batch.checkdown_values(0, false);
+      const auto rows = batch.prepare_deals(0, false);
       int grouped = 0, ordinary = 0;
       for (const auto& n : b.nodes) {
         if (n.kind != ANodeKind::Chance || n.board_len != 4) continue;
@@ -2332,7 +2332,7 @@ static bool checkdown_batches_match() {
           g->incentives[edited] = {17.f};
         }
         ArenaScope sc;
-        const auto rows = batch.checkdown_values(1, true);
+        const auto rows = batch.prepare_deals(1, true);
         if (!rows.empty() && rows[deal]) return false;
       }
       plain.iterate(t, t % 2);
@@ -2351,6 +2351,69 @@ static bool checkdown_batches_match() {
     }
   }
   std::puts("[checkdowns] grouped and ordinary river deals agree on all three layouts");
+  return true;
+}
+
+// One turn deal leads to three different river lines. Its prepared
+// value and all the updated rows must match walking that deal directly.
+static bool betting_batches_match() {
+  GameConfig cfg;
+  parse_cards("Qs8d7s", cfg.board);
+  cfg.pot[2] = 60;
+  cfg.eff_stack = 200;
+  cfg.lines.add = {{0, 0, 0, 0, 50}, {0, 0, 20, 20, 60}, {0, 0, 0, 40, 40, 40, 90}};
+  std::string err;
+  if (!parse_range("JJ,TT,ATs,KTs:0.7", cfg.range[1], err)) return false;
+  for (int mode = 0; mode < 3; ++mode) {
+    // A single combo gives zero opponent reach on some turns and rivers.
+    if (!parse_range(mode == 2 ? "AhAc" : "AA:0.75,QQ,KQs,AKs,99", cfg.range[0], err)) return false;
+    // The last case puts one checkdown in the batch with the bets.
+    if (mode == 2) cfg.lines.add.back() = {0, 0, 0, 40, 40};
+    cfg.iso_flop = mode != 1;
+    GameTree a, b;
+    for (auto* g : {&a, &b}) {
+      if (!g->build(cfg, err, false)) return false;
+      g->compressed = mode != 0;
+      g->select_rows(mode == 2);
+      g->allocate_storage();
+    }
+    Solver plain(a), batch(b);
+    plain.river_batch = batch.river_batch = false;
+    plain.batch_river_lines = false;
+    plain.parallel = false;
+    batch.batch_river_lines = true;
+    plain.prune_period = batch.prune_period = 3;
+    auto same = [&] {
+      return same_bytes(a.regrets, b.regrets) && same_bytes(a.strat, b.strat) &&
+             same_bytes(a.regrets_q, b.regrets_q) && same_bytes(a.strat_q, b.strat_q) &&
+             same_bytes(a.rscale, b.rscale) && same_bytes(a.sscale, b.sscale);
+    };
+    {
+      ArenaScope sc;
+      uint32_t ni = 0;
+      while (a.nodes[ni].kind == ANodeKind::Decision && a.nodes[ni].num_children == 1)
+        ni = a.nodes[ni].first_child;
+      const auto& deal = a.nodes[ni];
+      if (deal.kind != ANodeKind::Chance || deal.board_len != 3) return false;
+      std::vector<float> out(a.num_hands(1));
+      plain.walk(Walk::CFR, ni, 1, a.init_reach[1].data(), a.init_reach[0].data(), out.data());
+      const auto rows = batch.prepare_deals(1, false, b.init_reach[1].data());
+      if (rows.empty() || !rows[deal.aux] || !same() ||
+          std::memcmp(out.data(), rows[deal.aux], out.size() * sizeof(float))) return false;
+    }
+    for (int t = 1; t <= 12; ++t) {
+      plain.iterate(t, t % 2);
+      batch.iterate(t, t % 2);
+      if (!same()) {
+        std::printf("[river lines] updates differ at step %d, storage mode %d\n", t, mode);
+        return false;
+      }
+    }
+    const auto x = plain.root_stats(), y = batch.root_stats();
+    for (int p = 0; p < 2; ++p)
+      if (x.ev[p] != y.ev[p] || x.mes[p] != y.mes[p]) return false;
+  }
+  std::puts("[river lines] grouped and ordinary betting lines agree on all three layouts");
   return true;
 }
 
@@ -2713,6 +2776,7 @@ int main(int argc, char** argv) {
   fails += !reach_digits_sums();
   fails += !preflop_runout_tables();
   fails += !checkdown_batches_match();
+  fails += !betting_batches_match();
   fails += !river_batch_matches();
   fails += !river_reach_rows();
   fails += !checkdowns_collapse();

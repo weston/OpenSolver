@@ -3638,6 +3638,28 @@ def check_solve_device(exe):
             assert "ok!" in u.cmd(cmd), cmd
         compare_strategies(("r:0:c:c:7c", "r:0:c:c:7c:b100", "r:0:c:c:7c:c"),
                            "tied hands and blocked cards agree through a wide river bet and response")
+
+        # Two IP call/fold decisions share each river board on the first
+        # two lines. Both branches of the paired kernel must publish their
+        # reaches before scanning that board, even on short ranges (#799).
+        for cmd in ("clear_lines", "set_board Qs8d7s", "set_pot 0 0 60", "set_eff_stack 200",
+                    "set_range OOP AA:0.75,QQ,KQs,AKs,99", "set_range IP JJ,TT,ATs,KTs:0.7",
+                    "add_line 0 0 0 0 50", "add_line 0 0 20 20 60", "add_line 0 0 0 40 40 40 90"):
+            assert "ok!" in u.cmd(cmd), cmd
+        turn = "r:0:c:c:2c"
+        paths = [turn, turn + ":c"]
+        for line, bet in ((":c:c:3d", 50), (":b20:c:3d", 60), (":c:b40:c:3d:c", 90)):
+            paths.extend((turn + line, turn + line + f":b{bet}"))
+        for first in ("OOP", "IP"):
+            assert "ok!" in u.cmd("set_first_iteration_player " + first)
+            compare_strategies(paths, f"paired call/fold lines match CPU with {first} first", 2)
+        # An odd third call/fold on each board uses the single kernel
+        # alongside the pair. Check that its values reach the turn.
+        assert "ok!" in u.cmd("add_line 0 0 30 30 70")
+        assert "ok!" in u.cmd("set_first_iteration_player OOP")
+        third = turn + ":b30:c:3d"
+        compare_strategies(paths + [third, third + ":b70"],
+                           "paired and single call/fold lines on one board match CPU")
     finally:
         u.close()
 

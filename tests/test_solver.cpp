@@ -2464,13 +2464,13 @@ static bool betting_batches_match() {
              same_bytes(a.regrets_q, b.regrets_q) && same_bytes(a.strat_q, b.strat_q) &&
              same_bytes(a.rscale, b.rscale) && same_bytes(a.sscale, b.sscale);
     };
+    uint32_t ni = 0;
+    while (a.nodes[ni].kind == ANodeKind::Decision && a.nodes[ni].num_children == 1)
+      ni = a.nodes[ni].first_child;
+    const auto& deal = a.nodes[ni];
+    if (deal.kind != ANodeKind::Chance || deal.board_len != 3) return false;
     {
       ArenaScope sc;
-      uint32_t ni = 0;
-      while (a.nodes[ni].kind == ANodeKind::Decision && a.nodes[ni].num_children == 1)
-        ni = a.nodes[ni].first_child;
-      const auto& deal = a.nodes[ni];
-      if (deal.kind != ANodeKind::Chance || deal.board_len != 3) return false;
       std::vector<float> out(a.num_hands(1));
       plain.walk(Walk::CFR, ni, 1, a.init_reach[1].data(), a.init_reach[0].data(), out.data());
       const auto rows = batch.prepare_deals(1, false, b.init_reach[1].data());
@@ -2501,10 +2501,35 @@ static bool betting_batches_match() {
         return false;
       }
     }
+    // A report prepares two different rows without updating either player.
+    // Check both independent and paired reports, hand by hand.
+    ArenaScope report;
+    std::vector<const float*> paired[2];
+    paired[0] = batch.prepare_deals(0, true, b.init_reach[0].data(), &paired[1]);
+    for (int p = 0; p < 2; ++p) {
+      ArenaScope sc;
+      const int H = a.num_hands(p);
+      const float* rp = a.init_reach[p].data();
+      const float* ro = a.init_reach[1 - p].data();
+      std::vector<float> out(2 * H);
+      plain.walk(Walk::Evaluate, ni, p, rp, ro, out.data());
+      plain.walk(Walk::BestResponse, ni, p, rp, ro, out.data() + H);
+      const auto rows = batch.prepare_deals(p, true, b.init_reach[p].data());
+      if (rows.empty() || !rows[deal.aux] || !same() ||
+          !std::memcmp(out.data(), out.data() + H, H * sizeof(float)) ||
+          std::memcmp(rows[deal.aux], out.data(), out.size() * sizeof(float)) ||
+          paired[p].empty() || !paired[p][deal.aux] ||
+          std::memcmp(paired[p][deal.aux], out.data(), out.size() * sizeof(float))) {
+        std::printf("[river reports] different values for player %d, storage mode %d\n", p, mode);
+        return false;
+      }
+    }
     const auto x = plain.root_stats(), y = batch.root_stats();
+    if (!same()) return false;
     for (int p = 0; p < 2; ++p)
       if (x.ev[p] != y.ev[p] || x.mes[p] != y.mes[p]) return false;
   }
+  std::puts("[river reports] EV and best response match separate walks for both players");
   std::puts("[river lines] grouped and ordinary betting lines agree on all three layouts");
   return true;
 }

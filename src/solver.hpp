@@ -400,10 +400,13 @@ class Solver {
   }
   // Short river subtrees can share a board scan across betting lines (#790, #793).
   bool batch_river_lines = PIO_SHOWDOWN_NEON || PIO_SHOWDOWN_AVX2;
-  // Prepared values by chance index, in the caller's arena. With a CFR pass's
-  // own reach this can update the subtrees and return their turn deal values.
-  // Without it only checkdowns are evaluated, leaving all strategies untouched.
-  std::vector<const float*> prepare_deals(int p, bool average, const float* own = nullptr);
+  // Values by chance index in the caller's arena. With both reaches we can
+  // finish the turn, otherwise only forced checkdowns are prepared. Reports
+  // use the average strategy and return EV followed by best response per deal.
+  // With room for both players, a report also fills other in the same
+  // walk. Only a CFR pass with both reaches can update strategy rows.
+  std::vector<const float*> prepare_deals(int p, bool average, const float* own = nullptr,
+                                          std::vector<const float*>* other = nullptr);
   // Strategy sums at flop and turn decisions only. For a solve whose average strategy is read only above
   // the river (Upi::rare_turn_lines' rough solve): the sums never feed the regrets, so the regrets and the
   // flop and turn sums are what they would be with every sum kept, for less memory traffic.
@@ -470,17 +473,19 @@ class Solver {
 
  private:
   struct Deal;
-  bool checkdown_rivers(int p, std::span<const Deal> rivers) const;
-  bool betting_rivers(int p, std::span<const Deal> lines);
+  bool checkdown_rivers(int p, std::span<const Deal> rivers, bool pair) const;
+  template <bool Report>
+  bool betting_rivers(int p, std::span<const Deal> lines, bool pair);
+  void river_evbr_up(int p);
   void river_up(int p);
   bool can_prune(const GNode& n) const {
     return prune_this_iter_ && !(n.flags & (GF_LOCKED | GF_COMBO_LOCKED | GF_INCENTIVES | GF_ELIMINATED));
   }
 
-  // A report either uses both players' batches in its first walk (ready,
-  // values), or one player's forced checkdowns at a time.
+  // Short lines have prepared EV and best-response rows for this player.
+  // For large river batches the first walk fills ready and values for IP.
   struct RiverReports {
-    std::vector<const float*> checkdowns;
+    const float* const* prepared = nullptr;
     std::vector<uint8_t> ready;
     ZVec<float> values;
   };

@@ -440,8 +440,9 @@ float update_actions(device RegretWord* regrets, device SumWord* sums, device co
   return value;
 }
 
-float3 round_reach(device const RiverRound& r, device const RegretWord* opp_r, float weight, uint j, uint O, bool leading) {
-  if (r.kind == BetWithRaise) {
+float3 round_reach(device const RiverRound& r, RiverRoundKind kind, device const RegretWord* opp_r, float weight,
+                   uint j, uint O, bool leading) {
+  if (kind == BetWithRaise) {
     if (leading) {
       float3 response = raise_strategy(opp_r, r.storage[1] + j, O);
       return weight * float3(response.xy, 1.f);
@@ -451,7 +452,7 @@ float3 round_reach(device const RiverRound& r, device const RegretWord* opp_r, f
     float bet = weight * first.x;
     return float3(bet * response.x, bet, weight * first.y);
   }
-  if (r.kind == FinalRaise) {
+  if (kind == FinalRaise) {
     if (leading) {
       float2 response = binary_strategy(opp_r, r.storage[1] + j, O);
       return weight * float3(response.x, 1.f, response.y);
@@ -469,12 +470,13 @@ float3 round_reach(device const RiverRound& r, device const RegretWord* opp_r, f
   return float3(weight * first.x, check * response.x, check);
 }
 
-float update_river_round(device const RiverRound& r, constant IterationParams& q, device const RegretWord* old_r,
-                         device const SumWord* old_s, device RegretWord* regrets, device SumWord* strategy_sums, uint h, uint H,
-                         float reach, bool leading, float3 sd, float3 mass) {
+float update_river_round(device const RiverRound& r, RiverRoundKind kind, constant IterationParams& q,
+                         device const RegretWord* old_r, device const SumWord* old_s, device RegretWord* regrets,
+                         device SumWord* strategy_sums, uint h, uint H, float reach, bool leading,
+                         float3 sd, float3 mass) {
   uint p = q.p;
   float value;
-  if (r.kind == BetWithRaise) {
+  if (kind == BetWithRaise) {
     if (leading) {
       float2 first = binary_strategy(old_r, r.storage[0] + h, H);
       float2 response = binary_strategy(old_r, r.storage[2] + h, H);
@@ -489,7 +491,7 @@ float update_river_round(device const RiverRound& r, constant IterationParams& q
     float3 cfv = {sd.x + r.fold[0][p] * (mass.y - mass.x), sd.y, r.fold[1][p] * mass.y};
     return update_actions<3>(regrets, strategy_sums, old_r, old_s, q, j, H, reach, policy, cfv) + sd.z;
   }
-  if (r.kind == FinalRaise) {
+  if (kind == FinalRaise) {
     if (leading) {
       uint j = r.storage[0] + h;
       float3 policy = raise_strategy(old_r, j, H);
@@ -716,16 +718,21 @@ void solve_river_rounds(device const RiverRound* branches, device const Traversa
   device const RegretWord* opp_r = q.phase ? regrets : old_r;
   threadgroup Entry* reaches = prefix + b.prefix_count;
   constexpr uint max_rows = (1326 + 127) / 128;
-  float lead_values[max_rows];
+  // read_paired_river_round packs a FinalRaise followed by a BetWithRaise.
+  // Unroll the pair so each branch has a constant kind and policy component.
+  // Both assign h to the same thread. Save the lead in its output slot
+  // until the check finishes, avoiding another per-thread array.
   constexpr uint branch_count = paired ? 2 : 1;
+#pragma clang loop unroll(full)
   for (uint branch = 0; branch < branch_count; ++branch) {
     device const RiverRound& r = branches[branch];
+    const RiverRoundKind kind = paired ? (branch ? BetWithRaise : FinalRaise) : r.kind;
     float3 partial_mass[max_rows], partial_payoff[max_rows];
     for (uint base = 0; base < 3; base += channels) {
       for (uint o = tid; o < O; o += width) {
         float weight = opp[o];
         if (paired && leading) weight *= binary_strategy(opp_r, root.storage + o, O)[branch];
-        float3 all = round_reach(r, opp_r, weight, o, O, leading);
+        float3 all = round_reach(r, kind, opp_r, weight, o, O, leading);
         if constexpr (channels == 1) reaches[o] = all[base];
         else reaches[o] = all;
       }
@@ -759,13 +766,14 @@ void solve_river_rounds(device const RiverRound* branches, device const Traversa
         }
         float reach = hand_blocked(hero) ? 0.f : own[h];
         float2 policy = paired && !leading ? binary_strategy(old_r, root.storage + h, H) : float2(1.f);
-        float value = update_river_round(r, q, old_r, old_s, regrets, sums, h, H, reach * policy[branch],
+        float value = update_river_round(r, kind, q, old_r, old_s, regrets, sums, h, H, reach * policy[branch],
                                          leading, all_payoff, all_mass);
-        if constexpr (!paired) values[root.value_row * q.stride + h] = value;
-        else if (!branch) lead_values[h / width] = value;
-        else {
-          float2 children = {lead_values[h / width], value};
-          values[root.value_row * q.stride + h] = !leading
+        const uint index = root.value_row * q.stride + h;
+        if (!paired || !branch) {
+          values[index] = value;
+        } else {
+          float2 children = {values[index], value};
+          values[index] = !leading
               ? update_actions<2>(regrets, sums, old_r, old_s, q, root.storage + h, H, reach, policy, children)
               : children.x + children.y;
         }

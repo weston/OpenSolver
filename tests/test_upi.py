@@ -3692,6 +3692,17 @@ def check_solve_device(exe):
         third = turn + ":b30:c:3d"
         compare_strategies(paths + [third, third + ":b70"],
                            "paired and single call/fold lines on one board match CPU")
+
+        # Lead and check both allow a raise. Both branches contribute to
+        # the root value in the paired river kernel (#813).
+        for cmd in ("clear_lines", "set_board Js8h4d7c2s", "set_eff_stack 240", "set_pot 0 0 100",
+                    "set_range OOP 22+,AJs:0.4,AKo", "set_range IP 22+,T9s:0.7,AQo",
+                    "add_line 0 50 240", "add_line 50 240"):
+            assert "ERROR" not in u.cmd(cmd), cmd
+        paths = ("r:0", "r:0:b50", "r:0:b50:b240", "r:0:c", "r:0:c:b50", "r:0:c:b50:b240")
+        for first in ("IP", "OOP"):
+            assert "ok!" in u.cmd("set_first_iteration_player " + first)
+            compare_strategies(paths, f"paired river lead and check match CPU with {first} first", 3)
     finally:
         u.close()
 

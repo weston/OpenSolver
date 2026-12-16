@@ -587,6 +587,82 @@ static bool blocked_river_folds() {
   return true;
 }
 
+// Neither player checks the turn. Rows under check-check still need one
+// discount, with no new regret or strategy added to them (#802).
+static bool zero_reach_discounts() {
+  GameConfig cfg;
+  std::string err;
+  parse_cards("Qs8d7s2c", cfg.board);
+  if (!parse_range("AA,99,KQs", cfg.range[0], err) || !parse_range("JJ,TT,ATs", cfg.range[1], err)) return false;
+  cfg.pot[2] = 60;
+  cfg.eff_stack = 200;
+  cfg.lines.add = {{20}, {0, 40}, {0, 0, 50}};
+  enum Mode { Full, Small, Compact, Predictive, GPU };
+  for (Mode mode : {Full, Small, Compact, Predictive, GPU}) {
+    if (mode == GPU && !gpu_available()) continue;
+    GameTree g;
+    if (!g.build(cfg, err, false)) return false;
+    g.compressed = mode == Small || mode == Compact;
+    g.select_rows(mode == Compact);
+    g.allocate_storage();
+    if (mode == Predictive) g.preds.resize(g.storage_floats);
+    std::vector<float> row;
+    for (const auto& n : g.nodes) {
+      if (n.kind != ANodeKind::Decision || GameTree::shares_row(n)) continue;
+      if (n.num_children != 2) return false;
+      // Keep the turn bets pure even after the first player's update.
+      const float initial = n.board_len == 4 ? 1e6f : 6.f;
+      const int H = g.num_hands(n.player);
+      row.resize(2 * H);
+      if (mode == Predictive) std::fill_n(g.preds.data() + n.storage, 2 * H, 1.f);
+      float* r = g.regrets_rw(n, row.data());
+      std::fill_n(r, H, initial);
+      std::fill_n(r + H, H, -initial);
+      g.regrets_commit(n, r);
+      float* s = g.strat_rw(n, row.data());
+      std::fill_n(s, 2 * H, 9.f);
+      g.strat_commit(n, s);
+    }
+    Solver solver(g);
+    solver.predictive = mode == Predictive;
+    solver.params.alpha = solver.params.gamma = 1;
+    g.iterations = 1;
+    if (mode == GPU) {
+      auto device = make_gpu_solve(g, UINT64_MAX);
+      if (!device) return false;
+      device->iterate(g, solver, 2, true);
+      device->finish_for_cpu(g);
+    } else {
+      solver.iterate(2);
+    }
+    // At t=2 positive regrets and sums take 2/3, negative regrets 1/2.
+    int checked[2] = {};
+    std::vector<float> tmp;
+    for (const auto& n : g.nodes) {
+      if (n.kind != ANodeKind::Decision || n.board_len != 5 || GameTree::shares_row(n)) continue;
+      const int H = g.num_hands(n.player);
+      tmp.resize(2 * H);
+      row.resize(2 * H);
+      const float* r = g.regrets_ro(n, row.data());
+      const float* s = g.strat_ro(n, tmp.data());
+      for (int h = 0; h < H; ++h) {
+        if (combo_mask(g.hands[n.player][h]) & g.dec_board[n.aux]) continue;
+        const bool stale = mode == Predictive && (g.preds[n.storage + h] != 0 || g.preds[n.storage + H + h] != 0);
+        if (stale || !(std::abs(r[h] - 4) < .001f && std::abs(r[H + h] + 3) < .001f &&
+                       std::abs(s[h] - 6) < .001f && std::abs(s[H + h] - 6) < .001f)) {
+          std::printf("[zero reach] mode %d, player %d: regrets %g %g, sums %g %g%s\n",
+                      mode, n.player, r[h], r[H + h], s[h], s[H + h], stale ? ", stale prediction" : "");
+          return false;
+        }
+        ++checked[n.player];
+      }
+    }
+    if (!checked[0] || !checked[1]) return false;
+  }
+  std::puts("[zero reach] both players discount unreachable rows");
+  return true;
+}
+
 static bool run_pruning() {
   const char* board = "KhQs7d4c2s";
   const char* r0 = "AA,KK,QQ,77,44,22,AK,AQ,KQ,QJs,JTs,T9s,98s,65s,A5s";
@@ -2781,6 +2857,7 @@ int main(int argc, char** argv) {
   fails += !run_pruning();
   fails += !pruning_ignores_blocked_hands();
   fails += !blocked_river_folds();
+  fails += !zero_reach_discounts();
   fails += !mem_accounting();
   fails += !showdown_kernels_match();
   fails += !decompress_midsolve();

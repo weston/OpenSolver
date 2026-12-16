@@ -120,7 +120,10 @@ FN float group_sum(float x, L float* tmp) {
 // ----- river prefix sums --------------------------------------------------------------------------
 // A board's table (gpu_pack.hpp BoardTables): span 0 is every opponent hand, span 1 + c those holding
 // card c, each by strength, each after a head entry that holds no hand. Metal sums each card span in
-// one SIMD lane and the first span in one SIMD-group; here the whole work-group scans the whole table
+// one SIMD lane and the first span in one SIMD-group. For at most 32 live hands, give each span
+// one work-item. This saves one scan per channel and avoids losing small reaches when subtracting
+// the head of the span (#801). Each live hand adds three entries to the 53 heads.
+// For larger ranges the whole work-group scans the table
 // once: each work-item sums a run of entries, one scan places the runs, each run is summed again from
 // its offset, recording the running total at each head it meets, and every recorded slot then drops
 // the total at its span's head. Slots hold sums for N channels side by side.
@@ -143,28 +146,37 @@ FN void load_starts(G const BoardPrefixes* b, L uint* starts) {
                L const uint* starts, L float* heads, L float* tmp) {                                         \
     const uint tid = TID, width = WIDTH, n = starts[53];                                                     \
     G const PrefixEntry* entries = indices + b->index_offset;                                                \
-    const uint per = (n + width - 1) / width, lo = min(n, tid * per), hi = min(n, lo + per);                 \
-    T s = ZERO;                                                                                              \
-    for (uint j = lo; j < hi; ++j) {                                                                         \
-      const uint hand = entries[j].hand;                                                                     \
-      if (hand != NO_HAND) s += vload##N(hand, reach);                                                       \
+    const bool by_span = n <= 53 + 3 * 32;                                                                   \
+    T run = ZERO;                                                                                            \
+    uint lo = n, hi = n;                                                                                     \
+    if (by_span) {                                                                                           \
+      if (tid < 53) {                                                                                        \
+        lo = starts[tid] + 1;                                                                                \
+        hi = starts[tid + 1];                                                                                \
+      }                                                                                                      \
+    } else {                                                                                                 \
+      const uint per = (n + width - 1) / width;                                                              \
+      lo = min(n, tid * per);                                                                                \
+      hi = min(n, lo + per);                                                                                 \
+      T s = ZERO;                                                                                            \
+      for (uint j = lo; j < hi; ++j) {                                                                       \
+        const uint hand = entries[j].hand;                                                                   \
+        if (hand != NO_HAND) s += vload##N(hand, reach);                                                     \
+      }                                                                                                      \
+      for (uint c = 0; c < N; ++c) ((float*)&run)[c] = group_scan_exclusive(((float*)&s)[c], tmp);           \
     }                                                                                                        \
-    T run;                                                                                                   \
-    for (uint c = 0; c < N; ++c) ((float*)&run)[c] = group_scan_exclusive(((float*)&s)[c], tmp);            \
-    uint span = lo < hi ? span_of(starts, lo) : 0;                                                           \
     for (uint j = lo; j < hi; ++j) {                                                                         \
       const PrefixEntry e = entries[j];                                                                      \
       if (e.hand == NO_HAND) {                                                                               \
-        span = span_of(starts, j);                                                                           \
-        vstore##N(run, span, heads);                                                                         \
+        vstore##N(run, span_of(starts, j), heads);                                                           \
       } else {                                                                                               \
         run += vload##N(e.hand, reach);                                                                      \
         if (e.slot) vstore##N(run, e.slot, prefix);                                                          \
       }                                                                                                      \
     }                                                                                                        \
     BARRIER();                                                                                               \
-    if (lo < hi) {                                                                                           \
-      span = span_of(starts, lo);                                                                            \
+    if (!by_span && lo < hi) {                                                                               \
+      uint span = span_of(starts, lo);                                                                       \
       for (uint j = lo; j < hi; ++j) {                                                                       \
         while (j >= starts[span + 1]) ++span;                                                                \
         const uint slot = entries[j].slot;                                                                   \

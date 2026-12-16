@@ -400,7 +400,6 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
         for (uint c = 0; c < count; ++c) ((float*)&r)[c] = opp[opp_row[c] + j];                                \
         vstore##N(r, j, reach);                                                                                \
       }                                                                                                        \
-      load_starts(b, starts);                                                                                  \
     } else {                                                                                                   \
       for (uint j = tid; j < O; j += width) {                                                                  \
         T cr = ZERO, fr = ZERO;                                                                                \
@@ -416,10 +415,10 @@ KERNEL void terminal(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
         vstore##N(cr, j, reach);                                                                               \
         vstore##N(fr, j, fold_reach);                                                                          \
       }                                                                                                        \
-      load_starts(b, starts);                                                                                  \
       count_fold_reach##N(b, indices, fold_reach, fold_mass, O, tmp);                                          \
-      BARRIER();                                                                                               \
     }                                                                                                          \
+    /* Both paths publish their reaches and the board offsets at the same barrier (#799). */                   \
+    load_starts(b, starts);                                                                                    \
     PREFIXES(b, indices, reach, prefix, starts, heads, tmp);                                                   \
     for (uint h = tid; h < H; h += width) {                                                                    \
       const HandPrefixes m = heroes[b->hand_offset + h];                                                       \
@@ -516,9 +515,10 @@ KERNEL void river_call_fold(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
   L float* call_reach = prefix + b->prefix_count;
   L float* fold_reach = call_reach + O;
   L float* fold_mass = fold_reach + O;
-  load_starts(b, starts);
+  // Like river_call_fold2, stage either reach in the same slots so the
+  // two paths meet before the prefix scan and its barriers (#799).
   if (updating) {
-    river_prefixes_g1(b, indices, opp, prefix, starts, heads, tmp);
+    for (uint j = tid; j < O; j += width) call_reach[j] = opp[j];
   } else {
     for (uint j = tid; j < O; j += width) {
       const float c = regret_weight(load_regret(regrets[n.storage + j]), sw);
@@ -529,13 +529,13 @@ KERNEL void river_call_fold(TRAVERSAL_ARGS, TABLE_ARGS SCRATCH_PARAM) {
       fold_reach[j] = mass * (total > 0 ? f / total : .5f);
     }
     count_fold_reach(b, indices, fold_reach, fold_mass, O, tmp);
-    BARRIER();
-    river_prefixes_l1(b, indices, call_reach, prefix, starts, heads, tmp);
   }
+  load_starts(b, starts);
+  river_prefixes_l1(b, indices, call_reach, prefix, starts, heads, tmp);
   for (uint h = tid; h < H; h += width) {
     const HandPrefixes m = heroes[b->hand_offset + h];
     const uchar2 c = hole_cards(m);
-    const float same = m.same < 0 ? 0.f : updating ? opp[m.same] : call_reach[m.same];
+    const float same = prefix[b->prefix_count + m.same];
     const float compat = compatible_mass1(prefix, m, same, 0.f);
     const float cv = showdown_payoff1(m, prefix, same, compat, PICK(call.win, q.p), PICK(call.loss, q.p), PICK(call.tie, q.p));
     float v;

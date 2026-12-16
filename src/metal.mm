@@ -876,7 +876,7 @@ class PostflopSolve final : public MetalSolve {
           std::copy_n(pay.l, 2, a.loss);
           std::copy_n(pay.t, 2, a.tie);
           if (n.kind == ANodeKind::Fold) {
-            a.kind = Fold;
+            a.kind = n.board_len == 5 ? RiverFold : Fold;
             a.aux = g.showdowns.size();
             terminal_ids.push_back(i);
           } else if (n.board_len == 5) {

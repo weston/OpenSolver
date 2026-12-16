@@ -31,6 +31,15 @@ inline bool forced_action(const GNode& n) {
   return n.num_children == 1 && !n.flags;
 }
 
+// A pruned call leaves its fold to be evaluated without the showdown table.
+// Match the table's zeros for that fold and for incentives. A blocked hand
+// with nonzero regret can set the scale for all hands in a 16-bit row.
+void clear_blocked_river(const GameTree& g, const GNode& decision, int p, float* values) {
+  if (decision.board_len != 5) return;
+  for (uint64_t cards = g.dec_board[decision.aux]; cards; cards &= cards - 1)
+    for (uint16_t h : g.hands_with_card[p][std::countr_zero(cards)]) values[h] = 0.0f;
+}
+
 inline bool all_zero(const float* v, int n) {
   for (int i = 0; i < n; ++i)
     if (v[i] != 0.0f) return false;
@@ -133,6 +142,7 @@ void Solver::add_incentives(uint32_t ni, int p, const float* ro, float* rows) co
   ArenaScope sc;
   float* mass = sc.a.alloc(Hp);
   compat_mass(p, ro, mass);
+  clear_blocked_river(g_, g_.nodes[ni], p, mass);
   const int A = g_.nodes[ni].num_children;
   for (int a = 0; a < A && a < static_cast<int>(it->second.size()); ++a) {
     const float ia = it->second[a];
@@ -1729,6 +1739,7 @@ void Solver::traverser_update(const GNode& n, uint32_t ni, int p, const float* r
       inc = it->second.data();
       mass = sc.a.alloc(Hp);
       compat_mass(p, ro, mass);
+      clear_blocked_river(g_, n, p, mass);
     }
   }
   uint32_t mr = 0, ms = 0;  // max |regret| and max strategy sum as float bits (abs_bits, game.hpp)
@@ -1908,6 +1919,7 @@ void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, fl
       const GNode& child = g_.nodes[ci];
       if (child.kind == ANodeKind::Fold) {
         fold_value(child, p, ro, ca);
+        clear_blocked_river(g_, n, p, ca);
       } else if (child.kind == ANodeKind::Showdown) {
         showdown_job(child, ro, ca, nullptr, nullptr, 0.0f);
       } else {
@@ -2303,6 +2315,7 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
       if (child.kind == ANodeKind::Fold) {
         // Our own fold: opponent reach is unchanged, so this is just payoff * compatible mass.
         fold_value(child, p, ro, ca);
+        clear_blocked_river(g_, n, p, ca);
         return;
       }
       const float* sa = sigma + static_cast<size_t>(a) * Hp;

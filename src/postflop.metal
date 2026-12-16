@@ -220,18 +220,21 @@ void river_prefixes(device const BoardPrefixes& b, device const PrefixEntry* ind
   threadgroup_barrier(mem_flags::mem_threadgroup);
 }
 
+// Fold and showdown share the same compatible opponents, including
+// the zero for a hand that contains a board card.
 template <typename Entry, typename Sum>
-Sum compatible_mass(threadgroup const Entry* prefix, uchar2 cards, Sum same) {
-  return Sum(prefix[total_prefix]) - Sum(prefix[first_card_prefix + cards.x]) -
-         Sum(prefix[first_card_prefix + cards.y]) + same;
+Sum compatible_mass(threadgroup const Entry* prefix, HandPrefixes m, Sum same) {
+  uchar2 cards = hole_cards(m);
+  Sum mass = Sum(prefix[total_prefix]) - Sum(prefix[first_card_prefix + cards.x]) -
+             Sum(prefix[first_card_prefix + cards.y]) + same;
+  return hand_blocked(m) ? Sum(0) : mass;
 }
 
 template <typename Sum, typename Entry>
 Sum showdown_payoff(HandPrefixes m, threadgroup const Entry* prefix, Sum same, Sum mass, Sum win, Sum loss, Sum tie) {
-  Sum compat = hand_blocked(m) ? Sum(0) : mass;
   Sum weaker = Sum(prefix[m.lo[0]]) - Sum(prefix[m.lo[1]]) - Sum(prefix[m.lo[2]]);
   Sum weaker_or_tied = Sum(prefix[m.hi[0]]) - Sum(prefix[m.hi[1]]) - Sum(prefix[m.hi[2]]) + same;
-  return fma(win - tie, weaker, fma(tie - loss, weaker_or_tied, loss * compat));
+  return fma(win - tie, weaker, fma(tie - loss, weaker_or_tied, loss * mass));
 }
 
 void count_fold_reach(device const BoardPrefixes& board, device const PrefixEntry* indices,
@@ -258,7 +261,7 @@ kernel void terminal(TRAVERSAL_BUFFERS, device const BoardPrefixes* boards [[buf
   device const BoardPrefixes& b = boards[n.aux];
   uint H = q.p ? q.hands1 : q.hands0;
   device const float* reach = (q.p ? oop_reach : ip_reach) + n.reach_offset[1 - q.p];
-  if (n.kind == Fold) {
+  if (n.kind == Fold || n.kind == RiverFold) {
     threadgroup float* live = prefix + 53;
     uint O = q.p ? q.hands0 : q.hands1;
     for (uint j = tid; j < O; j += width)
@@ -268,7 +271,8 @@ kernel void terminal(TRAVERSAL_BUFFERS, device const BoardPrefixes* boards [[buf
     for (uint h = tid; h < H; h += width) {
       HandPrefixes m = heroes[b.hand_offset + h];
       uchar2 c = hole_cards(m);
-      float compat = compatible_fold_reach(prefix, live, c, m.same);
+      float compat = n.kind == RiverFold && blocked(c, n.public_cards) ? 0.f :
+                     compatible_fold_reach(prefix, live, c, m.same);
       values[n.value_row * q.stride + h] = n.win[q.p] * compat;
     }
     return;
@@ -277,8 +281,7 @@ kernel void terminal(TRAVERSAL_BUFFERS, device const BoardPrefixes* boards [[buf
   for (uint h = tid; h < H; h += width) {
     HandPrefixes m = heroes[b.hand_offset + h];
     float same = m.same >= 0 ? reach[m.same] : 0;
-    uchar2 c = hole_cards(m);
-    float mass = compatible_mass(prefix, c, same);
+    float mass = compatible_mass(prefix, m, same);
     values[n.value_row * q.stride + h] = showdown_payoff(m, prefix, same, mass, n.win[q.p], n.loss[q.p], n.tie[q.p]);
   }
 }
@@ -315,7 +318,7 @@ kernel void river_call_fold(TRAVERSAL_BUFFERS, device const BoardPrefixes* board
     HandPrefixes m = heroes[b.hand_offset + h];
     uchar2 c = hole_cards(m);
     float same = m.same < 0 ? 0 : updating ? opp[m.same] : call_reach[m.same];
-    float compat = compatible_mass(prefix, c, same);
+    float compat = compatible_mass(prefix, m, same);
     float cv = showdown_payoff(m, prefix, same, compat, call.win[q.p], call.loss[q.p], call.tie[q.p]);
     float v;
     if (updating) {
@@ -335,7 +338,7 @@ kernel void river_call_fold(TRAVERSAL_BUFFERS, device const BoardPrefixes* board
       update_average(strategy_sums, old_sums, j, reach, sc, q, true);
       update_average(strategy_sums, old_sums, j + H, reach, sf, q, true);
     } else {
-      float fv = fold_pay * compatible_fold_reach(fold_mass, fold_reach, c, m.same);
+      float fv = hand_blocked(m) ? 0.f : fold_pay * compatible_fold_reach(fold_mass, fold_reach, c, m.same);
       v = cv + fv;
     }
     values[n.value_row * q.stride + h] = v;
@@ -527,8 +530,7 @@ kernel void river_bet_check(TRAVERSAL_BUFFERS, device const BoardPrefixes* board
   for (uint h = tid; h < H; h += width) {
     HandPrefixes m = heroes[b.hand_offset + h];
     float2 same = prefix[b.prefix_count + m.same];
-    uchar2 c = hole_cards(m);
-    float2 mass = compatible_mass(prefix, c, same);
+    float2 mass = compatible_mass(prefix, m, same);
     float2 sd = showdown_payoff(m, prefix, same, mass, win, loss, tie);
     uint j = r.storage[bettor ? 0 : 1] + h;
     float2 policy = binary_strategy(old_r, j, H);
@@ -626,7 +628,7 @@ void solve_two_bet_river(device const TwoBetRiver& r, device const TraversalNode
     for (uint h = tid; h < H; h += width) {
       HandPrefixes m = heroes[b.hand_offset + h];
       uchar2 c = hole_cards(m);
-      fold_value[h / width] = r.fold[3][p] * compatible_fold_reach(totals, folds, c, m.same);
+      fold_value[h / width] = hand_blocked(m) ? 0.f : r.fold[3][p] * compatible_fold_reach(totals, folds, c, m.same);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
@@ -647,9 +649,8 @@ void solve_two_bet_river(device const TwoBetRiver& r, device const TraversalNode
     }
     for (uint h = tid; h < H; h += width) {
       HandPrefixes m = heroes[b.hand_offset + h];
-      uchar2 c = hole_cards(m);
       Vec same = prefix[b.prefix_count + m.same];
-      Vec mass = compatible_mass(prefix, c, same);
+      Vec mass = compatible_mass(prefix, m, same);
       Vec sd = showdown_payoff(m, prefix, same, mass, win, loss, tie);
       float4 all_mass, all_payoff;
       if constexpr (lanes == 2) {
@@ -723,9 +724,8 @@ void solve_river_rounds(device const RiverRound* branches, device const Traversa
       }
       for (uint h = tid; h < H; h += width) {
         HandPrefixes hero = heroes[b.hand_offset + h];
-        uchar2 c = hole_cards(hero);
         Value same = Value(prefix[b.prefix_count + hero.same]);
-        Value mass = compatible_mass(prefix, c, same);
+        Value mass = compatible_mass(prefix, hero, same);
         Value sd = showdown_payoff(hero, prefix, same, mass, win, loss, tie);
         float3 all_mass, all_payoff;
         if constexpr (channels == 1) {

@@ -312,8 +312,8 @@ struct BoardTables {
         ++count[1 + o.c2];
       }
       // Each span needs an empty prefix before the first hand. Keep it in
-      // slots only, so position[c] is c ahead of the next entry. The unused
-      // entries of a final block stay zero from indices.resize above.
+      // slots only, so position[c] is c ahead of the next entry. The hand
+      // index in any padding stays zero from indices.resize above.
       unsigned offset[53], used = 0;
       for (unsigned c = 0; c < 53; ++c) {
         offset[c] = used;
@@ -357,12 +357,17 @@ struct BoardTables {
         if (first == last) continue;
         slots[last] = total_prefix + c;
         entries[last - c - 1].slot = slots[last];
+        // Each card has a single writer. Reuse its total for sums that no
+        // hand reads. The final hand sets the total and padding repeats it.
+        // The all-hands scan still skips unused slots.
+        const uint16_t unused = c ? total_prefix + c : empty_prefix;
         for (unsigned j = first + 1; j < last; ++j) {
-          if (slots[j]) {
-            slots[j] = b.prefix_count++;
-            entries[j - c - 1].slot = slots[j];
-          }
+          auto& slot = slots[j];
+          if (slot) slot = b.prefix_count++;
+          entries[j - c - 1].slot = slot ? slot : unused;
         }
+        if (c)
+          for (unsigned j = count[c]; j < padded_span(count[c]); ++j) entries[offset[c] + j].slot = unused;
       }
       // Fused rounds put opponent reaches immediately after the prefix slots.
       // A missing match points back to empty_prefix, also for a blocked hand.

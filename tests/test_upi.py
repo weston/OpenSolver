@@ -3601,6 +3601,15 @@ def check_solve_device(exe):
                 hands[-1] += ":0.625"
                 assert "ok!" in u.cmd(f"set_range {player} " + ",".join(hands))
             compare_strategies(paths, f"independent river sums match CPU with {count - 2} and {count} hands", 2)
+
+        # On the 2s river, As appears in nine OOP hands and eleven IP hands.
+        # Ties leave gaps between requested sums. Hand zero has nonzero weight
+        # so counting it again in the last, partial group changes the result.
+        assert "ok!" in u.cmd("set_range OOP AsKh,AsKd,AsQc,AsQh,AsTs,As9d,As6s,As5h,As3d,"
+                              "2d2c:0.625,9c9d,AhKh,AcTc,5d3s,KhKd,AdKc")
+        assert "ok!" in u.cmd("set_range IP AsKc,AsKs,AsQs,AsQd,AsTs,AsTh,As9h,As9c,As6d,As5c,As3s,"
+                              "2d2c:0.5,9h9d,AdKs,Kd8d,Ah9s,6c6d,8c8s")
+        compare_strategies(paths, "partial card sums agree across two, three and four river payoffs", 2)
         assert "ok!" in u.cmd("set_range OOP 22+,AJs:0.4,AKo")
         assert "ok!" in u.cmd("set_range IP 22+,T9s:0.7,AQo")
 

@@ -123,30 +123,45 @@ kernel void update_values(TRAVERSAL_BUFFERS, device const uint2* iso [[buffer(9)
 
 // One lane sums the opponent hands holding one card, in hand order. Each
 // aligned uint4 holds four entries, with the hand in the low 16 bits.
+template <bool showdown, typename Sum, uint blocks, typename Reach, typename Entry>
+inline Sum add_card_blocks(device const PrefixEntry* input, Reach reach, threadgroup Entry* prefix,
+                           uint j, uint end, Sum sum) {
+  constexpr uint block = metal_card_batch, batch = blocks * block;
+  device const uint4* quads = reinterpret_cast<device const uint4*>(input + j);
+  uint4 words[blocks];
+  Sum weights[batch];
+#pragma clang loop unroll(full)
+  for (uint i = 0; i < blocks; ++i)
+    words[i] = showdown || !i || j + i * block < end ? quads[i] : uint4(0);
+#pragma clang loop unroll(full)
+  for (uint i = 0; i < batch; ++i) weights[i] = Sum(reach[words[i / block][i % block] & 0xffffu]);
+  // A showdown loads only blocks with at least one real hand. Padding
+  // in its last block repeats the final sum. Folds need just the total.
+#pragma clang loop unroll(full)
+  for (uint i = 0; i < batch; ++i) {
+    if ((showdown && i <= batch - block) || j + i < end) sum += weights[i];
+    uint slot = words[i / block][i % block] >> 16;
+    if constexpr (showdown) prefix[slot] = sum;
+  }
+  return sum;
+}
+
 template <bool showdown, typename Sum, typename Reach, typename Entry>
 Sum scan_card(device const BoardPrefixes& b, device const PrefixEntry* indices, Reach reach,
               threadgroup Entry* prefix, uint card) {
-  // The final showdown block may read padding. Slot zero never publishes a
-  // prefix. A fold uses its final sum, so it must stop at the real last hand.
-  constexpr uint block = metal_card_batch, batch = 2 * block;
+  constexpr uint block = metal_card_batch;
   uint span = b.start[card + 1];
   uint j = span & 0xffffu, end = j + (span >> 16);
   Sum sum = 0;
   if constexpr (showdown)
     if (j == end) prefix[first_card_prefix + card] = 0;
-  for (; j < end; j += batch) {
-    device const uint4* quads = reinterpret_cast<device const uint4*>(indices + b.index_offset + j);
-    uint4 words[2] = {quads[0], j + block < end ? quads[1] : uint4(0)};
-    Sum weights[batch];
-#pragma clang loop unroll(full)
-    for (uint i = 0; i < batch; ++i) weights[i] = Sum(reach[words[i / block][i % block] & 0xffffu]);
-#pragma clang loop unroll(full)
-    for (uint i = 0; i < batch; ++i) {
-      if (showdown || j + i < end) sum += weights[i];
-      uint slot = words[i / block][i % block] >> 16;
-      if (showdown && slot) prefix[slot] = sum;
-    }
-  }
+  device const PrefixEntry* input = indices + b.index_offset;
+  // A fold handles a missing second block with zeroes. A showdown
+  // needs a valid destination for every store, so take a lone block last.
+  constexpr uint second = showdown ? block : 0;
+  for (; j + second < end; j += 2 * block)
+    sum = add_card_blocks<showdown, Sum, 2>(input, reach, prefix, j, end, sum);
+  if (showdown && j < end) sum = add_card_blocks<showdown, Sum, 1>(input, reach, prefix, j, end, sum);
   return sum;
 }
 

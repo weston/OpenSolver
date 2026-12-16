@@ -3557,7 +3557,8 @@ def check_solve_device(exe):
                                f"river showdown scans match CPU with 256 and 257 live hands at step {steps}", steps)
         # Leave the last 32-hand scan just short, or give a new scan one
         # hand, with nonzero reach on the hand read by the padding (#771).
-        for stride, left, right in ((11, 95, 97), (8, 127, 129)):
+        # OpenCL and CUDA sum the spans separately through 32 hands (#801).
+        for stride, left, right in ((31, 32, 33), (11, 95, 97), (8, 127, 129)):
             for player, count in (("OOP", left), ("IP", right)):
                 hands = live[::stride][:count]
                 assert len(hands) == count
@@ -3574,6 +3575,14 @@ def check_solve_device(exe):
             compare_strategies([f"r:0:c:c:{card}" + path for card in ("5h", "2c", "As")
                                 for path in ("", ":c", ":c:b50:b240", ":b20:b65")],
                                f"empty and uneven final card spans match CPU with {first} first")
+
+        # A rounding error in a small card sum can change a response from
+        # a uniform strategy to a pure action. Isolate the first update (#801).
+        assert "ok!" in u.cmd("set_first_iteration_player IP")
+        assert "ok!" in u.cmd("set_avg_delay 1")
+        compare_strategies([f"r:0:c:c:{card}:c:b50" for card in ("2s", "Tc", "Kh")],
+                           "responses to a small bet match CPU on short river spans", 2)
+        assert "ok!" in u.cmd("set_avg_delay 0")
 
         # These river branches have two, three and four independent showdown
         # sums (#786). Exercise both narrow and wide ranges so Metal can use

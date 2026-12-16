@@ -3321,20 +3321,34 @@ def check_wide_ranges_gpu(exe):
 
         # Two iterations: both players' EVs, best responses and the exploitability, which a river pass computed wrong
         # would move; past a few, full ranges' near-indifferent hands make the devices' roundings drift apart.
-        def run(algorithm):
+        def run(algorithm, build):
             assert "ok!" in u.cmd("set_algorithm " + algorithm)
-            assert "ok!" in u.cmd("build_tree smart_rivers")
+            assert "ok!" in u.cmd(build)
             u.solver_msgs.clear()
             u.cmd("go 2 steps")
             u.cmd("wait_for_solver")
+            assert u.cmd("show_iters") == "2", u.solver_msgs
             return [float(line.split(": ")[1]) for line in u.cmd("calc_results").splitlines()
                     if line.split(":")[0] in ("EV OOP", "EV IP", "OOP's MES", "IP's MES", "Exploitable for")], \
                 list(u.solver_msgs)
 
-        gpu, cpu = run("v4_gpu"), run("auto")
-        check(["SOLVER: device gpu"] in gpu[1] and len(gpu[0]) == len(cpu[0]) == 5 and
-              all(abs(a - b) <= 1e-3 + 2e-4 * abs(b) for a, b in zip(gpu[0], cpu[0])),
-              f"full ranges, their river bets and raises fused on the GPU: the CPU's results ({gpu[0]} vs {cpu[0]})")
+        def compare(build, label):
+            gpu, cpu = run("v4_gpu", build), run("auto", build)
+            check(["SOLVER: device gpu"] in gpu[1] and len(gpu[0]) == len(cpu[0]) == 5 and
+                  all(abs(a - b) <= 1e-3 + 2e-4 * abs(b) for a, b in zip(gpu[0], cpu[0])),
+                  f"{label}: the CPU's results ({gpu[0]} vs {cpu[0]})")
+
+        compare("build_tree smart_rivers", "full ranges, their river bets and raises fused on the GPU")
+
+        # On this monotone flop the full ranges have 1,176 hands. The
+        # four river payoffs need two sweeps on a 32 KiB Metal device.
+        # IP can bet two sizes after a check. On the other turn line,
+        # OOP can raise two sizes, call or fold (#808).
+        for cmd in ("clear_lines", "set_board Ts6s3s", "set_pot 0 0 200", "set_isomorphism 1 1", "small_strats off",
+                    "add_line 0 0 0 0 0 150 400", "add_line 0 0 0 0 0 400",
+                    "add_line 0 0 50 50 50 100 200 400", "add_line 0 0 50 50 50 100 400"):
+            assert "ERROR" not in u.cmd(cmd), cmd
+        compare("build_tree", "full-range flop with two river bets and two raises")
     finally:
         u.close()
 

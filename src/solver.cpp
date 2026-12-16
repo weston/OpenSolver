@@ -182,21 +182,6 @@ void Solver::fold_value(const GNode& n, int p, const float* ro, float* out) cons
   for (int h = 0; h < Hp; ++h) out[h] *= pay;
 }
 
-// One 8-byte word per 6-byte SdEntry: with the entry fields at fixed little-endian offsets this
-// replaces the ldrh + ldrb + ldrb field loads with a single load in the hot loops below (-1.2%
-// wall on flop_srp_2, -2.7% flop_3bet, -3.5% deep, bit-identical results; #57). Callers must pass
-// only entries before the array's last one, so the 2-byte overread stays inside the vector.
-static_assert(std::endian::native == std::endian::little, "SdEntry word loading assumes little-endian");
-static inline uint64_t sd_word(const SdEntry* e) {
-  uint64_t w;
-  std::memcpy(&w, e, 8);
-  return w;
-}
-static inline int sd_w_idx(uint64_t w) { return static_cast<int>(w & 0xffff); }
-static inline int sd_w_c1(uint64_t w) { return static_cast<int>((w >> 16) & 0xff); }
-static inline int sd_w_c2(uint64_t w) { return static_cast<int>((w >> 24) & 0xff); }
-static inline int sd_w_same(uint64_t w) { return static_cast<int16_t>((w >> 32) & 0xffff); }
-
 #if PIO_SHOWDOWN_AVX512
 // AVX-512 form of the showdown kernel (#89): same values as showdown_board_scalar, bit for bit
 // (tests/test_solver.cpp compares the two on every board of several trees). It needs AVX-512F, BW
@@ -898,63 +883,58 @@ void showdown_board_scalar(const ShowdownBoard& sb, float W, float L, float T, i
   const SdEntry* pe = sb.ent[p].data();
   const SdEntry* oe = sb.ent[o].data();
   const int np = static_cast<int>(sb.ent[p].size());
+  const int no = static_cast<int>(sb.ent[o].size());
   const auto* gr = sb.groups[p].data();
   const int ng = static_cast<int>(sb.groups[p].size());
 
   // One pass in strength order (see ShowdownBoard::groups): cumulative opponent mass and per-card mass
   // give, for each of p's hands, the mass of strictly weaker (lt) and weaker-or-equal (le) opponents.
-  // The word-load loops stop one entry short and do a scalar tail so the 8-byte loads never overrun.
   ArenaScope sc;
   float* ltv = sc.a.alloc(static_cast<size_t>(np) * 2);
   float* lev = ltv + np;
   float cs[NUM_CARDS] = {0}, csf[NUM_CARDS] = {0};
   float cum = 0, cumf = 0;
-  if (fold) {  // the opponent-fold mass: same entry order as the AVX-512 kernel's opponent pass
-    const int no = static_cast<int>(sb.ent[o].size());
-    for (int j = 0; j < no; ++j) {
-      const SdEntry q = oe[j];
-      const float f = fold->xf[q.idx];
-      cumf += f;
-      csf[q.c1] += f;
-      csf[q.c2] += f;
+  // Consecutive hands often share their high card. As in the NEON batch,
+  // keep its sum in a register until the run ends. The low cards are
+  // distinct from it, so each card still sees its additions in order.
+  auto accumulate = [&](int j, int end, const float* reach, float& total, float* cards) {
+    while (j < end) {
+      const int hi = oe[j].c1;
+      float high = cards[hi];
+      do {
+        const SdEntry q = oe[j];
+        const float r = reach[q.idx];
+        total += r;
+        high += r;
+        cards[q.c2] += r;
+      } while (++j < end && oe[j].c1 == hi);
+      cards[hi] = high;
     }
+  };
+  // A hand with no showdown reach can still fold.
+  if (fold) accumulate(0, no, fold->xf, cumf, csf);
+
+  // Both rank sums are zero below the weakest live opponent.
+  int i0 = 0, j0 = 0, g = 0;
+  while (j0 < no && ro[oe[j0].idx] == 0.f) ++j0;
+  while (g < ng && gr[g].second <= j0) ++g;
+  if (g) i0 = gr[g - 1].first;
+  if (i0) {
+    std::fill_n(ltv, i0, 0.f);
+    std::fill_n(lev, i0, 0.f);
   }
-  int i0 = 0, j0 = 0;
-  for (int g = 0; g < ng; ++g) {
+  auto mass = [&](const SdEntry& q) { return cum - cs[q.c1] - cs[q.c2]; };
+  for (; g < ng; ++g) {
     const int i1 = gr[g].first, j1 = gr[g].second;
-    for (int i = i0; i + 1 < i1; ++i) {
-      const uint64_t w = sd_word(pe + i);
-      ltv[i] = cum - cs[sd_w_c1(w)] - cs[sd_w_c2(w)];
-    }
-    if (i0 < i1) {
-      const SdEntry q = pe[i1 - 1];
-      ltv[i1 - 1] = cum - cs[q.c1] - cs[q.c2];
-    }
-    for (int j = j0; j + 1 < j1; ++j) {
-      const uint64_t w = sd_word(oe + j);
-      const float r = ro[sd_w_idx(w)];
-      // About 55-60% of opponent reach is exactly zero at showdowns (measured on the bench
-      // trees). Adding zero changes nothing, so skipping is exact (bit-identical) and breaks
-      // the store-to-load chain through cs[] for those entries.
-      if (r == 0.0f) continue;
-      cum += r;
-      cs[sd_w_c1(w)] += r;
-      cs[sd_w_c2(w)] += r;
-    }
-    if (j0 < j1) {
-      const SdEntry q = oe[j1 - 1];
-      const float r = ro[q.idx];
-      cum += r;
-      cs[q.c1] += r;
-      cs[q.c2] += r;
-    }
-    for (int i = i0; i + 1 < i1; ++i) {
-      const uint64_t w = sd_word(pe + i);
-      lev[i] = cum - cs[sd_w_c1(w)] - cs[sd_w_c2(w)];
-    }
-    if (i0 < i1) {
-      const SdEntry q = pe[i1 - 1];
-      lev[i1 - 1] = cum - cs[q.c1] - cs[q.c2];
+    // Ignore leading hands with no reach. Without a live opponent at
+    // this strength the two rank queries give the same result (#788).
+    while (j0 < j1 && ro[oe[j0].idx] == 0.f) ++j0;
+    if (j0 == j1) {
+      for (int i = i0; i < i1; ++i) ltv[i] = lev[i] = mass(pe[i]);
+    } else {
+      for (int i = i0; i < i1; ++i) ltv[i] = mass(pe[i]);
+      accumulate(j0, j1, ro, cum, cs);
+      for (int i = i0; i < i1; ++i) lev[i] = mass(pe[i]);
     }
     i0 = i1;
     j0 = j1;
@@ -963,29 +943,19 @@ void showdown_board_scalar(const ShowdownBoard& sb, float W, float L, float T, i
   // value = W*lt + L*(compat - le) + T*(le - lt) = (W - T)*lt + (T - L)*le + L*compat; the identical combo
   // (equal strength, inside "le") is subtracted twice by inclusion-exclusion and added back once.
   const float a = W - T, b = T - L;
-  for (int i = 0; i + 1 < np; ++i) {
-    const uint64_t w = sd_word(pe + i);
-    const float sr = sd_w_same(w) >= 0 ? ro[sd_w_same(w)] : 0.0f;
+  // Select the address before the load for hands with no identical
+  // opponent combo. The same zero also serves the fold calculation.
+  const float zero = 0.f;
+  for (int i = 0; i < np; ++i) {
+    const SdEntry q = pe[i];
+    const int s = q.same;
+    const float sr = *(s >= 0 ? ro + s : &zero);
     const float le = lev[i] + sr;
-    const float compat = cum - cs[sd_w_c1(w)] - cs[sd_w_c2(w)] + sr;
-    out[sd_w_idx(w)] += a * ltv[i] + b * le + L * compat;
-    if (compat_out) compat_out[sd_w_idx(w)] = compat;
-    if (fold) {
-      const int s = sd_w_same(w);
-      const float fs = s >= 0 ? fold->xf[s] : 0.0f;
-      const float cf = cumf - csf[sd_w_c1(w)] - csf[sd_w_c2(w)] + fs;
-      out[sd_w_idx(w)] = std::fma(fold->pay, cf, out[sd_w_idx(w)]);
-    }
-  }
-  if (np > 0) {
-    const SdEntry q = pe[np - 1];
-    const float sr = q.same >= 0 ? ro[q.same] : 0.0f;
-    const float le = lev[np - 1] + sr;
-    const float compat = cum - cs[q.c1] - cs[q.c2] + sr;
-    out[q.idx] += a * ltv[np - 1] + b * le + L * compat;
+    const float compat = mass(q) + sr;
+    out[q.idx] += a * ltv[i] + b * le + L * compat;
     if (compat_out) compat_out[q.idx] = compat;
     if (fold) {
-      const float fs = q.same >= 0 ? fold->xf[q.same] : 0.0f;
+      const float fs = *(s >= 0 ? fold->xf + s : &zero);
       const float cf = cumf - csf[q.c1] - csf[q.c2] + fs;
       out[q.idx] = std::fma(fold->pay, cf, out[q.idx]);
     }

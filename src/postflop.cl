@@ -660,9 +660,9 @@ FN float update4(G RegretWord* regrets, G SumWord* sums, const IterationParams q
   return update_actions(regrets, sums, q, j, H, reach, 4, (const float*)&policy, (const float*)&cfv);
 }
 
-FN float3 round_reach(G const RiverRound* r, G const RegretWord* opp_r, float weight, uint j, uint O, bool leading,
-                      uint sw) {
-  if (r->kind == BetWithRaise) {
+FN float3 round_reach(G const RiverRound* r, RiverRoundKind kind, G const RegretWord* opp_r, float weight,
+                      uint j, uint O, bool leading, uint sw) {
+  if (kind == BetWithRaise) {
     if (leading) {
       const float3 response = raise_strategy(opp_r, r->storage[1] + j, O, sw);
       return weight * F3(response.x, response.y, 1.f);
@@ -672,7 +672,7 @@ FN float3 round_reach(G const RiverRound* r, G const RegretWord* opp_r, float we
     const float bet = weight * first.x;
     return F3(bet * response.x, bet, weight * first.y);
   }
-  if (r->kind == FinalRaise) {
+  if (kind == FinalRaise) {
     if (leading) {
       const float2 response = binary_strategy(opp_r, r->storage[1] + j, O, sw);
       return weight * F3(response.x, 1.f, response.y);
@@ -690,10 +690,11 @@ FN float3 round_reach(G const RiverRound* r, G const RegretWord* opp_r, float we
   return F3(weight * first.x, check * response.x, check);
 }
 
-FN float update_river_round(G const RiverRound* r, const IterationParams q, G RegretWord* regrets,
-                            G SumWord* sums, uint h, uint H, float reach, bool leading, float3 sd, float3 mass) {
+FN float update_river_round(G const RiverRound* r, RiverRoundKind kind, const IterationParams q,
+                            G RegretWord* regrets, G SumWord* sums, uint h, uint H, float reach,
+                            bool leading, float3 sd, float3 mass) {
   const uint p = q.p, sw = q.sqrt_regret_weights;
-  if (r->kind == BetWithRaise) {
+  if (kind == BetWithRaise) {
     if (leading) {
       const float2 first = binary_strategy(regrets, r->storage[0] + h, H, sw);
       const float2 response = binary_strategy(regrets, r->storage[2] + h, H, sw);
@@ -707,7 +708,7 @@ FN float update_river_round(G const RiverRound* r, const IterationParams q, G Re
     const float3 cfv = F3(sd.x + r->fold[0][p] * (mass.y - mass.x), sd.y, r->fold[1][p] * mass.y);
     return update3(regrets, sums, q, j, H, reach, policy, cfv) + sd.z;
   }
-  if (r->kind == FinalRaise) {
+  if (kind == FinalRaise) {
     if (leading) {
       const uint j = r->storage[0] + h;
       const float3 policy = raise_strategy(regrets, j, H, sw);
@@ -918,6 +919,7 @@ TWO_BET_KERNEL(river_two_bets_wide, 2, float2, F2S(0.f), river_prefixes_l2)
 
 // A whole river betting round in one pass, or a lead and a check-raise round below one decision
 // (paired): three showdown channels at once (prefix: 3 floats a slot) or one at a time.
+// read_paired_river_round packs a FinalRaise followed by a BetWithRaise.
 // Unroll the lead and check around the barriers (PoCL CBS can lose the first result in a loop).
 // Both assign h to the same work-item. Save the lead in its output slot until the check finishes,
 // avoiding another private array.
@@ -942,6 +944,7 @@ TWO_BET_KERNEL(river_two_bets_wide, 2, float2, F2S(0.f), river_prefixes_l2)
     _Pragma("unroll")                                                                                          \
     for (uint branch = 0; branch < (PAIRED ? 2u : 1u); ++branch) {                                             \
       G const RiverRound* r = branches + branch;                                                               \
+      const RiverRoundKind kind = PAIRED ? (branch ? BetWithRaise : FinalRaise) : r->kind;                     \
       float partial_mass[MAX_ROWS][3], partial_payoff[MAX_ROWS][3];                                            \
       for (uint base = 0; base < 3; base += N) {                                                               \
         for (uint o = tid; o < O; o += width) {                                                                \
@@ -950,7 +953,7 @@ TWO_BET_KERNEL(river_two_bets_wide, 2, float2, F2S(0.f), river_prefixes_l2)
             const float2 s = binary_strategy(regrets, root.storage + o, O, sw);                                \
             weight *= branch ? s.y : s.x;                                                                      \
           }                                                                                                    \
-          const float3 all = round_reach(r, regrets, weight, o, O, leading, sw);                               \
+          const float3 all = round_reach(r, kind, regrets, weight, o, O, leading, sw);                         \
           for (uint lane = 0; lane < N; ++lane) reaches[N * o + lane] = ((const float*)&all)[base + lane];    \
         }                                                                                                      \
         BARRIER();                                                                                             \
@@ -976,7 +979,7 @@ TWO_BET_KERNEL(river_two_bets_wide, 2, float2, F2S(0.f), river_prefixes_l2)
               F3(partial_payoff[h / width][0], partial_payoff[h / width][1], partial_payoff[h / width][2]);    \
           const float reach = hand_blocked(hero) ? 0.f : own[h];                                               \
           const float2 policy = PAIRED && !leading ? binary_strategy(regrets, root.storage + h, H, sw) : F2S(1.f); \
-          const float value = update_river_round(r, q, regrets, strategy_sums, h, H,                           \
+          const float value = update_river_round(r, kind, q, regrets, strategy_sums, h, H,                     \
                                                  reach * (branch ? policy.y : policy.x), leading, all_payoff, all_mass); \
           const uint index = root.value_row * q.stride + h;                                                    \
           if (!PAIRED || !branch) values[index] = value;                                                       \

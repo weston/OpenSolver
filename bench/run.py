@@ -223,6 +223,26 @@ def parse_results(out: str) -> tuple[list[tuple[float, float]], float]:
     return progress, progress[-1][1] if progress else float("nan")
 
 
+def starting_pot(script: str) -> float:
+    """Pot at the root build, including --pre-build overrides but excluding later schematic trees."""
+    pot = [0.0, 0.0, 0.0]
+    for line in script.splitlines():
+        words = line.split(maxsplit=4)
+        if not words:
+            continue
+        if words[0] in ("build_tree", "build_preflop_tree"):
+            break
+        if words[0] == "set_pot":
+            # UPI reads whole chips. A two-amount update leaves dead money in place.
+            for i, token in enumerate(words[1:4]):
+                digits = re.match(r"[+-]?[0-9]+", token)
+                value = float(digits[0]) if digits else 0.0
+                if not 0 <= value <= 65535:
+                    break
+                pot[i] = value
+    return sum(pot)
+
+
 def run_one(exe: str, name: str, threads: int, targets: tuple[float, ...],
             info_freq: int | str, max_seconds: int, extra: tuple[str, ...] = (),
             pre: tuple[str, ...] = (), timed: bool = False) -> dict:
@@ -244,8 +264,7 @@ def run_one(exe: str, name: str, threads: int, targets: tuple[float, ...],
     iters = int(m[-1]) if m else 0
 
     # First report at or below each target.
-    pot_line = next((line for line in script.splitlines() if line.startswith("set_pot ")), "")
-    pot = sum(float(x) for x in pot_line.split()[1:4]) or 1.0
+    pot = starting_pot(script)
     reached: dict[str, float | None] = {}
     for t in sorted(targets, reverse=True):
         hit = next((sec for sec, e in progress if e <= t * pot), None)

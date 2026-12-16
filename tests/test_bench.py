@@ -32,6 +32,13 @@ def main():
           [l for l in plain if not l.startswith("go")] == [l for l in timed if not l.startswith("go")],
           "--timed sends go <max-seconds> seconds, as before, and nothing else changes")
 
+    updated = bench.build_script("river", 2, 0.002, 5, 300, pre=("set_pot 0 0 40", "set_pot 5 10.5"))
+    check(bench.starting_pot(updated) == 55, "a partial pot override keeps the previous dead money")
+    empty = bench.build_script("river", 2, 0.002, 5, 300, pre=("set_pot 0 0 0",))
+    check(bench.starting_pot(empty) == 0, "an empty root pot gives a zero-chip target")
+    full = bench.build_script("preflop_full", 2, 0.002, 5, 300)
+    check(bench.starting_pot(full) == 15, "schematic postflop pots leave the preflop target alone")
+
     print("[bench reports]")
     # A stop can fall before the first report or between two reports. The
     # following calc_results gives the final value but no time to target.
@@ -57,6 +64,11 @@ def main():
     check(done["error"] is None and done["reached"]["0.002"] is not None and done["iterations"] > 0 and
           done["wall_seconds"] < 60,
           f"a plain go solves to the target and stops ({done['iterations']} iterations, {done['wall_seconds']} s)")
+    # The file sets 100 chips. With 200, the 0.2% threshold moves from 0.2 to 0.4 chips.
+    changed = bench.run_one(exe, "river", 2, (0.002,), 5, 300, pre=("set_algorithm auto", "set_pot 0 0 200"))
+    check(changed["error"] is None and changed["reached"]["0.002"] is not None and
+          changed["final_exploitability"] <= 0.4,
+          "a river solve reaches its target with an overridden starting pot")
     # deep to a target it cannot reach in a second: the cap is a stop, after which show_iters still answers
     start = time.monotonic()
     capped = bench.run_one(exe, "deep", 2, (1e-6,), 5, 1)

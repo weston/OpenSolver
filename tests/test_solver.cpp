@@ -594,6 +594,45 @@ static bool mem_accounting() {
   return ok;
 }
 
+// Leave the first and last strengths empty, and within some strengths put
+// all the live weight after a run of zeros (#788). Fold weights still
+// count on hands with zero showdown weight. Small integers keep the
+// direct sum over disjoint hands exact, including ties.
+static bool sparse_showdown_matches(const ShowdownBoard& sb, int p, int hp, int ho) {
+  const auto& groups = sb.groups[p];
+  const auto& opp = sb.ent[1 - p];
+  std::vector<float> reach(ho), fold(ho, 1.f), value(hp, 3.f), mass(hp);
+  for (size_t g = 1; g + 1 < groups.size(); ++g) {
+    if (g % 4 < 2) continue;
+    const int start = groups[g - 1].second, end = groups[g].second;
+    for (int j = start + (end - start) / 2; j < end; ++j) {
+      reach[opp[j].idx] = 1.f;
+      fold[opp[j].idx] = 0.f;
+    }
+  }
+  const SdFold f{fold.data(), 7.f};
+  showdown_board_scalar(sb, 5.f, -3.f, 1.f, p, reach.data(), value.data(), mass.data(), &f);
+  std::vector<float> empty(ho), fold_only(hp, 3.f);
+  showdown_board_scalar(sb, 5.f, -3.f, 1.f, p, empty.data(), fold_only.data(), nullptr, &f);
+  int i = 0, j0 = 0;
+  for (auto [i1, j1] : groups) {
+    for (; i < i1; ++i) {
+      const auto& h = sb.ent[p][i];
+      float calls = 0.f, folds = 3.f, compatible = 0.f;
+      for (int j = 0; j < static_cast<int>(opp.size()); ++j) {
+        const auto& q = opp[j];
+        if (q.c1 == h.c1 || q.c1 == h.c2 || q.c2 == h.c1 || q.c2 == h.c2) continue;
+        compatible += reach[q.idx];
+        calls += reach[q.idx] * (j < j0 ? 5.f : j < j1 ? 1.f : -3.f);
+        folds += fold[q.idx] * f.pay;
+      }
+      if (value[h.idx] != calls + folds || mass[h.idx] != compatible || fold_only[h.idx] != folds) return false;
+    }
+    j0 = j1;
+  }
+  return true;
+}
+
 // #89: the AVX-512 showdown kernel must reproduce the scalar one bit for bit. Every showdown board
 // of a river, a turn and a flop tree, both perspectives, with random reaches (some exact zeros, so
 // blocked and empty groups occur), random payoffs and a non-zero `out` to accumulate into.
@@ -611,7 +650,7 @@ static bool showdown_kernels_match() {
     return rng;
   };
   auto unit = [&] { return static_cast<float>(next() >> 40) / static_cast<float>(1 << 24); };
-  long boards = 0, bad = 0, bad_compat = 0;
+  long boards = 0, bad = 0, bad_compat = 0, bad_sparse = 0;
   for (const Spot& sp : spots) {
     GameConfig cfg;
     parse_cards(sp.board, cfg.board);
@@ -629,6 +668,7 @@ static bool showdown_kernels_match() {
     for (const ShowdownBoard& sb : g.showdowns) {
       for (int p = 0; p < 2; ++p) {
         const int Hp = g.num_hands(p), Ho = g.num_hands(1 - p);
+        bad_sparse += !sparse_showdown_matches(sb, p, Hp, Ho);
         std::vector<float> ro(Ho), a(Hp), b;
         for (float& x : ro) x = next() % 5 == 0 ? 0.0f : unit();
         for (float& x : a) x = 100 * unit() - 50;
@@ -685,7 +725,8 @@ static bool showdown_kernels_match() {
   }
   std::printf("[showdown] AVX-512 vs scalar kernel: %ld of %ld board/player pairs differ%s; %ld wrong compat values\n",
               bad, boards, PIO_SHOWDOWN_AVX512 ? "" : " (AVX-512 kernel not built: scalar only)", bad_compat);
-  return bad == 0 && bad_compat == 0 && boards > 0;
+  std::printf("[showdown] sparse reaches vs direct payoffs and masses: %ld of %ld differ\n", bad_sparse, boards);
+  return bad == 0 && bad_compat == 0 && bad_sparse == 0 && boards > 0;
 }
 
 // Solver::sums_above_river (the rough solve of prune_rare): the regrets everywhere and the strategy sums at the

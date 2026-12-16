@@ -1856,8 +1856,19 @@ struct RNode {
   uint8_t* flag;         // own: pruned (or null); opponent: used
   float* out;            // the node's value row (in the parent's rows, or the caller's)
 };
-struct RiverWork {
-  std::vector<RNode> nodes;
+struct ENode {
+  uint32_t ni;
+  bool own;
+  float* sigma;   // average strategy, A x H[actor]
+  float* cev;     // per action: on-policy value of the child (A x Hp)
+  float* cbr;     // per action: best-response value of the child (A x Hp)
+  uint8_t* kind;  // per action: 0 unused (opponent nodes only), 1 terminal (cbr = cev), 2 subtree
+  float* ev;
+  float* br;
+};
+template <class Node>
+struct RiverBatch {
+  std::vector<Node> nodes;
   std::vector<SdJob> jobs;
   std::vector<std::pair<float*, float>> scale;  // call_and_fold's fold rows: compat * pay
   const ShowdownBoard* sb = nullptr;
@@ -1871,7 +1882,24 @@ struct RiverWork {
     sb = nullptr;
   }
 };
+using RiverWork = RiverBatch<RNode>;
+struct EvbrWork : RiverBatch<ENode> {
+  std::vector<std::pair<uint32_t, float*>> shared_policies;
+
+  // A report can reuse each average policy in the other player's walk.
+  // The rows live in the caller's arena through both passes over the card.
+  const auto& policies(bool live = true) {
+    shared_policies.clear();
+    if (live) {
+      for (const auto& n : nodes) shared_policies.emplace_back(n.ni, n.sigma);
+      std::sort(shared_policies.begin(), shared_policies.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
+    return shared_policies;
+  }
+};
 thread_local RiverWork tl_rw;
+thread_local EvbrWork tl_ew;
 }  // namespace
 
 void Solver::river_down(uint32_t ni, int p, const float* rp, const float* ro, float* out) {
@@ -2223,12 +2251,18 @@ static void add_card(const GameTree& g, int p, const ChanceInfo& ci, size_t k, c
   }
 }
 
-static void average_cards(const GameTree& g, int p, const ChanceInfo& ci, const float* rows, float* out) {
+static void average_cards(const GameTree& g, int p, const ChanceInfo& ci, const float* rows, float* out,
+                          float* br = nullptr, int width = 0) {
   const int H = g.num_hands(p);
-  std::fill_n(out, H, 0.f);
-  for (size_t k = 0; k < ci.cards.size(); ++k) add_card(g, p, ci, k, rows + k * H, out);
+  if (!width) width = br ? 2 * H : H;
   const float inv = 1.f / float(ci.num_possible);
-  for (int h = 0; h < H; ++h) out[h] *= inv;
+  auto collect = [&](const float* src, float* dst) {
+    std::fill_n(dst, H, 0.f);
+    for (size_t k = 0; k < ci.cards.size(); ++k) add_card(g, p, ci, k, src + k * width, dst);
+    for (int h = 0; h < H; ++h) dst[h] *= inv;
+  };
+  collect(rows, out);
+  if (br) collect(rows + H, br);
 }
 
 // Note (#186): in the CFR walk, river subtrees are walked by Solver::river_cfr / river_down on builds
@@ -2893,7 +2927,7 @@ struct Solver::Deal {
   float* sum;
 };
 
-bool Solver::checkdown_rivers(int p, std::span<const Deal> rivers) const {
+bool Solver::checkdown_rivers(int p, std::span<const Deal> rivers, bool pair) const {
   auto terminal = [&](const Deal& d, int k) -> const GNode* {
     const GNode* n = &g_.nodes[d.node->first_child + uint32_t(k)];
     while (n->kind == ANodeKind::Decision && forced_action(*n)) n = &g_.nodes[n->first_child];
@@ -2905,8 +2939,9 @@ bool Solver::checkdown_rivers(int p, std::span<const Deal> rivers) const {
   // that line, with the same sequence of boards on all lines.
   const auto& ci = g_.chances[rivers.front().node->aux];
   const ShowdownBoard* boards[NUM_CARDS]{};
-  std::vector<SdJob> jobs;
+  std::vector<SdJob> jobs, other_jobs;
   jobs.reserve(rivers.size());
+  if (pair) other_jobs.reserve(rivers.size());
   for (const auto& d : rivers) {
     const auto& other = g_.chances[d.node->aux];
     if (!d.node->num_children || other.cards != ci.cards || other.iso != ci.iso) return false;
@@ -2920,15 +2955,22 @@ bool Solver::checkdown_rivers(int p, std::span<const Deal> rivers) const {
     }
     const auto& pay = g_.term_pay(*first);
     jobs.push_back({d.ro, pay.w[p], pay.l[p], pay.t[p], d.sum, nullptr, nullptr, 0});
+    if (pair) {
+      const int o = 1 - p;
+      float* out = d.sum + 2 * g_.num_hands(p);
+      other_jobs.push_back({d.rp, pay.w[o], pay.l[o], pay.t[o], out, nullptr, nullptr, 0});
+    }
   }
   checkdown_sums(g_, p, ci, boards, jobs);
+  if (pair) checkdown_sums(g_, 1 - p, ci, boards, other_jobs);
   return true;
 }
 
 // Each line has its own reaches, payoffs and strategy rows. Only the
 // showdown board is shared. Validate the group before updating any row.
-bool Solver::betting_rivers(int p, std::span<const Deal> lines) {
-  if (lines.size() < 2 || tl_rw.busy) return false;
+template <bool Report>
+bool Solver::betting_rivers(int p, std::span<const Deal> lines, bool pair) {
+  if (lines.size() < 2 || (Report ? tl_ew.busy : tl_rw.busy)) return false;
   const int Hp = g_.num_hands(p), Ho = g_.num_hands(1 - p);
   const auto& ci = g_.chances[lines.front().node->aux];
   for (const auto& d : lines) {
@@ -2938,42 +2980,73 @@ bool Solver::betting_rivers(int p, std::span<const Deal> lines) {
       if (g_.nodes[d.node->first_child + uint32_t(k)].kind != ANodeKind::Decision) return false;
   }
 
-  for (const auto& d : lines) std::fill_n(d.sum, Hp, 0.f);
+  const int width = Report ? 2 * (pair ? Hp + Ho : Hp) : Hp;
+  for (const auto& d : lines) std::fill_n(d.sum, width, 0.f);
   for (size_t k = 0; k < ci.cards.size(); ++k) {
     ArenaScope sc;
     const int card = ci.cards[k];
-    float* values = sc.a.alloc(lines.size() * Hp);
-    tl_rw.begin();
-    for (size_t j = 0; j < lines.size(); ++j) {
-      const auto& d = lines[j];
-      const uint32_t child = d.node->first_child + uint32_t(k);
-      const float* ro = deal_reach(sc.a, g_, 1 - p, card, d.ro);
-      const float* rp = deal_reach(sc.a, g_, p, card, d.rp);
-      float* out = values + j * Hp;
-      if (all_zero(ro, Ho)) {
-        std::fill_n(out, Hp, 0.f);
-        strategy_only(child, p, rp);
-      } else {
-        river_down(child, p, rp, ro, out);
+    float* values = sc.a.alloc(lines.size() * width);
+    if constexpr (Report) {
+      auto evaluate = [&](int player, int offset, RiverPolicies policies) {
+        const int H = g_.num_hands(player), O = g_.num_hands(1 - player);
+        tl_ew.begin();
+        for (size_t j = 0; j < lines.size(); ++j) {
+          const auto& d = lines[j];
+          const uint32_t child = d.node->first_child + uint32_t(k);
+          const float* ro = deal_reach(sc.a, g_, 1 - player, card, player == p ? d.ro : d.rp);
+          float* out = values + j * width + offset;
+          if (all_zero(ro, O)) std::fill_n(out, 2 * H, 0.f);
+          else river_evbr_down(child, player, ro, out, out + H, policies);
+        }
+        river_evbr_up(player);
+      };
+      evaluate(p, 0, {});
+      if (pair) evaluate(1 - p, 2 * Hp, tl_ew.policies());
+    } else {
+      tl_rw.begin();
+      for (size_t j = 0; j < lines.size(); ++j) {
+        const auto& d = lines[j];
+        const uint32_t child = d.node->first_child + uint32_t(k);
+        const float* ro = deal_reach(sc.a, g_, 1 - p, card, d.ro);
+        const float* rp = deal_reach(sc.a, g_, p, card, d.rp);
+        float* out = values + j * Hp;
+        if (all_zero(ro, Ho)) {
+          std::fill_n(out, Hp, 0.f);
+          strategy_only(child, p, rp);
+        } else {
+          river_down(child, p, rp, ro, out);
+        }
       }
+      river_up(p);
     }
-    river_up(p);
     for (size_t j = 0; j < lines.size(); ++j) {
-      float* out = values + j * Hp;
-      for (uint16_t h : g_.hands_with_card[p][card]) out[h] = 0.f;
-      add_card(g_, p, ci, k, out, lines[j].sum);
+      auto add = [&](int player, int offset) {
+        float* out = values + j * width + offset;
+        for (uint16_t h : g_.hands_with_card[player][card]) out[h] = 0.f;
+        add_card(g_, player, ci, k, out, lines[j].sum + offset);
+      };
+      add(p, 0);
+      if constexpr (Report) {
+        add(p, Hp);
+        if (pair) {
+          add(1 - p, 2 * Hp);
+          add(1 - p, 2 * Hp + Ho);
+        }
+      }
     }
   }
   const float inv = 1.f / float(ci.num_possible);
   for (const auto& d : lines)
-    for (int h = 0; h < Hp; ++h) d.sum[h] *= inv;
+    for (int h = 0; h < width; ++h) d.sum[h] *= inv;
   return true;
 }
 
 // Group short river subtrees across betting histories on the same turn.
-// With an own reach, a worker can finish the turn too. A report needs only
-// the values of the forced checkdowns, which have no rows to update (#567).
-std::vector<const float*> Solver::prepare_deals(int p, bool average, const float* own) {
+// A worker finishes the turn too when both reaches are available. A report
+// uses the same deals but carries two values and never changes a strategy.
+std::vector<const float*> Solver::prepare_deals(int p, bool average, const float* own,
+                                               std::vector<const float*>* other) {
+  if (other) other->clear();
   if (!batch_river_lines || river_batch || subtrees || g_.lazy || g_.cfg.preflop ||
       g_.cfg.collapse_checkdowns || g_.root_board_len() != 3 || g_.chances.empty()) return {};
   const int o = 1 - p, Hp = g_.num_hands(p), Ho = g_.num_hands(o);
@@ -2981,7 +3054,8 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
   // holds one board's action rows until the entire batch is backed up.
   constexpr size_t budget = size_t(1) << 22, max_actions = 128, min_checks = 3;
   const size_t count = g_.chances.size();
-  if (!Hp || !Ho || count * (Hp + Ho) > budget) return {};
+  int width = average ? 2 * Hp : Hp;
+  if (!Hp || !Ho || count * (width + Ho) > budget) return {};
   size_t checks = 0, bets = 0, turn_deals = 0, actions = 0;
   std::vector<uint8_t> forced(g_.anodes.size());
   for (const auto* a : g_.anodes) {
@@ -2996,12 +3070,19 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
       ++bets;
     }
   }
-  const bool group = own && !average && (bets >= 2 || checks >= min_checks) && actions <= max_actions &&
-                     count * (2 * Hp + Ho) + turn_deals * (NUM_CARDS - 3) * Hp <= budget;
+  auto fits = [&](int row) {
+    return count * (row + Hp + Ho) + turn_deals * (NUM_CARDS - 3) * row <= budget;
+  };
+  const bool group = own && (!average || g_.incentives.empty()) && (bets >= 2 || checks >= min_checks) &&
+                     actions <= max_actions && fits(width);
   if (!group && checks < min_checks) return {};
   if (group && all_zero(g_.init_reach[o].data(), Ho)) return {};
 
-  float* sums = arena().alloc(count * Hp);
+  // Both players use the same average policies. An action with zero
+  // probability for one player may still be in that player's best response.
+  const bool pair = group && average && other && fits(2 * (Hp + Ho));
+  if (pair) width += 2 * Ho;
+  float* sums = arena().alloc(count * width);
   ArenaScope scratch;
   float* reaches = scratch.a.alloc(count * Ho);
   float* ours = group ? scratch.a.alloc(count * Hp) : nullptr;
@@ -3016,14 +3097,14 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
       std::copy_n(ro, Ho, copy);
       float* mine = group ? ours + size_t(n.aux) * Hp : nullptr;
       if (group) std::copy_n(rp, Hp, mine);
-      dst.push_back({&n, copy, mine, sums + size_t(n.aux) * Hp});
+      dst.push_back({&n, copy, mine, sums + size_t(n.aux) * width});
       return;
     }
     if (n.kind != ANodeKind::Decision) return;
     ArenaScope sc;
     const bool us = n.player == p;
     const int H = us ? Hp : Ho;
-    const bool prune = group && us && can_prune(n);
+    const bool prune = group && !average && us && can_prune(n);
     float* sigma = nullptr;
     if (prune || ((group || !us) && n.num_children > 1)) {
       sigma = sc.a.alloc(size_t(n.num_children) * H);
@@ -3043,7 +3124,7 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
         for (int h = 0; h < H; ++h) row[h] = src[h] * row[h];
         if (us) mine = row;
         else {
-          if (group && all_zero(row, Ho)) continue;
+          if (group && !pair && all_zero(row, Ho)) continue;
           opp = row;
         }
       }
@@ -3058,10 +3139,11 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
     if (g_.chances[d.node->aux].cards != cards) return {};
 
   std::vector<const float*> ready(count);
+  if (pair) other->assign(count, nullptr);
 
   // Turn cards have disjoint subtrees. Finish each on the same worker
   // that just filled its river values, then reduce the cards in order.
-  float* results = group ? scratch.a.alloc(turns.size() * cards.size() * Hp) : nullptr;
+  float* results = group ? scratch.a.alloc(turns.size() * cards.size() * width) : nullptr;
   auto turn = [&](int t) {
     ArenaScope sc;
     const int card = cards[t];
@@ -3076,10 +3158,10 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
       if (group) {
         ro = deal_reach(sc.a, g_, o, card, d.ro);
         rp = deal_reach(sc.a, g_, p, card, d.rp);
-        float* out = results + (j * cards.size() + t) * Hp;
-        if (all_zero(ro, Ho)) {
-          std::fill_n(out, Hp, 0.f);
-          strategy_only(child, p, rp, true);
+        float* out = results + (j * cards.size() + t) * width;
+        if (!pair && all_zero(ro, Ho)) {
+          std::fill_n(out, width, 0.f);
+          if (!average) strategy_only(child, p, rp, true);
           continue;
         }
         roots.push_back({d.node, ro, rp, out});
@@ -3092,17 +3174,44 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
     const auto split = checks >= min_checks ? std::partition(rivers.begin(), rivers.end(), is_checkdown)
                                             : rivers.begin();
     const std::span<const Deal> decisions(split, rivers.end());
-    if (betting_rivers(p, decisions))
+    if (average ? betting_rivers<true>(p, decisions, pair) : betting_rivers<false>(p, decisions, false))
       for (const auto& d : decisions) ready[d.node->aux] = d.sum;
     const std::span<const Deal> checkdowns(rivers.begin(), split);
-    if (checkdowns.size() >= min_checks && checkdown_rivers(p, checkdowns))
-      for (const auto& d : checkdowns) ready[d.node->aux] = d.sum;
+    if (checkdowns.size() >= min_checks && checkdown_rivers(p, checkdowns, pair))
+      for (const auto& d : checkdowns) {
+        if (average) std::copy_n(d.sum, Hp, d.sum + Hp);
+        if (pair) std::copy_n(d.sum + 2 * Hp, Ho, d.sum + 2 * Hp + Ho);
+        ready[d.node->aux] = d.sum;
+      }
     if (!group) return;
-    for (const auto& d : roots) {
-      walk_t<Walk::CFR>(d.node->first_child + uint32_t(t), p, d.rp, d.ro, d.sum, ready.data());
-      for (uint16_t h : g_.hands_with_card[p][card]) d.sum[h] = 0.f;
+    if (pair)
+      for (const auto& d : rivers)
+        if (ready[d.node->aux]) (*other)[d.node->aux] = d.sum + 2 * Hp;
+    auto finish = [&](int player, int offset, const float* const* rows) {
+      const int H = g_.num_hands(player), O = g_.num_hands(1 - player);
+      RiverReports report;
+      report.prepared = rows;
+      for (const auto& d : roots) {
+        const uint32_t child = d.node->first_child + uint32_t(t);
+        float* out = d.sum + offset;
+        const float* rp = player == p ? d.rp : d.ro;
+        const float* ro = player == p ? d.ro : d.rp;
+        if (average) {
+          if (pair && all_zero(ro, O)) std::fill_n(out, 2 * H, 0.f);
+          else walk_evbr(child, player, rp, ro, out, out + H, &report);
+        } else walk_t<Walk::CFR>(child, player, rp, ro, out, rows);
+        for (uint16_t h : g_.hands_with_card[player][card]) {
+          out[h] = 0.f;
+          if (average) out[H + h] = 0.f;
+        }
+      }
+    };
+    finish(p, 0, ready.data());
+    if (pair) finish(o, 2 * Hp, other->data());
+    for (const auto& d : rivers) {
+      ready[d.node->aux] = nullptr;
+      if (pair) (*other)[d.node->aux] = nullptr;
     }
-    for (const auto& d : rivers) ready[d.node->aux] = nullptr;
   };
   const int K = static_cast<int>(cards.size());
   if (parallel && K > 1) pool().parallel_for(K, turn);
@@ -3111,7 +3220,13 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
   if (group) {
     for (size_t j = 0; j < turns.size(); ++j) {
       const auto& d = turns[j];
-      average_cards(g_, p, g_.chances[d.node->aux], results + j * cards.size() * Hp, d.sum);
+      const float* src = results + j * cards.size() * width;
+      average_cards(g_, p, g_.chances[d.node->aux], src, d.sum, average ? d.sum + Hp : nullptr, width);
+      if (pair) {
+        float* out = d.sum + 2 * Hp;
+        average_cards(g_, o, g_.chances[d.node->aux], src + 2 * Hp, out, out + Ho, width);
+        (*other)[d.node->aux] = out;
+      }
       ready[d.node->aux] = d.sum;
     }
   }
@@ -3364,28 +3479,6 @@ void Solver::iterate_subtree(uint32_t ni, int t, const float* r0, const float* r
 // top-down, every showdown of the subtree in one batched kernel call (a terminal's value is the same
 // for the on-policy and the best-response halves), then on-policy values and best responses bottom-up.
 // Same operations in the same order as walk_evbr, so bit-identical; test_solver checks it.
-namespace {
-struct ENode {
-  uint32_t ni;
-  bool own;
-  float* sigma;   // average strategy, A x H[actor]
-  float* cev;     // per action: on-policy value of the child (A x Hp)
-  float* cbr;     // per action: best-response value of the child (A x Hp)
-  uint8_t* kind;  // per action: 0 unused (opponent nodes only), 1 terminal (cbr = cev), 2 subtree
-  float* ev;
-  float* br;
-};
-struct EvbrWork {
-  std::vector<ENode> nodes;
-  std::vector<std::pair<uint32_t, float*>> shared_policies;
-  std::vector<SdJob> jobs;
-  std::vector<std::pair<float*, float>> scale;
-  const ShowdownBoard* sb = nullptr;
-  bool busy = false;
-};
-thread_local EvbrWork tl_ew;
-}  // namespace
-
 void Solver::river_evbr_down(uint32_t ni, int p, const float* ro, float* ev, float* br, RiverPolicies policies) {
   EvbrWork& w = tl_ew;
   Arena& ar = arena();
@@ -3513,13 +3606,13 @@ void Solver::river_evbr_down(uint32_t ni, int p, const float* ro, float* ev, flo
 }
 
 void Solver::river_evbr(uint32_t root, int p, const float* ro, float* ev, float* br, RiverPolicies policies) {
-  EvbrWork& w = tl_ew;
-  w.busy = true;
-  w.nodes.clear();
-  w.jobs.clear();
-  w.scale.clear();
-  w.sb = nullptr;
+  tl_ew.begin();
   river_evbr_down(root, p, ro, ev, br, policies);
+  river_evbr_up(p);
+}
+
+void Solver::river_evbr_up(int p) {
+  EvbrWork& w = tl_ew;
   if (!w.jobs.empty()) showdown_batch(*w.sb, p, static_cast<int>(w.jobs.size()), w.jobs.data(), g_.num_hands(1 - p));
   const int Hp = g_.num_hands(p);
   for (auto& [row, pay] : w.scale)
@@ -3605,9 +3698,10 @@ void Solver::walk_evbr(uint32_t ni, int p, const float* rp, const float* ro, flo
         flop_deal(n, ci, Walk::BestResponse, p, rp, ro, br);
         return;
       }
-      if (reports && !reports->checkdowns.empty() && reports->checkdowns[n.aux]) {
-        std::copy_n(reports->checkdowns[n.aux], Hp, ev);
-        std::copy_n(ev, Hp, br);
+      if (reports && reports->prepared && reports->prepared[n.aux]) {
+        const float* row = reports->prepared[n.aux];
+        std::copy_n(row, Hp, ev);
+        std::copy_n(row + Hp, Hp, br);
         return;
       }
       const bool river_deal = reports && !reports->ready.empty() && n.board_len == 4;
@@ -3661,13 +3755,7 @@ void Solver::walk_evbr(uint32_t ni, int p, const float* rp, const float* ro, flo
           auto* dest = ip_children + size_t(k) * 2 * Ho;
           if (all_zero(rp2, Hp)) std::fill_n(dest, 2 * Ho, 0.0f);
           else if (batched) {
-            tl_ew.shared_policies.clear();
-            if (live) {
-              for (const auto& entry : tl_ew.nodes) tl_ew.shared_policies.emplace_back(entry.ni, entry.sigma);
-              std::sort(tl_ew.shared_policies.begin(), tl_ew.shared_policies.end(),
-                        [](const auto& a, const auto& b) { return a.first < b.first; });
-            }
-            river_evbr(child, o, rp2, dest, dest + Ho, tl_ew.shared_policies);
+            river_evbr(child, o, rp2, dest, dest + Ho, tl_ew.policies(live));
           } else walk_evbr(child, o, ro2, rp2, dest, dest + Ho);
           for (uint16_t h : g_.hands_with_card[o][card]) dest[h] = dest[Ho + h] = 0.0f;
         }
@@ -3678,25 +3766,9 @@ void Solver::walk_evbr(uint32_t ni, int p, const float* rp, const float* ro, flo
       } else {
         for (int k = 0; k < K; ++k) task(k);
       }
-      const float inv = 1.0f / static_cast<float>(ci.num_possible);
-      auto collect = [&](int player, int hands, const float* rows, float* ev, float* br) {
-        for (int half = 0; half < 2; ++half) {
-          float* out = half ? br : ev;
-          std::memset(out, 0, sizeof(float) * hands);
-          for (int k = 0; k < K; ++k) {
-            const float* rk = rows + static_cast<size_t>(k) * 2 * hands + static_cast<size_t>(half) * hands;
-            for (int h = 0; h < hands; ++h) out[h] += rk[h];
-            for (auto& cp : ci.iso[k]) {
-              const uint16_t* ph = g_.perm_hand[player][PERM_INV[cp.second]].data();
-              for (int h = 0; h < hands; ++h) out[h] += rk[ph[h]];
-            }
-          }
-          for (int h = 0; h < hands; ++h) out[h] *= inv;
-        }
-      };
-      collect(p, Hp, res, ev, br);
+      average_cards(g_, p, ci, res, ev, br);
       if (evaluate_ip) {
-        collect(o, Ho, ip_children, ip_values, ip_values + Ho);
+        average_cards(g_, o, ci, ip_children, ip_values, ip_values + Ho);
         reports->ready[n.aux] = 1;
       }
       return;
@@ -3752,7 +3824,7 @@ void Solver::walk_evbr(uint32_t ni, int p, const float* rp, const float* ro, flo
       for (int h = 0; h < Hp; ++h) rp2[h] = rp[h] * sa[h];
       walk_evbr(ci, p, rp2, ro, ea, ba, reports);
     };
-    run_actions(n, A, act);
+    run_actions(n, A, act, reports && reports->prepared);
     if (n.flags & GF_INCENTIVES) {
       add_incentives(ni, p, ro, cev);
       add_incentives(ni, p, ro, cbr);
@@ -3854,7 +3926,7 @@ void Solver::walk_evbr(uint32_t ni, int p, const float* rp, const float* ro, flo
     walk_evbr(ci, p, rp, ro2, ea, ba, reports);
     used[a] = 1;
   };
-  run_actions(n, A, act);
+  run_actions(n, A, act, reports && reports->prepared);
   std::memset(ev, 0, sizeof(float) * Hp);
   std::memset(br, 0, sizeof(float) * Hp);
   for (int a = 0; a < A; ++a) {
@@ -3914,6 +3986,8 @@ RootStats Solver::root_stats() {
     bool& flag;
     ~CheckOff() { flag = false; }
   } check_off{hybrid_check_};
+  ArenaScope prepared_rows;
+  std::vector<const float*> ip_rows;
   RiverReports rivers;
   const bool pair_reports = river_batch && !subtrees && !write_best_response && g_.incentives.empty() &&
                             g_.root_board_len() >= 3 && !g_.chances.empty();
@@ -3922,6 +3996,14 @@ RootStats Solver::root_stats() {
     rivers.values.resize(g_.chances.size() * 2 * g_.num_hands(1));
   }
   for (int p = 0; p < 2; ++p) {
+    // Paired rows must outlive the first walk. Otherwise release them
+    // before preparing the second player's report.
+    if (p && ip_rows.empty()) prepared_rows.a.reset(prepared_rows.m);
+    std::vector<const float*> prepared;
+    if (!write_best_response) {
+      if (!ip_rows.empty()) prepared.swap(ip_rows);
+      else prepared = prepare_deals(p, true, g_.init_reach[p].data(), p ? nullptr : &ip_rows);
+    }
     ArenaScope sc;
     int Hp = g_.num_hands(p);
     float* out = sc.a.alloc(Hp);
@@ -3932,8 +4014,8 @@ RootStats Solver::root_stats() {
       walk_t<Walk::Evaluate>(0, p, rp, ro, out);
       walk_t<Walk::BestResponse>(0, p, rp, ro, br);
     } else {
-      rivers.checkdowns = prepare_deals(p, true);
-      walk_evbr(0, p, rp, ro, out, br, pair_reports || !rivers.checkdowns.empty() ? &rivers : nullptr);
+      rivers.prepared = prepared.empty() ? nullptr : prepared.data();
+      walk_evbr(0, p, rp, ro, out, br, pair_reports || rivers.prepared ? &rivers : nullptr);
     }
     double s = 0;
     for (int h = 0; h < Hp; ++h) s += static_cast<double>(rp[h]) * out[h];

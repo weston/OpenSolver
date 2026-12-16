@@ -398,6 +398,11 @@ class Solver {
     return false;
 #endif
   }
+  // When the individual river subtrees have too few showdowns to fill a batch,
+  // lines with only checks left can still share a scan of each board (#790).
+  bool batch_checkdowns = PIO_SHOWDOWN_NEON || PIO_SHOWDOWN_AVX2;
+  // Per-pass values by chance index. The rows live in the caller's arena.
+  std::vector<const float*> checkdown_values(int p, bool average) const;
   // Strategy sums at flop and turn decisions only. For a solve whose average strategy is read only above
   // the river (Upi::rare_turn_lines' rough solve): the sums never feed the regrets, so the regrets and the
   // flop and turn sums are what they would be with every sum kept, for less memory traffic.
@@ -463,13 +468,17 @@ class Solver {
   double root_matchups() const;
 
  private:
-  struct PairedRiverReports {
+  // A report either uses both players' batches in its first walk (ready,
+  // values), or one player's forced checkdowns at a time.
+  struct RiverReports {
+    std::vector<const float*> checkdowns;
     std::vector<uint8_t> ready;
     ZVec<float> values;
   };
 
   template <Walk M>
-  void walk_t(uint32_t ni, int p, const float* rp, const float* ro, float* out);
+  void walk_t(uint32_t ni, int p, const float* rp, const float* ro, float* out,
+              const float* const* checkdowns = nullptr);
   template <typename F>
   void run_actions(const GNode& n, int A, F& act);
   void strategy_only(uint32_t ni, int p, const float* rp);
@@ -493,7 +502,7 @@ class Solver {
   // Evaluate and BestResponse in one traversal (root_stats): ev = on-policy values, br = best
   // response values, both for player p against the opponent's average strategy.
   void walk_evbr(uint32_t ni, int p, const float* rp, const float* ro, float* ev, float* br,
-                 PairedRiverReports* paired = nullptr);
+                 RiverReports* reports = nullptr);
   void fold_value(const GNode& n, int p, const float* ro, float* out) const;
   void showdown_board(const ShowdownBoard& sb, float W, float L, float T, int p, const float* ro, float* out,
                       float* compat = nullptr, const SdFold* fold = nullptr) const;

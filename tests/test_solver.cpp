@@ -2158,6 +2158,89 @@ static bool showdown_job_order(const GameTree& g) {
   return true;
 }
 
+// Several lines check down on the same cards. One has live betting on
+// the river. Compare the whole solve with and without grouping (#790).
+static bool checkdown_batches_match() {
+  GameConfig cfg;
+  parse_cards("Qs8d7s", cfg.board);
+  std::string err;
+  if (!parse_range("AA:0.75,KQs,AKs,8h8c", cfg.range[0], err) ||
+      !parse_range("JJ,ATs:0.4,9h9c,AdKs", cfg.range[1], err)) return false;
+  cfg.pot[2] = 60;
+  cfg.eff_stack = 240;
+  cfg.lines.add = {{0, 0, 0, 0, 50}, {0, 20, 20, 60, 60}, {20, 20, 20, 60, 60},
+                   {0, 40, 40, 120, 120}, {40, 40, 120, 120}};
+  for (int mode = 0; mode < 3; ++mode) {
+    cfg.iso_flop = mode != 1;
+    // Cross the 16-lane batch boundary in the compact case.
+    if (mode == 2)
+      for (int size = 60; size <= 160; size += 10) cfg.lines.add.push_back({size, size});
+    GameTree a, b;
+    for (auto* g : {&a, &b}) {
+      if (!g->build(cfg, err, false)) return false;
+      g->compressed = mode > 0;
+      g->select_rows(mode == 2);
+      g->allocate_storage();
+    }
+    Solver plain(a), batch(b);
+    plain.river_batch = batch.river_batch = false;
+    plain.batch_checkdowns = false;
+    batch.batch_checkdowns = true;
+    plain.parallel = false;
+    batch.parallel = mode != 1;
+    uint32_t edited = 0, deal = 0;
+    {
+      ArenaScope sc;
+      const auto rows = batch.checkdown_values(0, false);
+      int grouped = 0, ordinary = 0;
+      for (const auto& n : b.nodes) {
+        if (n.kind != ANodeKind::Chance || n.board_len != 4) continue;
+        if (rows.empty() || !rows[n.aux]) ++ordinary;
+        else {
+          ++grouped;
+          deal = n.aux;
+          edited = n.first_child + n.num_children - 1;
+        }
+      }
+      if (grouped < 3 || !ordinary || b.nodes[edited].num_children != 1) return false;
+    }
+    for (int t = 1; t <= 21; ++t) {
+      if (t == 5) {
+        PayoffModel pm;
+        pm.rake_frac = 0.052;
+        pm.rake_cap = 7;
+        a.set_payoff(pm);
+        b.set_payoff(pm);
+      }
+      // An edit on the last card must still affect the best response report.
+      if (t == 10) {
+        for (auto* g : {&a, &b}) {
+          g->nodes[edited].flags |= GF_INCENTIVES;
+          g->incentives[edited] = {17.f};
+        }
+        ArenaScope sc;
+        const auto rows = batch.checkdown_values(1, true);
+        if (!rows.empty() && rows[deal]) return false;
+      }
+      plain.iterate(t, t % 2);
+      batch.iterate(t, t % 2);
+      if (!same_bytes(a.regrets, b.regrets) || !same_bytes(a.strat, b.strat) ||
+          !same_bytes(a.regrets_q, b.regrets_q) || !same_bytes(a.strat_q, b.strat_q) ||
+          !same_bytes(a.rscale, b.rscale) || !same_bytes(a.sscale, b.sscale)) {
+        std::printf("[checkdowns] updates differ at step %d, storage mode %d\n", t, mode);
+        return false;
+      }
+      if (t == 1 || t == 5 || t == 10 || t == 21) {
+        const auto x = plain.root_stats(), y = batch.root_stats();
+        for (int p = 0; p < 2; ++p)
+          if (x.ev[p] != y.ev[p] || x.mes[p] != y.mes[p]) return false;
+      }
+    }
+  }
+  std::puts("[checkdowns] grouped and ordinary river deals agree on all three layouts");
+  return true;
+}
+
 // #186: the two-phase river walk (river_cfr) must reproduce walk_t exactly: same regrets and
 // strategy sums, bit for bit, after many iterations with pruning, fold pairing, the opponent's fused
 // fold and all-in tables in play. Forced on here so scalar builds test the walk logic too.
@@ -2515,6 +2598,7 @@ int main(int argc, char** argv) {
   fails += !flop_subset_one_weight();
   fails += !reach_digits_sums();
   fails += !preflop_runout_tables();
+  fails += !checkdown_batches_match();
   fails += !river_batch_matches();
   fails += !river_reach_rows();
   fails += !checkdowns_collapse();

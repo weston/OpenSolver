@@ -918,6 +918,9 @@ TWO_BET_KERNEL(river_two_bets_wide, 2, float2, F2S(0.f), river_prefixes_l2)
 
 // A whole river betting round in one pass, or a lead and a check-raise round below one decision
 // (paired): three showdown channels at once (prefix: 3 floats a slot) or one at a time.
+// Unroll the lead and check around the barriers (PoCL CBS can lose the first result in a loop).
+// Both assign h to the same work-item. Save the lead in its output slot until the check finishes,
+// avoiding another private array.
 #define RIVER_ROUND_KERNEL(NAME, PAIRED, RECORD, BRANCHES, N, T, ZERO, PREFIXES)                               \
   KERNEL void NAME(TRAVERSAL_ARGS, TABLE_ARGS, G const RECORD* rounds SCRATCH_PARAM) {                        \
     SCRATCH_DECL                                                                                               \
@@ -935,8 +938,8 @@ TWO_BET_KERNEL(river_two_bets_wide, 2, float2, F2S(0.f), river_prefixes_l2)
     G const float* own = (p ? ip_reach : oop_reach) + PICK(root.reach_offset, p);                              \
     const bool leading = PAIRED ? root.actor != p : root.actor == p;                                           \
     L float* reaches = prefix + N * b->prefix_count;                                                           \
-    float lead_values[MAX_ROWS];                                                                               \
     load_starts(b, starts);                                                                                    \
+    _Pragma("unroll")                                                                                          \
     for (uint branch = 0; branch < (PAIRED ? 2u : 1u); ++branch) {                                             \
       G const RiverRound* r = branches + branch;                                                               \
       float partial_mass[MAX_ROWS][3], partial_payoff[MAX_ROWS][3];                                            \
@@ -975,11 +978,11 @@ TWO_BET_KERNEL(river_two_bets_wide, 2, float2, F2S(0.f), river_prefixes_l2)
           const float2 policy = PAIRED && !leading ? binary_strategy(regrets, root.storage + h, H, sw) : F2S(1.f); \
           const float value = update_river_round(r, q, regrets, strategy_sums, h, H,                           \
                                                  reach * (branch ? policy.y : policy.x), leading, all_payoff, all_mass); \
-          if (!PAIRED) values[root.value_row * q.stride + h] = value;                                          \
-          else if (!branch) lead_values[h / width] = value;                                                    \
+          const uint index = root.value_row * q.stride + h;                                                    \
+          if (!PAIRED || !branch) values[index] = value;                                                       \
           else {                                                                                               \
-            const float2 children = F2(lead_values[h / width], value);                                         \
-            values[root.value_row * q.stride + h] =                                                            \
+            const float2 children = F2(values[index], value);                                                  \
+            values[index] =                                                                                    \
                 !leading ? update2(regrets, strategy_sums, q, root.storage + h, H, reach, policy, children)    \
                          : children.x + children.y;                                                            \
           }                                                                                                    \

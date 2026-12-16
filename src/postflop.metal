@@ -716,8 +716,11 @@ void solve_river_rounds(device const RiverRound* branches, device const Traversa
   device const RegretWord* opp_r = q.phase ? regrets : old_r;
   threadgroup Entry* reaches = prefix + b.prefix_count;
   constexpr uint max_rows = (1326 + 127) / 128;
-  float lead_values[max_rows];
+  // Unroll the lead and check so each uses a constant policy component.
+  // Both assign h to the same thread. Save the lead in its output slot
+  // until the check finishes, avoiding another per-thread array.
   constexpr uint branch_count = paired ? 2 : 1;
+#pragma clang loop unroll(full)
   for (uint branch = 0; branch < branch_count; ++branch) {
     device const RiverRound& r = branches[branch];
     float3 partial_mass[max_rows], partial_payoff[max_rows];
@@ -761,11 +764,12 @@ void solve_river_rounds(device const RiverRound* branches, device const Traversa
         float2 policy = paired && !leading ? binary_strategy(old_r, root.storage + h, H) : float2(1.f);
         float value = update_river_round(r, q, old_r, old_s, regrets, sums, h, H, reach * policy[branch],
                                          leading, all_payoff, all_mass);
-        if constexpr (!paired) values[root.value_row * q.stride + h] = value;
-        else if (!branch) lead_values[h / width] = value;
-        else {
-          float2 children = {lead_values[h / width], value};
-          values[root.value_row * q.stride + h] = !leading
+        const uint index = root.value_row * q.stride + h;
+        if (!paired || !branch) {
+          values[index] = value;
+        } else {
+          float2 children = {values[index], value};
+          values[index] = !leading
               ? update_actions<2>(regrets, sums, old_r, old_s, q, root.storage + h, H, reach, policy, children)
               : children.x + children.y;
         }

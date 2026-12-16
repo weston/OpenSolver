@@ -396,7 +396,14 @@ class GameTree {
   void select_rows(bool compact);
   // Offset of a node's rows in regrets_q / strat_q.
   uint64_t qo(const GNode& n) const { return compact_rows ? qoff[n.aux] : n.storage; }
-  const uint16_t* keep_of(const GNode& n) const { return n.pad ? keep_sets[n.pad - 1].keep[n.player].data() : nullptr; }
+  // Null selects full rows. A compact row can keep no hands at all,
+  // in which case vector::data() may be null too. Its length stays zero.
+  const uint16_t* keep_of(const GNode& n) const {
+    if (!n.pad) return nullptr;
+    const auto& keep = keep_sets[n.pad - 1].keep[n.player];
+    static constexpr uint16_t empty = 0;
+    return keep.empty() ? &empty : keep.data();
+  }
   const uint32_t* keep_bits(const GNode& n) const { return n.pad ? keep_sets[n.pad - 1].bits[n.player].data() : nullptr; }
   size_t row_len(const GNode& n) const { return n.pad ? keep_sets[n.pad - 1].kept[n.player] : hands[n.player].size(); }
   size_t stored_size(const GNode& n) const { return static_cast<size_t>(n.num_children) * row_len(n); }

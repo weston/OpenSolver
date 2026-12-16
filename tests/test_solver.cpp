@@ -1994,6 +1994,57 @@ static bool row_codes(GameTree& g, const GNode& n, float peak) {
          std::memcmp(g.strat_q.data() + g.qo(n), sums, sizeof(sums)) == 0;
 }
 
+// A river containing either card of the only combo leaves zero entries.
+// Such a row expands to zeros and owns no part of the next row (#794).
+static bool empty_compact_rows() {
+  GameConfig cfg;
+  parse_cards("Qs8d7s4c", cfg.board);
+  cfg.pot[2] = 80;
+  cfg.eff_stack = 200;
+  cfg.lines.add = {{0, 0, 40}, {0, 0, 0, 60}, {40, 40, 100}};
+  std::string err;
+  for (int p : {0, 1}) {
+    if (!parse_range("AhAs", cfg.range[p], err) || !parse_range("JJ,TT,KQs", cfg.range[1 - p], err)) return false;
+    GameTree full, compact;
+    for (auto* g : {&full, &compact}) {
+      if (!g->build(cfg, err, false)) return false;
+      g->compressed = true;
+      g->select_rows(g == &compact);
+      g->allocate_storage();
+    }
+    std::fill(compact.regrets_q.begin(), compact.regrets_q.end(), 11);
+    std::fill(compact.strat_q.begin(), compact.strat_q.end(), 21);
+    int empty = 0;
+    for (const auto& n : compact.nodes) {
+      if (n.kind != ANodeKind::Decision || n.player != p || GameTree::shares_row(n) || compact.row_len(n)) continue;
+      if (!compact.keep_of(n)) return false;
+      ++empty;
+      std::vector<float> row(compact.node_size(n), 1.f), zeros(row.size());
+      compact.regrets_commit(n, row.data());
+      compact.strat_commit(n, row.data());
+      compact.regrets_ro(n, row.data());
+      if (!same_bytes(row, zeros)) return false;
+      std::fill(row.begin(), row.end(), 1.f);
+      compact.strat_ro(n, row.data());
+      if (!same_bytes(row, zeros)) return false;
+    }
+    if (!empty || !std::all_of(compact.regrets_q.begin(), compact.regrets_q.end(), [](int x) { return x == 11; }) ||
+        !std::all_of(compact.strat_q.begin(), compact.strat_q.end(), [](int x) { return x == 21; })) return false;
+    compact.allocate_strategy_storage();
+    Solver a(full), b(compact);
+    for (int t = 1; t <= 20; ++t) {
+      a.iterate(t);
+      b.iterate(t);
+    }
+    if (!same_bytes(full.rscale, compact.rscale) || !same_bytes(full.sscale, compact.sscale)) return false;
+    full.decompress();
+    compact.decompress();
+    if (!same_bytes(full.regrets, compact.regrets) || !same_bytes(full.strat, compact.strat)) return false;
+  }
+  std::puts("[compact rows] a fully blocked range leaves adjacent rows intact and solves like full rows");
+  return true;
+}
+
 // #568: compact 16-bit rows on every CPU build. Each compact river row stored and read back gives the floats a
 // twin tree with full rows gives (random values, zeros at the dropped hands as a solve leaves them, every
 // keep pattern of the tree's river cards), regrets and strategy sums (stochastically rounded, same seed).
@@ -2604,6 +2655,7 @@ int main(int argc, char** argv) {
   fails += !checkdowns_collapse();
   fails += !one_action_rows();
   fails += !compact_rows_roundtrip();
+  fails += !empty_compact_rows();
   if (big) {
     fails += !run("flop-wide", "Qs8d7s",
                   "22+,A2s+,K2s+,Q4s+,J6s+,T6s+,96s+,85s+,75s+,64s+,54s,A2o+,K8o+,Q9o+,J9o+,T9o",

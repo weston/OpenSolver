@@ -602,14 +602,25 @@ static void showdown_lanes_256(const ShowdownBoard& sb, int p, int n, const SdJo
 #endif
 
 #if PIO_SHOWDOWN_NEON
+// Across the river cards of one turn the reaches are constant. Pack them
+// on the first board and accumulate values with the same lane per line.
+struct CheckdownRows {
+  float* reach;
+  float* sums;
+  float* copy;  // unblocked values for this card's isomorphic deals, if any
+  bool first;
+};
+
 // The first n of W lanes hold showdown reaches. Paired folds occupy lanes at the
 // other end, in reverse order. Compute compatible mass across all W lanes, but if
 // the last four hold only folds or padding, omit that vector from both rank rows
 // (R = W - 4). Keep the scalar kernel's accumulation and payoff order in each lane.
-template <int W, int R = W>
-static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJob* job, int ho, int folds) {
+template <int W, int R = W, bool Checks = false>
+static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJob* job, int ho, int folds,
+                                CheckdownRows group = {}) {
   static_assert(W == 4 || W == 8 || W == 12 || W == 16);
   static_assert(R > 0 && (R == W || R == W - 4));
+  static_assert(!Checks || R == W);
   constexpr int NH = W / 4, NR = R / 4;  // vectors in each reach row and each rank row
   const int o = 1 - p;
   const SdEntry* pe = sb.ent[p].data();
@@ -645,29 +656,31 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
   }
   ArenaScope sc;
   const size_t rank_size = static_cast<size_t>(np) * R;
-  float* buf = sc.a.alloc(2 * rank_size + (static_cast<size_t>(ho) + 1) * W + 4);
+  float* buf = sc.a.alloc(2 * rank_size + (Checks ? 0 : (static_cast<size_t>(ho) + 1) * W) + 4);
   float* ltT = reinterpret_cast<float*>((reinterpret_cast<uintptr_t>(buf) + 15) & ~uintptr_t(15));
   float* leT = ltT + rank_size;
   // Put the zero row at index -1, the same sentinel as SdEntry::same.
-  float* roH = leT + rank_size + W;
-  int h0 = 0;
-  for (; h0 + 4 <= ho; h0 += 4) {
-    for (int half = 0; half < NH; ++half) {
-      const float* const* s4 = src + 4 * half;
-      const float32x4_t r0 = vld1q_f32(s4[0] + h0), r1 = vld1q_f32(s4[1] + h0);
-      const float32x4_t r2 = vld1q_f32(s4[2] + h0), r3 = vld1q_f32(s4[3] + h0);
-      const float64x2_t t0 = vreinterpretq_f64_f32(vtrn1q_f32(r0, r1)), t1 = vreinterpretq_f64_f32(vtrn2q_f32(r0, r1));
-      const float64x2_t t2 = vreinterpretq_f64_f32(vtrn1q_f32(r2, r3)), t3 = vreinterpretq_f64_f32(vtrn2q_f32(r2, r3));
-      float* d = roH + static_cast<size_t>(W) * h0 + 4 * half;
-      vst1q_f32(d, vreinterpretq_f32_f64(vtrn1q_f64(t0, t2)));
-      vst1q_f32(d + W, vreinterpretq_f32_f64(vtrn1q_f64(t1, t3)));
-      vst1q_f32(d + 2 * W, vreinterpretq_f32_f64(vtrn2q_f64(t0, t2)));
-      vst1q_f32(d + 3 * W, vreinterpretq_f32_f64(vtrn2q_f64(t1, t3)));
+  float* roH = Checks ? group.reach : leT + rank_size + W;
+  if (!Checks || group.first) {
+    int h0 = 0;
+    for (; h0 + 4 <= ho; h0 += 4) {
+      for (int half = 0; half < NH; ++half) {
+        const float* const* s4 = src + 4 * half;
+        const float32x4_t r0 = vld1q_f32(s4[0] + h0), r1 = vld1q_f32(s4[1] + h0);
+        const float32x4_t r2 = vld1q_f32(s4[2] + h0), r3 = vld1q_f32(s4[3] + h0);
+        const float64x2_t t0 = vreinterpretq_f64_f32(vtrn1q_f32(r0, r1)), t1 = vreinterpretq_f64_f32(vtrn2q_f32(r0, r1));
+        const float64x2_t t2 = vreinterpretq_f64_f32(vtrn1q_f32(r2, r3)), t3 = vreinterpretq_f64_f32(vtrn2q_f32(r2, r3));
+        float* d = roH + static_cast<size_t>(W) * h0 + 4 * half;
+        vst1q_f32(d, vreinterpretq_f32_f64(vtrn1q_f64(t0, t2)));
+        vst1q_f32(d + W, vreinterpretq_f32_f64(vtrn1q_f64(t1, t3)));
+        vst1q_f32(d + 2 * W, vreinterpretq_f32_f64(vtrn2q_f64(t0, t2)));
+        vst1q_f32(d + 3 * W, vreinterpretq_f32_f64(vtrn2q_f64(t1, t3)));
+      }
     }
+    for (; h0 < ho; ++h0)
+      for (int t = 0; t < W; ++t) roH[W * h0 + t] = src[t][h0];
+    for (int t = 0; t < W; ++t) roH[t - W] = 0.0f;
   }
-  for (; h0 < ho; ++h0)
-    for (int t = 0; t < W; ++t) roH[W * h0 + t] = src[t][h0];
-  for (int t = 0; t < W; ++t) roH[t - W] = 0.0f;
 
   alignas(16) float cs[NUM_CARDS][W];
   std::memset(cs, 0, sizeof(cs));
@@ -743,6 +756,14 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
         val[k] = vaddq_f32(Z, v);
         mass[k] = c;
       }
+      if constexpr (Checks) {
+        for (int k = 0; k < NR; ++k) {
+          float* dst = group.sums + W * q.idx + 4 * k;
+          vst1q_f32(dst, vaddq_f32(vld1q_f32(dst), val[k]));
+          if (group.copy) vst1q_f32(group.copy + W * q.idx + 4 * k, val[k]);
+        }
+        continue;
+      }
       for (int k = NR; k < NH; ++k) mass[k] = vaddq_f32(qh(q, k), vld1q_f32(sr + 4 * k));
 #if defined(__clang__)
 #pragma clang loop unroll(full)
@@ -760,7 +781,10 @@ static void showdown_lanes_neon(const ShowdownBoard& sb, int p, int n, const SdJ
     }
     return true;
   };
-  if constexpr (W == 4) {
+  if constexpr (Checks) {
+    finish(n, 0, 0);
+    return;
+  } else if constexpr (W == 4) {
     if (finish(2, 1, 0) || finish(3, 1, 1) || finish(2, 0, 1)) return;
   } else if constexpr (W == 8 && R == 4) {
     if (finish(4, 1, 2) || finish(4, 2, 1) || finish(3, 2, 0)) return;
@@ -2725,8 +2749,52 @@ void Solver::flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, c
     for (int block = 0; block < blocks; ++block) apply(block);
 }
 
+// The showdown entries exclude both players' blocked hands. The same
+// opponent reach therefore serves every river on this turn. Keep both the
+// packed reach and the running sum in hand order across all those boards.
+#if PIO_SHOWDOWN_NEON
+template <int W>
+static void checkdown_group(const GameTree& g, int p, const ChanceInfo& ci, const ShowdownBoard* const* boards,
+                            std::span<const SdJob> jobs) {
+  const int Hp = g.num_hands(p), Ho = g.num_hands(1 - p);
+  ArenaScope sc;
+  float* sums = sc.a.alloc_zero(size_t(Hp) * W);
+  float* copy = sc.a.alloc(size_t(Hp) * W);
+  float* reach = sc.a.alloc(size_t(Ho + 1) * W) + W;
+  for (size_t k = 0; k < ci.cards.size(); ++k) {
+    const ShowdownBoard& sb = *boards[k];
+    CheckdownRows rows{reach, sums, ci.iso[k].empty() ? nullptr : copy, k == 0};
+    showdown_lanes_neon<W, W, true>(sb, p, static_cast<int>(jobs.size()), jobs.data(), Ho, 0, rows);
+    // Add each equivalent deal after its canonical one, as in walk_t.
+    // Scatter by the forward permutation so only unblocked hands are read.
+    for (auto [card, perm] : ci.iso[k]) {
+      const auto& ph = g.perm_hand[p][perm];
+      for (const auto& q : sb.ent[p]) {
+        const float* src = copy + W * q.idx;
+        float* dst = sums + W * ph[q.idx];
+        for (int t = 0; t < W; t += 4)
+          vst1q_f32(dst + t, vaddq_f32(vld1q_f32(dst + t), vld1q_f32(src + t)));
+      }
+    }
+  }
+  const float inv = 1.f / static_cast<float>(ci.num_possible);
+  for (size_t j = 0; j < jobs.size(); ++j)
+    for (int h = 0; h < Hp; ++h) jobs[j].out[h] = sums[W * h + j] * inv;
+}
+#endif
+
 static void checkdown_sums(const GameTree& g, int p, const ChanceInfo& ci, const ShowdownBoard* const* boards,
                            std::span<const SdJob> jobs) {
+#if PIO_SHOWDOWN_NEON
+  while (jobs.size() > 16) {
+    checkdown_group<16>(g, p, ci, boards, jobs.first(16));
+    jobs = jobs.subspan(16);
+  }
+  if (jobs.size() <= 4) checkdown_group<4>(g, p, ci, boards, jobs);
+  else if (jobs.size() <= 8) checkdown_group<8>(g, p, ci, boards, jobs);
+  else if (jobs.size() <= 12) checkdown_group<12>(g, p, ci, boards, jobs);
+  else checkdown_group<16>(g, p, ci, boards, jobs);
+#else
   const int Hp = g.num_hands(p), Ho = g.num_hands(1 - p);
   ArenaScope sc;
   std::vector<SdJob> batch(jobs.begin(), jobs.end());
@@ -2749,6 +2817,7 @@ static void checkdown_sums(const GameTree& g, int p, const ChanceInfo& ci, const
   const float inv = 1.f / static_cast<float>(ci.num_possible);
   for (const auto& job : jobs)
     for (int h = 0; h < Hp; ++h) job.out[h] *= inv;
+#endif
 }
 
 // A line that only checks down has no strategy rows to update (#567).

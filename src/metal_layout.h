@@ -19,7 +19,9 @@ typedef uint RiverRoundKind;  // the enum below is RiverRoundKinds: a struct mem
 #define WSOLVER_ANON_ENUM enum : unsigned
 #define WSOLVER_ROUND_KIND RiverRoundKind
 #endif
-WSOLVER_ENUM(NodeKind) { Decision, Deal, RiverShowdown, Fold, AllIn };
+// Only on the river do folds share the showdown table's zeros for blocked hands.
+// A single public card after the root could be a turn or a river.
+WSOLVER_ENUM(NodeKind) { Decision, Deal, RiverShowdown, Fold, AllIn, RiverFold };
 struct TraversalNode {
   unsigned child, count, kind, actor, storage, aux, card, deals, deal_count, reach_offset[2], value_row, child_value,
       public_cards;

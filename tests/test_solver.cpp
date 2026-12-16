@@ -525,6 +525,68 @@ static bool pruning_ignores_blocked_hands() {
   return skip_blocked && keep_live && det && conv;
 }
 
+// A pruned river call leaves its fold to be evaluated alone (#795).
+// Neither that path nor the GPU's fused rounds may assign a blocked hand a
+// regret: compact rows drop it, but full rows use it to set the scale.
+static bool blocked_river_folds() {
+  GameConfig cfg;
+  std::string err;
+  parse_cards("Qs8d7sAh", cfg.board);
+  if (!parse_range("AA", cfg.range[0], err) || !parse_range("JJ,TT,KQs", cfg.range[1], err)) return false;
+  cfg.pot[0] = cfg.pot[1] = 20;
+  cfg.pot[2] = 80;
+  cfg.eff_stack = 200;
+  cfg.lines.add = {{20, 20, 55}};
+  enum Mode { Ordinary, Batched, Incentive, GPU };
+  for (Mode mode : {Ordinary, Batched, Incentive, GPU}) {
+    if (mode == GPU && !gpu_available()) continue;
+    GameTree g;
+    if (!g.build(cfg, err, false)) return false;
+    g.compressed = mode != GPU;
+    g.select_rows(false);
+    g.allocate_storage();
+    if (mode == Incentive) {
+      for (uint32_t i = 0; i < g.nodes.size(); ++i) {
+        auto& n = g.nodes[i];
+        if (n.kind != ANodeKind::Decision || n.board_len != 5 || n.num_children != 2) continue;
+        n.flags |= GF_INCENTIVES;
+        g.incentives[i] = {5.f, 0.f};
+      }
+    }
+    Solver s(g);
+    s.first_player = 1;
+    s.prune_period = 4;
+    s.river_batch = mode == Batched;
+    auto device = mode == GPU ? make_gpu_solve(g, UINT64_MAX) : nullptr;
+    if (mode == GPU && !device) return false;
+    for (int t = 1; t <= 9; ++t) {  // first pruned iteration
+      if (device) device->iterate(g, s, t, t == 1);
+      else s.iterate(t);
+      ++g.iterations;
+    }
+    if (device) device->finish_for_cpu(g);
+    size_t blocked = 0, bad = 0;
+    std::vector<float> tmp;
+    for (const auto& n : g.nodes) {
+      if (n.kind != ANodeKind::Decision || n.board_len != 5 || GameTree::shares_row(n)) continue;
+      tmp.resize(g.node_size(n));
+      const float* r = g.regrets_ro(n, tmp.data());
+      const int H = g.num_hands(n.player);
+      for (int h = 0; h < H; ++h) {
+        if (!(combo_mask(g.hands[n.player][h]) & g.dec_board[n.aux])) continue;
+        ++blocked;
+        for (int a = 0; a < n.num_children; ++a) bad += r[a * H + h] != 0.f;
+      }
+    }
+    if (!blocked || bad) {
+      std::printf("[river folds] mode %d: %zu blocked hands, %zu nonzero regrets\n", mode, blocked, bad);
+      return false;
+    }
+  }
+  std::puts("[river folds] blocked hands keep zero regrets");
+  return true;
+}
+
 static bool run_pruning() {
   const char* board = "KhQs7d4c2s";
   const char* r0 = "AA,KK,QQ,77,44,22,AK,AQ,KQ,QJs,JTs,T9s,98s,65s,A5s";
@@ -2639,6 +2701,7 @@ int main(int argc, char** argv) {
                 {{20, 20, 60, 60, 200}, {0, 20, 20, 60, 60}, {0, 0, 40}, {20, 200}}, 200, 0.01, false);
   fails += !run_pruning();
   fails += !pruning_ignores_blocked_hands();
+  fails += !blocked_river_folds();
   fails += !mem_accounting();
   fails += !showdown_kernels_match();
   fails += !decompress_midsolve();

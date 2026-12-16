@@ -2613,17 +2613,21 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
   const GNode& n = g_.nodes[ni];
   const int Hp = g_.num_hands(p);
   if (n.kind == ANodeKind::Fold || n.kind == ANodeKind::Showdown) return;
-  if (all_zero(rp, Hp)) return;
+  // A branch that neither player reaches can become live again. Its old
+  // weights still decay (#802). Pass a null reach when only discounts are
+  // needed so the descendants skip regret matching and reach propagation.
+  if (!accumulates(n) || (rp && all_zero(rp, Hp))) rp = nullptr;
   if (n.kind == ANodeKind::Chance) {
     if (prepared && forced_showdown(g_.an(n))) return;
     const ChanceInfo& ci = g_.chances[n.aux];
     const int K = n.num_children;
     auto task = [&](int k) {
+      const uint32_t child = n.first_child + static_cast<uint32_t>(k);
+      if (subtrees && n.board_len == 3 && (subtrees->root(child) >= 0 || cpu_root_index_.count(child)))
+        return;  // a hybrid pass walked it already (#582)
+      if (!rp) return strategy_only(child, p, nullptr, prepared);
       ArenaScope tsc;
       float* rp2 = tsc.a.alloc(Hp);
-      if (subtrees && n.board_len == 3 && (subtrees->root(n.first_child + static_cast<uint32_t>(k)) >= 0 ||
-                                           cpu_root_index_.count(n.first_child + static_cast<uint32_t>(k))))
-        return;  // a hybrid pass walked it already (#582)
       std::memcpy(rp2, rp, sizeof(float) * Hp);
       if (ci.flop_deal) {
         for (uint8_t c : ci.flops[k])
@@ -2631,7 +2635,7 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
       } else {
         for (uint16_t h : g_.hands_with_card[p][ci.cards[k]]) rp2[h] = 0.0f;
       }
-      strategy_only(n.first_child + static_cast<uint32_t>(k), p, rp2, prepared);
+      strategy_only(child, p, rp2, prepared);
     };
     if (parallel && K > 1 && (!prepared || n.board_len != 4)) {
       std::function<void(int)> fn = task;
@@ -2651,15 +2655,13 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
     return;
   }
   ArenaScope sc;
-  float* sigma = sc.a.alloc(static_cast<size_t>(A) * Hp);
-  current_strategy(ni, sigma);
+  float* sigma = rp ? sc.a.alloc(static_cast<size_t>(A) * Hp) : nullptr;
+  if (rp) current_strategy(ni, sigma);
   // (one action, flagged or lazily loaded: nothing to update, and its shared rows, preds too, stay zero: #567)
   if (!(n.flags & GF_LOCKED) && !GameTree::shares_row(n)) {
     float* R = g_.regrets_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * Hp) : nullptr);
     const bool accum = accumulates(n);
-    float* S = accum || !g_.compressed  // as in traverser_update: decoded only when added to
-                   ? g_.strat_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * Hp) : nullptr)
-                   : sc.a.alloc(static_cast<size_t>(A) * Hp);
+    float* S = accum ? g_.strat_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * Hp) : nullptr) : nullptr;
     // An unreached node had zero counterfactual values this round, so its instantaneous
     // regret is zero: the prediction must not reuse a stale one from an earlier round.
     float* P = !g_.preds.empty() ? g_.preds.data() + n.storage : nullptr;
@@ -2671,13 +2673,16 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
     const float pm = pos_mult_, nm = neg_mult_, sm = strat_mult_;
     for (int a = 0; a < A; ++a) {
       float* r = R + static_cast<size_t>(a) * Hp;
-      float* s = S + static_cast<size_t>(a) * Hp;
+      float* s = S ? S + static_cast<size_t>(a) * Hp : nullptr;
       float* pr = P ? P + static_cast<size_t>(a) * Hp : nullptr;
-      const float* sa = sigma + static_cast<size_t>(a) * Hp;
+      const float* sa = rp ? sigma + static_cast<size_t>(a) * Hp : nullptr;
       if (!lockmask && !pr) {  // the common case as straight loops (clang does not unswitch; see regret_row)
         for (int h = 0; h < Hp; ++h) r[h] *= r[h] > 0.0f ? pm : nm;
-        if (accum)
+        if (rp) {
           for (int h = 0; h < Hp; ++h) s[h] = s[h] * sm + rp[h] * sa[h];
+        } else if (accum) {
+          for (int h = 0; h < Hp; ++h) s[h] *= sm;
+        }
         continue;
       }
       for (int h = 0; h < Hp; ++h) {
@@ -2685,17 +2690,21 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
         float x = r[h];
         r[h] = x * (x > 0.0f ? pm : nm);
         if (pr) pr[h] = 0.0f;
-        if (accum) s[h] = s[h] * sm + rp[h] * sa[h];
+        if (rp) s[h] = s[h] * sm + rp[h] * sa[h];
+        else if (accum) s[h] *= sm;
       }
     }
     g_.regrets_commit(n, R);
     if (accum) g_.strat_commit(n, S);
   }
-  float* rp2 = sc.a.alloc(Hp);
   for (int a = 0; a < A; ++a) {
-    const float* sa = sigma + static_cast<size_t>(a) * Hp;
-    for (int h = 0; h < Hp; ++h) rp2[h] = rp[h] * sa[h];
-    strategy_only(n.first_child + static_cast<uint32_t>(a), p, rp2, prepared);
+    const uint32_t child = n.first_child + static_cast<uint32_t>(a);
+    const auto kind = g_.nodes[child].kind;
+    if (kind == ANodeKind::Fold || kind == ANodeKind::Showdown) continue;
+    float* next = rp ? sigma + static_cast<size_t>(a) * Hp : nullptr;
+    if (rp)
+      for (int h = 0; h < Hp; ++h) next[h] *= rp[h];
+    strategy_only(child, p, next, prepared);
   }
 }
 

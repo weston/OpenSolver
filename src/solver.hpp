@@ -398,11 +398,12 @@ class Solver {
     return false;
 #endif
   }
-  // When the individual river subtrees have too few showdowns to fill a batch,
-  // lines with only checks left can still share a scan of each board (#790).
-  bool batch_checkdowns = PIO_SHOWDOWN_NEON || PIO_SHOWDOWN_AVX2;
-  // Per-pass values by chance index. The rows live in the caller's arena.
-  std::vector<const float*> checkdown_values(int p, bool average) const;
+  // Short river subtrees can share a board scan across betting lines (#790, #793).
+  bool batch_river_lines = PIO_SHOWDOWN_NEON || PIO_SHOWDOWN_AVX2;
+  // Prepared values by chance index, in the caller's arena. With a CFR pass's
+  // own reach this can update the subtrees and return their turn deal values.
+  // Without it only checkdowns are evaluated, leaving all strategies untouched.
+  std::vector<const float*> prepare_deals(int p, bool average, const float* own = nullptr);
   // Strategy sums at flop and turn decisions only. For a solve whose average strategy is read only above
   // the river (Upi::rare_turn_lines' rough solve): the sums never feed the regrets, so the regrets and the
   // flop and turn sums are what they would be with every sum kept, for less memory traffic.
@@ -468,6 +469,14 @@ class Solver {
   double root_matchups() const;
 
  private:
+  struct Deal;
+  bool checkdown_rivers(int p, std::span<const Deal> rivers) const;
+  bool betting_rivers(int p, std::span<const Deal> lines);
+  void river_up(int p);
+  bool can_prune(const GNode& n) const {
+    return prune_this_iter_ && !(n.flags & (GF_LOCKED | GF_COMBO_LOCKED | GF_INCENTIVES | GF_ELIMINATED));
+  }
+
   // A report either uses both players' batches in its first walk (ready,
   // values), or one player's forced checkdowns at a time.
   struct RiverReports {
@@ -478,10 +487,10 @@ class Solver {
 
   template <Walk M>
   void walk_t(uint32_t ni, int p, const float* rp, const float* ro, float* out,
-              const float* const* checkdowns = nullptr);
+              const float* const* prepared = nullptr);
   template <typename F>
-  void run_actions(const GNode& n, int A, F& act);
-  void strategy_only(uint32_t ni, int p, const float* rp);
+  void run_actions(const GNode& n, int A, F& act, bool prepared = false);
+  void strategy_only(uint32_t ni, int p, const float* rp, bool prepared = false);
   // A hybrid pass (#582): both players' reaches at every turn root of the flop's turn deals, from the
   // flop's current strategies (into the device's rows or the CPU's), then the CPU's turn subtrees,
   // walked while the device solves its own.

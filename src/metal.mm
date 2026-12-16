@@ -740,6 +740,12 @@ class PostflopSolve final : public MetalSolve {
 
   static size_t round_channel_bytes(unsigned hands) { return (4 * hands + 53) * sizeof(float); }
 
+  // The two sweeps of a wide two-bet round keep three floats per hand
+  // after the two channels of prefixes and reaches (#808).
+  static size_t wide_two_bet_bytes(size_t channel, size_t hands) {
+    return 2 * channel + 3 * hands * sizeof(float);
+  }
+
   // roots (a hybrid solve, #589, as gpu_pack.hpp's for #582): the turn subtrees at these nodes, each dealt the
   // card beside it; root j's reaches are rows j of each player's reach buffer and its values row j of the values.
   void pack_nodes(GameTree& g, bool allow_checkpoint, uint64_t available, uint64_t equity_bytes,
@@ -752,9 +758,12 @@ class PostflopSolve final : public MetalSolve {
     // one channel of a fused river pass: the boards' own prefix slots and the reaches (round_bytes, packed first), as
     // gpu_pack.hpp's; the most a range could take (4 floats a hand) left wide ranges' rounds to the level path
     const size_t packed = std::max(round_bytes[0], round_bytes[1]);
-    const size_t channel_bytes = packed ? packed : round_channel_bytes(std::max(g.num_hands(0), g.num_hands(1)));
-    const bool rounds_fit = channel_bytes <= m.dev.maxThreadgroupMemoryLength;
-    const bool bet_checks_fit = 2 * channel_bytes <= m.dev.maxThreadgroupMemoryLength;
+    const size_t hands = std::max(g.num_hands(0), g.num_hands(1));
+    const size_t channel_bytes = packed ? packed : round_channel_bytes(hands);
+    const size_t limit = m.dev.maxThreadgroupMemoryLength;
+    const bool rounds_fit = channel_bytes <= limit;
+    const bool bet_checks_fit = 2 * channel_bytes <= limit;
+    const bool two_bets_fit = 4 * channel_bytes <= limit || wide_two_bet_bytes(channel_bytes, hands) <= limit;
     vector<unsigned> list, frontier{0}, terminal_ids, paired_ids, allin_ids;
     vector<array<unsigned, 2>> deals_by_node;
     std::unordered_map<uint64_t, unsigned> outcomes;
@@ -804,7 +813,7 @@ class PostflopSolve final : public MetalSolve {
         a.actor = n.player;
         a.storage = n.storage;
         a.aux = n.aux;
-        if (bet_checks_fit && pack_two_bet_river(g, i, two_bet_rivers)) continue;
+        if (two_bets_fit && pack_two_bet_river(g, i, two_bet_rivers)) continue;
         if (rounds_fit && n.kind == ANodeKind::Decision && n.board_len == 5) {
           PairedRiverRound pair{};
           if (read_paired_river_round(g, i, pair)) {
@@ -1067,7 +1076,7 @@ class PostflopSolve final : public MetalSolve {
     if (4 * channel_bytes <= m.dev.maxThreadgroupMemoryLength)
       dispatch(two_bets, two_bet_range, 4 * channel_bytes);
     else
-      dispatch(wide_two_bets, two_bet_range, 2 * channel_bytes);
+      dispatch(wide_two_bets, two_bet_range, wide_two_bet_bytes(channel_bytes, g.num_hands(p)));
     buffers[14] = lead_check_nodes;
     if (3 * channel_bytes <= m.dev.maxThreadgroupMemoryLength)
       dispatch(lead_checks, lead_check_range, 3 * channel_bytes);

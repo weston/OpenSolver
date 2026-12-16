@@ -628,7 +628,6 @@ void solve_two_bet_river(device const TwoBetRiver& r, device const TraversalNode
   bool bettor = n.actor == p;
   constexpr uint lanes = sizeof(Vec) / sizeof(float);
   constexpr uint max_hands_per_thread = (1326 + 127) / 128;
-  float2 first_mass[max_hands_per_thread], first_payoff[max_hands_per_thread];
   bool can_fold = n.count == 4 || !r.has_big_bet;
   float fold_value[max_hands_per_thread];
   if (can_fold && !bettor) {
@@ -669,13 +668,18 @@ void solve_two_bet_river(device const TwoBetRiver& r, device const TraversalNode
       Vec sd = showdown_payoff(m, prefix, same, mass, win, loss, tie);
       float4 all_mass, all_payoff;
       if constexpr (lanes == 2) {
+        // The same thread owns h in both sweeps. Save the two masses
+        // and one payoff in the group, and the other in the output row.
+        threadgroup packed_float3* first = reinterpret_cast<threadgroup packed_float3*>(reaches + O);
+        uint index = n.value_row * q.stride + h;
         if (group == 0) {
-          first_mass[h / width] = mass;
-          first_payoff[h / width] = sd;
+          first[h] = float3(mass, sd.x);
+          values[index] = sd.y;
           continue;
         }
-        all_mass = float4(first_mass[h / width], mass);
-        all_payoff = float4(first_payoff[h / width], sd);
+        float3 saved = first[h];
+        all_mass = float4(saved.xy, mass);
+        all_payoff = float4(saved.z, values[index], sd);
       } else {
         all_mass = mass;
         all_payoff = sd;

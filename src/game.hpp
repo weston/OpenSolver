@@ -601,7 +601,7 @@ class GameTree {
 
  private:
   void rank_showdown_boards(size_t first);
-  void rank_showdown_board(ShowdownBoard& board) const;
+  void rank_showdown_board(ShowdownBoard& board, const std::vector<uint16_t>& combined) const;
   void store_allin_boards(AllinRunouts& ar);
   uint64_t showdown_board_bytes(uint64_t board_mask) const;
   std::unordered_map<uint64_t, int> showdown_index_;

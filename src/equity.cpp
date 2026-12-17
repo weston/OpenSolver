@@ -48,18 +48,12 @@ void accumulate_board(const int* board5, const Live& hero, const Live& vil, cons
                       double* win, double* tie, double* compat) {
   uint64_t bm = 0;
   for (int i = 0; i < 5; ++i) bm |= card_bit(board5[i]);
-  int cs7[7];
-  for (int i = 0; i < 5; ++i) cs7[i] = board5[i];
+  BoardOrder order(board5);
+  for (int c : hands)
+    if (!(combo_mask(c) & bm)) order.add(static_cast<uint16_t>(c));
   thread_local std::vector<RankedHand> ranked;
   thread_local std::vector<double> winv;
-  ranked.clear();
-  for (int c : hands) {
-    if (combo_mask(c) & bm) continue;
-    cs7[5] = COMBOS[c].hi;
-    cs7[6] = COMBOS[c].lo;
-    ranked.emplace_back(evaluate(cs7, 7), static_cast<uint16_t>(c));
-  }
-  sort_strengths(ranked);
+  order.sorted(ranked);
   thread_local std::vector<std::pair<uint32_t, int>> hs, vs;
   hs.clear();
   vs.clear();

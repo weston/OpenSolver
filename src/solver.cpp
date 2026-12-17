@@ -1714,7 +1714,15 @@ void Solver::walk(Walk mode, uint32_t ni, int p, const float* rp, const float* r
   switch (mode) {
     case Walk::CFR: walk_t<Walk::CFR>(ni, p, rp, ro, out); break;
     case Walk::BestResponse: walk_t<Walk::BestResponse>(ni, p, rp, ro, out); break;
-    case Walk::Evaluate: walk_t<Walk::Evaluate>(ni, p, rp, ro, out); break;
+    case Walk::Evaluate: {
+      ArenaScope sc;
+      std::vector<const float*> prepared;
+      // A root query can carry different ranges from the ones used to build the tree.
+      if (!ni && !write_best_response && g_.incentives.empty())
+        prepared = prepare_deals(p, true, rp, nullptr, ro);
+      walk_t<Walk::Evaluate>(ni, p, rp, ro, out, prepared.empty() ? nullptr : prepared.data());
+      break;
+    }
   }
 }
 
@@ -2284,7 +2292,8 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
       return;
     case ANodeKind::Chance: {
       const ChanceInfo& ci = g_.chances[n.aux];
-      if (M == Walk::CFR && prepared && prepared[n.aux]) {
+      if (prepared && prepared[n.aux]) {
+        // A report row starts with the values for this player.
         std::copy_n(prepared[n.aux], Hp, out);
         return;
       }
@@ -2318,11 +2327,14 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
           if (M == Walk::CFR) strategy_only(n.first_child + static_cast<uint32_t>(k), p, rp2, prepared != nullptr);
           return;
         }
-        if (M == Walk::CFR && river_batch && n.board_len == 4 && !tl_rw.busy &&
-            g_.nodes[n.first_child + static_cast<uint32_t>(k)].kind == ANodeKind::Decision)
-          river_cfr(n.first_child + static_cast<uint32_t>(k), p, rp2, ro2, rk);  // #186
+        const auto child = n.first_child + static_cast<uint32_t>(k);
+        const bool batch = river_batch && n.board_len == 4 && g_.nodes[child].kind == ANodeKind::Decision;
+        if (M == Walk::CFR && batch && !tl_rw.busy)
+          river_cfr(child, p, rp2, ro2, rk);  // #186
+        else if (M == Walk::Evaluate && batch && !tl_ew.busy && !write_best_response && g_.incentives.empty())
+          river_evbr(child, p, ro2, rk, nullptr);
         else
-          walk_t<M>(n.first_child + static_cast<uint32_t>(k), p, rp2, ro2, rk, prepared);
+          walk_t<M>(child, p, rp2, ro2, rk, prepared);
         for (uint16_t h : g_.hands_with_card[p][card]) rk[h] = 0.0f;
       };
       // The turns of a prepared pass already run in parallel. Keep
@@ -3045,7 +3057,7 @@ bool Solver::betting_rivers(int p, std::span<const Deal> lines, bool pair) {
 // A worker finishes the turn too when both reaches are available. A report
 // uses the same deals but carries two values and never changes a strategy.
 std::vector<const float*> Solver::prepare_deals(int p, bool average, const float* own,
-                                               std::vector<const float*>* other) {
+                                               std::vector<const float*>* other, const float* opponent) {
   if (other) other->clear();
   if (!batch_river_lines || river_batch || subtrees || g_.lazy || g_.cfg.preflop ||
       g_.cfg.collapse_checkdowns || g_.root_board_len() != 3 || g_.chances.empty()) return {};
@@ -3076,7 +3088,8 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
   const bool group = own && (!average || g_.incentives.empty()) && (bets >= 2 || checks >= min_checks) &&
                      actions <= max_actions && fits(width);
   if (!group && checks < min_checks) return {};
-  if (group && all_zero(g_.init_reach[o].data(), Ho)) return {};
+  if (!opponent) opponent = g_.init_reach[o].data();
+  if (group && all_zero(opponent, Ho)) return {};
 
   // Both players use the same average policies. An action with zero
   // probability for one player may still be in that player's best response.
@@ -3132,7 +3145,7 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
     }
   };
   std::vector<Deal> turns;
-  deals(deals, 0, g_.init_reach[o].data(), own, turns);
+  deals(deals, 0, opponent, own, turns);
   if (turns.empty()) return {};
   const auto& cards = g_.chances[turns.front().node->aux].cards;
   for (const auto& d : turns)
@@ -3500,7 +3513,7 @@ void Solver::river_evbr_down(uint32_t ni, int p, const float* ro, float* ev, flo
     average_strategy(ni, sigma);
   }
   float* cev = ar.alloc(static_cast<size_t>(A) * Hp);
-  float* cbr = ar.alloc(static_cast<size_t>(A) * Hp);
+  float* cbr = br ? ar.alloc(static_cast<size_t>(A) * Hp) : nullptr;
   uint8_t* kind = reinterpret_cast<uint8_t*>(ar.alloc(static_cast<size_t>((A + 3) / 4)));
   w.nodes.push_back({ni, actor == p, sigma, cev, cbr, kind, ev, br});
   // dst and compat go to showdown_batch unzeroed: it zeroes what its kernel needs (zero_rows).
@@ -3538,7 +3551,7 @@ void Solver::river_evbr_down(uint32_t ni, int p, const float* ro, float* ev, flo
         showdown_job(child, ro, ea, nullptr, nullptr, 0.0f);
         kind[a] = 1;
       } else {
-        river_evbr_down(ci, p, ro, ea, cbr + static_cast<size_t>(a) * Hp, policies);
+        river_evbr_down(ci, p, ro, ea, cbr ? cbr + static_cast<size_t>(a) * Hp : nullptr, policies);
         kind[a] = 2;
       }
     }
@@ -3599,7 +3612,7 @@ void Solver::river_evbr_down(uint32_t ni, int p, const float* ro, float* ev, flo
       showdown_job(child, ro2, ea, nullptr, nullptr, 0.0f);
       kind[a] = 1;
     } else {
-      river_evbr_down(ci, p, ro2, ea, cbr + static_cast<size_t>(a) * Hp, policies);
+      river_evbr_down(ci, p, ro2, ea, cbr ? cbr + static_cast<size_t>(a) * Hp : nullptr, policies);
       kind[a] = 2;
     }
   }
@@ -3635,6 +3648,7 @@ void Solver::river_evbr_up(int p) {
           for (int h = 0; h < Hp; ++h) r.ev[h] += sa[h] * c[h];
         }
       }
+      if (!r.br) continue;
       std::memcpy(r.br, response(0), sizeof(float) * Hp);
       for (int a = 1; a < A; ++a) {
         const float* c = response(a);
@@ -3658,19 +3672,21 @@ void Solver::river_evbr_up(int p) {
       for (int a = 0; a < A; ++a) {
         if (!r.kind[a]) continue;
         const float* e = r.cev + static_cast<size_t>(a) * Hp;
-        const float* b = response(a);
+        const float* b = r.br ? response(a) : nullptr;
         if (first) {
           for (int h = 0; h < Hp; ++h) r.ev[h] = 0.0f + e[h];
-          for (int h = 0; h < Hp; ++h) r.br[h] = 0.0f + b[h];
+          if (b)
+            for (int h = 0; h < Hp; ++h) r.br[h] = 0.0f + b[h];
           first = false;
         } else {
           for (int h = 0; h < Hp; ++h) r.ev[h] += e[h];
-          for (int h = 0; h < Hp; ++h) r.br[h] += b[h];
+          if (b)
+            for (int h = 0; h < Hp; ++h) r.br[h] += b[h];
         }
       }
       if (first) {
         std::memset(r.ev, 0, sizeof(float) * Hp);
-        std::memset(r.br, 0, sizeof(float) * Hp);
+        if (r.br) std::memset(r.br, 0, sizeof(float) * Hp);
       }
     }
   }

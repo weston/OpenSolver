@@ -709,6 +709,25 @@ def check_equity_ranges(exe):
         u.close()
 
 
+def check_equity_threads(exe):
+    u = Upi(exe)
+    try:
+        for cmd in ("set_algorithm v4_large", "set_threads 1", "set_board Qs8d7s",
+                    "set_range OOP 55+:0.3,AK:0.001,AJs,K9s+:0.2,97s,87s,T9o:0.8",
+                    "set_range IP 22+:0.17,K8s+:0.33,T9s,J8s+:0.00001,ATo+,76s,65s",
+                    "set_pot 0 0 100", "set_eff_stack 100", "add_line 100", "build_tree"):
+            assert "ERROR" not in u.cmd(cmd), cmd
+        # Suits, ties and blockers vary over all 1,176 runouts. Compare the
+        # whole responses, including weighted totals and pretty-print order.
+        queries = ("calc_eq_node OOP r:0", "calc_eq_node IP r:0:c:c:3d", "calc_eq_pp IP", "show_strategy_pp r:0")
+        serial = [u.cmd(q) for q in queries]
+        assert all(r.strip() and "ERROR" not in r for r in serial)
+        assert "ok!" in u.cmd("set_threads 4")
+        check(serial == [u.cmd(q) for q in queries], "flop and turn equity replies unchanged with four threads")
+    finally:
+        u.close()
+
+
 def check_calc_eq_preflop_exact(u):
     print("[calc_eq_preflop: exact equities match recorded PioSOLVER output]")
     u.cmd("set_range OOP 22+,A2s+,K9s+,Q9s+,J9s+,T9s,ATo+,KJo+")
@@ -3989,6 +4008,7 @@ def check_hybrid(exe):
 def main(exe, big=False):
     check_hybrid(exe)
     check_equity_ranges(exe)
+    check_equity_threads(exe)
     check_solve_device(exe)
     check_wide_ranges_gpu(exe)
     check_flop_update_order(exe)

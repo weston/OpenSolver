@@ -348,7 +348,7 @@ std::string Upi::cmd_show_strategy(const Args& a, bool pp) {
   const bool keep_unreached = tree_->cfg.union_hands;
   for (int h = 0; h < H; ++h)
     if (reach[h] > 0 || keep_unreached) hero[PERM_COMBO[r.frame][tree_->hands[actor][h]]] = 1.0f;
-  EquityResult eq = range_equity(r.board, hero, all);
+  EquityResult eq = range_equity(r.board, hero, all, true);
   for (int h = 0; h < H; ++h)
     if (reach[h] > 0 || keep_unreached) order.push_back({eq.eq[PERM_COMBO[r.frame][tree_->hands[actor][h]]], h});
   std::stable_sort(order.begin(), order.end(), [](auto& x, auto& y) { return x.first > y.first; });
@@ -676,7 +676,8 @@ std::string Upi::cmd_calc_eq(const Args& a, bool pp, bool node) {
   // The other commands need the weighted total and only report hands in range.
   auto hands = hero;
   if (!node && !pp) hands.fill(1.0f);
-  EquityResult er = range_equity(board, hands, vil);
+  // Outside the pause a live solve can resize the pool between iterations.
+  EquityResult er = range_equity(board, hands, vil, !solving_);
   uint64_t bm = board_mask(board);
   const float nanv = std::numeric_limits<float>::quiet_NaN(), infv = std::numeric_limits<float>::infinity();
   std::array<float, NUM_COMBOS> eq{}, mu{};

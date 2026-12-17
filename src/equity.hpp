@@ -15,9 +15,10 @@ struct EquityResult {
   double total = 0;                          // range equity of the hero range
 };
 
-// board: 3..5 cards. Ranges: weights in Pio hand order.
+// Board of 3..5 cards or empty for preflop. Ranges are weights in Pio hand order.
+// Pass parallel only when the caller has use of the solver's thread pool.
 EquityResult range_equity(const std::vector<int>& board, const std::array<float, NUM_COMBOS>& hero,
-                          const std::array<float, NUM_COMBOS>& villain);
+                          const std::array<float, NUM_COMBOS>& villain, bool parallel = false);
 
 // Preflop: 169 classes. Exact via the cached hand-vs-hand table (`boards` is accepted for
 // compatibility with the old Monte Carlo interface and ignored).

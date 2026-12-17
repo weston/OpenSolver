@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 
 #include "eval.hpp"
+#include "parallel.hpp"
 #include "pfh2h.hpp"
+#include "strength_order.hpp"
 
 namespace pio {
 
@@ -14,6 +17,7 @@ struct Live {
   std::vector<int> combos;
   std::vector<float> w;
   std::array<float, NUM_COMBOS> by_combo{};
+  std::array<int, NUM_COMBOS> index{};
 };
 
 Live live_hands(const std::array<float, NUM_COMBOS>& r, uint64_t dead) {
@@ -23,33 +27,46 @@ Live live_hands(const std::array<float, NUM_COMBOS>& r, uint64_t dead) {
       l.combos.push_back(c);
       l.w.push_back(r[c]);
       l.by_combo[c] = r[c];
+      l.index[c] = static_cast<int>(l.combos.size()) - 1;
     }
   return l;
+}
+
+// Rank shared hands once per board. Sorting by combo number preserves
+// each side's order within a tie because live_hands visits combos in order.
+std::vector<int> combined_hands(const Live& h, const Live& v) {
+  std::vector<int> hands;
+  hands.reserve(h.combos.size() + v.combos.size());
+  std::set_union(h.combos.begin(), h.combos.end(), v.combos.begin(), v.combos.end(), std::back_inserter(hands));
+  return hands;
 }
 
 // For a complete 5-card board, add per hero hand: weighted villain mass it beats (win), ties with
 // (tie), and the total compatible villain mass (compat). Card removal is exact: villain hands
 // sharing a card with the hero hand or the board are excluded.
-void accumulate_board(const int* board5, const Live& hero, const Live& vil, double* win, double* tie, double* compat) {
+void accumulate_board(const int* board5, const Live& hero, const Live& vil, const std::vector<int>& hands,
+                      double* win, double* tie, double* compat) {
   uint64_t bm = 0;
   for (int i = 0; i < 5; ++i) bm |= card_bit(board5[i]);
   int cs7[7];
   for (int i = 0; i < 5; ++i) cs7[i] = board5[i];
-  auto strengths = [&](const Live& l, std::vector<std::pair<uint32_t, int>>& out) {
-    out.clear();
-    for (size_t i = 0; i < l.combos.size(); ++i) {
-      int c = l.combos[i];
-      if (combo_mask(c) & bm) continue;
-      cs7[5] = COMBOS[c].hi;
-      cs7[6] = COMBOS[c].lo;
-      out.push_back({evaluate(cs7, 7), static_cast<int>(i)});
-    }
-    std::sort(out.begin(), out.end());
-  };
-  thread_local std::vector<std::pair<uint32_t, int>> hs, vs;
+  thread_local std::vector<RankedHand> ranked;
   thread_local std::vector<double> winv;
-  strengths(hero, hs);
-  strengths(vil, vs);
+  ranked.clear();
+  for (int c : hands) {
+    if (combo_mask(c) & bm) continue;
+    cs7[5] = COMBOS[c].hi;
+    cs7[6] = COMBOS[c].lo;
+    ranked.emplace_back(evaluate(cs7, 7), static_cast<uint16_t>(c));
+  }
+  sort_strengths(ranked);
+  thread_local std::vector<std::pair<uint32_t, int>> hs, vs;
+  hs.clear();
+  vs.clear();
+  for (auto [rank, c] : ranked) {
+    if (hero.by_combo[c]) hs.push_back({rank, hero.index[c]});
+    if (vil.by_combo[c]) vs.push_back({rank, vil.index[c]});
+  }
   double csall[NUM_CARDS] = {0}, total = 0;
   for (auto& v : vs) {
     int c = vil.combos[v.second];
@@ -99,20 +116,48 @@ void accumulate_board(const int* board5, const Live& hero, const Live& vil, doub
   }
 }
 
+// A separate result per runout lets us add in deal order for every thread count.
+// Work in blocks to bound scratch space even with both players at full range.
+void accumulate_runouts(const std::vector<std::array<int, 5>>& boards, const Live& h, const Live& v,
+                        const std::vector<int>& hands, double* win, double* tie, double* compat) {
+  const size_t n = h.combos.size();
+  constexpr size_t budget = 8 * 1024 * 1024;
+  const size_t block = std::min(boards.size(), budget / (3 * n * sizeof(double)));
+  std::vector<double> scratch(3 * n * block);
+  for (size_t start = 0; start < boards.size(); start += block) {
+    const size_t count = std::min(block, boards.size() - start);
+    pool().parallel_for(static_cast<int>(count), [&](int k) {
+      double* p = scratch.data() + k * (3 * n);
+      if (start) std::fill_n(p, 3 * n, 0.0);
+      accumulate_board(boards[start + k].data(), h, v, hands, p, p + n, p + 2 * n);
+    });
+    for (size_t k = 0; k < count; ++k) {
+      const double* p = scratch.data() + k * (3 * n);
+      for (size_t i = 0; i < n; ++i) {
+        win[i] += p[i];
+        tie[i] += p[n + i];
+        compat[i] += p[2 * n + i];
+      }
+    }
+  }
+}
+
 }  // namespace
 
 EquityResult range_equity(const std::vector<int>& board, const std::array<float, NUM_COMBOS>& hero,
-                          const std::array<float, NUM_COMBOS>& villain) {
+                          const std::array<float, NUM_COMBOS>& villain, bool parallel) {
   EquityResult res;
   uint64_t bm = board_mask(board);
   Live h = live_hands(hero, bm), v = live_hands(villain, bm);
+  if (h.combos.empty() || v.combos.empty()) return res;
   std::vector<double> win(h.combos.size(), 0), tie(h.combos.size(), 0), compat(h.combos.size(), 0);
-  int b5[5];
+  std::array<int, 5> b5{};
   for (size_t i = 0; i < board.size(); ++i) b5[i] = board[i];
   std::vector<int> avail;
   for (int c = 0; c < NUM_CARDS; ++c)
     if (!(bm & card_bit(c))) avail.push_back(c);
   int need = 5 - static_cast<int>(board.size());
+  const auto hands = need == 5 ? std::vector<int>{} : combined_hands(h, v);
   if (need == 5) {
     // A preflop node (#371): the exact hand-vs-hand table, counts over the C(48,5) boards of each pair.
     // (The enumeration below deals at most 2 cards; with no board it read b5[0..2] uninitialized.)
@@ -135,19 +180,28 @@ EquityResult range_equity(const std::vector<int>& board, const std::array<float,
       compat[i] = c_;
     }
   } else if (need == 0) {
-    accumulate_board(b5, h, v, win.data(), tie.data(), compat.data());
-  } else if (need == 1) {
-    for (int c : avail) {
-      b5[4] = c;
-      accumulate_board(b5, h, v, win.data(), tie.data(), compat.data());
-    }
+    accumulate_board(b5.data(), h, v, hands, win.data(), tie.data(), compat.data());
   } else {
-    for (size_t x = 0; x < avail.size(); ++x)
-      for (size_t y = x + 1; y < avail.size(); ++y) {
-        b5[3] = avail[x];
-        b5[4] = avail[y];
-        accumulate_board(b5, h, v, win.data(), tie.data(), compat.data());
+    const bool batch = parallel && h.combos.size() + v.combos.size() >= 64 && pool().threads() > 1;
+    std::vector<std::array<int, 5>> boards;
+    auto visit = [&] {
+      if (batch) boards.push_back(b5);
+      else accumulate_board(b5.data(), h, v, hands, win.data(), tie.data(), compat.data());
+    };
+    if (need == 1) {
+      for (int c : avail) {
+        b5[4] = c;
+        visit();
       }
+    } else {
+      for (size_t x = 0; x < avail.size(); ++x)
+        for (size_t y = x + 1; y < avail.size(); ++y) {
+          b5[3] = avail[x];
+          b5[4] = avail[y];
+          visit();
+        }
+    }
+    if (batch) accumulate_runouts(boards, h, v, hands, win.data(), tie.data(), compat.data());
   }
   double csall[NUM_CARDS] = {0}, total = 0;
   for (size_t i = 0; i < v.combos.size(); ++i) {

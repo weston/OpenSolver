@@ -709,6 +709,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
         const int tick = static_cast<int>(tree_->iterations + 1 - discount_restart_);
         if (metal) {
           try {
+            if (!done && !steps && seconds == 0 && !stable_flop) metal->prepare_accuracy(*solver_, tick);
             metal->iterate(*tree_, *solver_, tick, refresh_reach);
             metal_generation = pause_requests_.generation;
           } catch (const std::bad_alloc&) {

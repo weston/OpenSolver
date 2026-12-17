@@ -13,6 +13,8 @@ struct RootStats;
 class MetalSolve {
  public:
   virtual ~MetalSolve() = default;
+  // Optional setup on the first iteration of an accuracy solve.
+  virtual void prepare_accuracy(const Solver&, int) {}
   virtual void publish_for_cpu(GameTree&) {}
   virtual void finish_for_cpu(GameTree& tree) { publish_for_cpu(tree); }
   virtual RootStats evaluate_and_prepare(GameTree& tree, Solver& solver, int next_iteration) = 0;

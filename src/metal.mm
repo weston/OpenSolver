@@ -64,13 +64,15 @@ struct Metal {
                    [&] { entry = compile(compact, half_sums, sums_as_regrets); });
     return entry;
   }
-  // A 16-bit hybrid uses the ordinary library for terminals, bfloat16 regrets for solving and the
-  // fp16 sums as regrets in reports. Compile independent libraries together on the first solve.
-  void prepare_hybrid(bool reports) {
-    pool().parallel_for(reports ? 3 : 2, [this](int i) {
+  // Both solves use bfloat16 regrets with fp16 sums. The hybrid also needs the ordinary library
+  // for terminals. The whole-tree solve needs float32 regrets with fp16 sums for its first eight
+  // iterations. A GPU report reads the fp16 sums as regrets.
+  enum class Start { Hybrid, Whole };
+  void prepare_libraries(Start start, bool reports) {
+    pool().parallel_for(reports ? 3 : 2, [this, start](int i) {
       @autoreleasepool {
         const bool solve = i == 1, report = i == 2;
-        library_for(solve, solve || report, report);
+        library_for(solve, start == Start::Whole || solve || report, report);
       }
     });
   }
@@ -1279,6 +1281,12 @@ class PostflopSolve final : public MetalSolve {
     }
   }
 
+  void prepare_accuracy(const Solver& s, int t) override {
+    if (pool().threads() < 2 || !s.uses_fp16_sums(t) || s.uses_bfloat_regrets(t)) return;
+    if (std::getenv("WSOLVER_GPU_PROFILE"))
+      std::fprintf(stderr, "GPU profile: preparing Metal opening libraries together\n");
+    m.prepare_libraries(Metal::Start::Whole, false);
+  }
   void iterate(GameTree& g, Solver& s, int t, bool refresh_reach) override {
     if (refresh_reach || prepared_iteration != t) {
       @autoreleasepool {
@@ -1413,7 +1421,7 @@ class MetalSubtrees final : public SubtreeDevice {
     if (!layout.empty() && layout.back().tree + layout.back().count > limit)
       throw std::runtime_error("tree exceeds Metal index limits");  // cannot be: the roots were chosen to fit
     @autoreleasepool {
-      if (g.compressed) m.prepare_hybrid(river_sums);
+      if (g.compressed) m.prepare_libraries(Metal::Start::Hybrid, river_sums);
       s = std::make_unique<PostflopSolve>(g, available, &roots);
       // The whole of the tree's rows is bound (each share's subtrees are spread through it), so a smaller share
       // would not fit where this does not: the CPU then solves alone. A 16-bit tree has no float32 rows to bind.

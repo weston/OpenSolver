@@ -980,11 +980,18 @@ void compact_allin_table(const GameTree& g, AllinRunouts& ar, const std::vector<
 
 void GameTree::build_allin_tables() {
   const int H0 = num_hands(0), H1 = num_hands(1);
+  const bool tri = compact_tables();
+  const bool wide_postflop = !cfg.preflop && H0 * H1 >= 64 * 1024;
+  auto eligible = [&](const AllinRunouts& ar) {
+    return ar.cards.size() == 3 && ((tri && ar.boards.empty()) || wide_postflop);
+  };
+  bool need_device = false;
   std::vector<uint32_t> todo;
   bool built = false;
   for (uint32_t i = 0; i < allins.size(); ++i) {
     if (!allins[i].table) continue;
     todo.push_back(i);
+    if (eligible(allins[i])) need_device = true;
     built |= allins[i].built();
   }
   if (todo.empty() || built) return;
@@ -998,14 +1005,13 @@ void GameTree::build_allin_tables() {
         for (int o = 0; o < H1; ++o) compat[static_cast<size_t>(h) * H1 + o] = (combo_mask(hands[1][o]) & mh) == 0;
       }
     }
-  const bool use_gpu = gpu_tables && gpu_available();
+  const bool use_gpu = need_device && (gpu_tables.has_value() ? *gpu_tables && gpu_available() : gpu_preferred());
   std::function<void(int)> fn = [&](int k) {
     AllinRunouts& ar = allins[todo[static_cast<size_t>(k)]];
     ar.valid = static_cast<int>(std::lround(1.0 / static_cast<double>(ar.scale)));
     const bool small = ar.runouts <= 127;  // 2 * 127 fits uint8
     std::vector<uint8_t> full8;  // a compact table is filled as a full one first, which then goes
     std::vector<uint16_t> full16;
-    const bool tri = compact_tables();
     if (tri) {
       uint64_t mask = 0;
       for (uint8_t card : ar.cards) mask |= card_bit(card);
@@ -1013,8 +1019,7 @@ void GameTree::build_allin_tables() {
       for (int h = 0; h < H0; ++h)
         if (!(combo_mask(hands[0][h]) & mask)) ar.live.push_back(static_cast<uint16_t>(h));
     }
-    const bool wide_postflop = !cfg.preflop && H0 * H1 >= 64 * 1024;
-    if (use_gpu && ar.cards.size() == 3 && ((tri && ar.boards.empty()) || wide_postflop)) {
+    if (use_gpu && eligible(ar)) {
       std::vector<std::array<uint32_t, 4>> boards;
       boards.reserve(ar.runouts);
       for_each_runout(ar, [&](const std::vector<int>& cards) {

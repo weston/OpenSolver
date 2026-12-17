@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -596,7 +597,7 @@ class GameTree {
   uint64_t table_limit = 0;
   bool limit_compress = true, limit_preds = false;
   int allin_plan = -1;
-  bool gpu_tables = false;
+  std::optional<bool> gpu_tables = false;  // unset uses the solver default if any flop table can run on the GPU
 
  private:
   void rank_showdown_boards(size_t first);

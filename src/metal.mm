@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -2018,7 +2019,13 @@ class MetalSubtrees final : public SubtreeDevice {
 
 bool metal_available() {
   @autoreleasepool {
-    return [MTLCreateSystemDefaultDevice() supportsFamily:MTLGPUFamilyApple7];
+    const auto start = std::chrono::steady_clock::now();
+    const bool available = [MTLCreateSystemDefaultDevice() supportsFamily:MTLGPUFamilyApple7];
+    if (std::getenv("WSOLVER_GPU_PROFILE")) {
+      const auto elapsed = std::chrono::steady_clock::now() - start;
+      std::fprintf(stderr, "GPU profile: Metal discovery %.3f ms\n", std::chrono::duration<double, std::milli>(elapsed).count());
+    }
+    return available;
   }
 }
 

@@ -285,7 +285,7 @@ std::string Upi::smart_command(const std::string& cmd, const Args& args, const H
     const uint64_t available = available_memory_bytes() + tree_->memory_bytes();
     if (!ignore_mem_check_ && view.tree_->memory_bytes_for(false, predictive_) > available)
       throw CmdError{"not enough memory for the full configured tree"};
-    view.tree_->gpu_tables = gpu_algorithm(algorithm_);
+    view.tree_->gpu_tables = gpu_algorithm(configured_algorithm());
     view.tree_->build_allin_tables();
     view.tree_->smart_turns = false;
     view.tree_->train_missing_rivers = true;
@@ -408,8 +408,8 @@ std::string Upi::turn_build_commands(const std::string& node_id) {
 
 bool Upi::solve_metal_river(const NodeRef& root, double accuracy, double seconds) {
   const auto& base = tree_->nodes[root.node];
-  if (!gpu_algorithm(algorithm_) || tree_->missing_street != 5 || tree_->cfg.preflop ||
-      tree_->payoff().icm.enabled || solver_->predictive || base.board_len != 5) return false;
+  if (tree_->missing_street != 5 || tree_->cfg.preflop || tree_->payoff().icm.enabled ||
+      solver_->predictive || base.board_len != 5 || !gpu_algorithm(configured_algorithm())) return false;
 
   const auto& start = tree_->an(base);
   GameConfig cfg;

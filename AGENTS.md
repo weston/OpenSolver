@@ -248,13 +248,15 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
     command buffers): the Apple GPU lowers its clocks while it waits on the CPU, so timed alone early
     (as CUDA/OpenCL are, at 19-20) its passes took twice their time in the solve. A pass propagates only
     the opponent's reach (#599) unless the last was the same player's, or a report, upload or new policy.
-  - **It is Apple Silicon's default for flop trees:** `Upi::algorithm_default_` holds until any
-    `set_algorithm`, and `solve_algorithm()` gives a whole flop tree `v4_hybrid` and any other `v4_metal`.
+  - **It is Apple Silicon's default for flop trees:** `Upi::algorithm_` is empty until the first
+    `set_algorithm` (including `auto`), and `solve_algorithm()` gives a whole flop tree `v4_hybrid` and any other `v4_metal`.
     The default's share is `kHybridShare`, neither timed nor carried from the last solve (#631): the share
     changes the rounding, so a timed one made a solve's results depend on timing (test_upi.py's
     union_hands check compares two solves exactly).
-    `algorithm_` stays `v4_metal`, so `show_settings` (which the viewer reads to see that the solver
-    prefers the GPU) and the build-time choices (`gpu_tables`) are unchanged. A chosen `v4_hybrid` keeps
+    `configured_algorithm()` first checks the default device when needed. On a Mac with Metal it
+    reports `v4_metal` for that default in `show_settings` (the viewer's GPU preference) and for
+    build-time choices (`gpu_tables`). An explicit CPU choice can avoid discovery altogether. A saved tree's
+    default device for outcome tables is checked only if the GPU can build at least one of those tables. A chosen `v4_hybrid` keeps
     `kHybridShare` there too (`start_solver`'s `timed` is for discrete GPUs only): timed, a 16 GB M4 rebuilt HUNL
     SRP Medium's 16-bit share smaller at iteration 20, it was refused, and the rest ran on the CPU.
   - **The fit of a 16-bit share** (`MetalSubtrees`' `half_need`) counts only the tree's row pages not resident

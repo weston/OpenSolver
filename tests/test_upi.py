@@ -685,6 +685,30 @@ def run_small_tree(u, order):
     check_lines(u, 10)
 
 
+def check_equity_ranges(exe):
+    u = Upi(exe)
+    try:
+        # Against AA the set wins and the kings lose. A set of sevens would
+        # also win, but has zero weight and appears only in calc_eq.
+        for cmd in ("set_board 2c3d7s8h9c", "set_pot 0 0 100", "set_eff_stack 100", "add_line 100",
+                    "set_range OOP 2s2h:0.25,KdKc:0.75", "set_range IP AsAh", "build_tree"):
+            assert "ERROR" not in u.cmd(cmd), cmd
+        order = hand_order(u)
+        i, j, k = (order.index(c) for c in ("2s2h", "KdKc", "7h7d"))
+        eq, mass = map(floats, u.cmd("calc_eq OOP").splitlines())
+        check([eq[i], eq[j], eq[k]] == [1, 0, math.inf] and [mass[i], mass[j], mass[k]] == [0.25, 0.75, 0],
+              "calc_eq includes a winning hand outside the range")
+        node, weights, total = u.cmd("calc_eq_node OOP r:0").splitlines()
+        values = floats(node)
+        check(float(total) == 0.25 and floats(weights) == mass and math.isnan(values[k])
+              and [values[i], values[j]] == [1, 0], "calc_eq_node weights only the hands in range")
+        rows = u.cmd("calc_eq_pp OOP").strip().splitlines()
+        check(rows == ["EV: 25.000000", "2s2h: 100.00; 0.25", "KdKc: 0.00; 0.75"],
+              "calc_eq_pp prints the weighted percentage and the two live hands")
+    finally:
+        u.close()
+
+
 def check_calc_eq_preflop_exact(u):
     print("[calc_eq_preflop: exact equities match recorded PioSOLVER output]")
     u.cmd("set_range OOP 22+,A2s+,K9s+,Q9s+,J9s+,T9s,ATo+,KJo+")
@@ -3964,6 +3988,7 @@ def check_hybrid(exe):
 
 def main(exe, big=False):
     check_hybrid(exe)
+    check_equity_ranges(exe)
     check_solve_device(exe)
     check_wide_ranges_gpu(exe)
     check_flop_update_order(exe)

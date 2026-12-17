@@ -7,10 +7,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <functional>
+#include <iterator>
 #include <mutex>
 #include <stdexcept>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -18,6 +17,7 @@
 
 #include "eval.hpp"
 #include "parallel.hpp"
+#include "strength_order.hpp"
 
 namespace pio {
 
@@ -60,9 +60,10 @@ int key5_cmp(const uint8_t* a, const uint8_t* b) {
 }
 
 std::vector<CBoard> canonical_boards() {
-  std::vector<CBoard> out;
-  out.reserve(140000);
-  for (uint8_t i0 = 0; i0 < NUM_CARDS; ++i0)
+  std::vector<std::vector<CBoard>> buckets(NUM_CARDS);
+  pool().parallel_for(NUM_CARDS, [&](int i) {
+    auto& out = buckets[i];
+    uint8_t i0 = static_cast<uint8_t>(i);
     for (uint8_t i1 = i0 + 1; i1 < NUM_CARDS; ++i1)
       for (uint8_t i2 = i1 + 1; i2 < NUM_CARDS; ++i2)
         for (uint8_t i3 = i2 + 1; i3 < NUM_CARDS; ++i3)
@@ -88,165 +89,163 @@ std::vector<CBoard> canonical_boards() {
             b.stab = stab;
             out.push_back(b);
           }
+  });
+  std::vector<CBoard> out;
+  out.reserve(140000);
+  for (const auto& part : buckets) out.insert(out.end(), part.begin(), part.end());
   return out;
 }
 
-uint32_t enc_pair(int h, int o) { return static_cast<uint32_t>(h) * NUM_COMBOS + o; }
-
-// Canonical hand-pair matchups: unordered disjoint pairs of combos modulo the 24 suit
-// permutations (which also swap the two hands' roles implicitly through pair-key minimization).
-struct CanonPairs {
-  std::vector<std::array<uint16_t, NUM_SUIT_PERMS>> ph, po;  // per-pair permuted combos
-  std::vector<std::array<uint64_t, NUM_SUIT_PERMS>> pm;      // joint card masks
-  std::unordered_map<uint32_t, uint32_t> id;                 // canonical enc -> pair index
+// Keep one unordered matchup per suit orbit, with its ordered images for
+// counting wins and for filling both sides of the final dense table.
+using Image = std::pair<uint16_t, uint16_t>;
+struct Matchup {
+  std::array<Image, NUM_SUIT_PERMS> images;
+  int count;
 };
 
-CanonPairs canonical_pairs() {
-  CanonPairs cp;
-  cp.id.reserve(65536);
+std::vector<Matchup> canonical_pairs() {
+  std::vector<Matchup> pairs;
+  pairs.reserve(48000);
   for (int h = 0; h < NUM_COMBOS; ++h) {
-    uint64_t mh = combo_mask(h);
     for (int o = h + 1; o < NUM_COMBOS; ++o) {
-      if (combo_mask(o) & mh) continue;
-      uint32_t best = UINT32_MAX;
-      int bh = 0, bo = 0;
+      if (combo_mask(h) & combo_mask(o)) continue;
+      bool first = true;
       for (int s = 0; s < NUM_SUIT_PERMS; ++s) {
         int a = PERM_COMBO[s][h], b = PERM_COMBO[s][o];
-        uint32_t k1 = enc_pair(a, b), k2 = enc_pair(b, a);
-        if (k1 < best) {
-          best = k1;
-          bh = a;
-          bo = b;
-        }
-        if (k2 < best) {
-          best = k2;
-          bh = b;
-          bo = a;
+        if (a > b) std::swap(a, b);
+        if (a < h || (a == h && b < o)) {
+          first = false;
+          break;
         }
       }
-      auto [it, ins] = cp.id.emplace(best, static_cast<uint32_t>(cp.ph.size()));
-      if (!ins) continue;
-      std::array<uint16_t, NUM_SUIT_PERMS> ah, ao;
-      std::array<uint64_t, NUM_SUIT_PERMS> am;
-      for (int s = 0; s < NUM_SUIT_PERMS; ++s) {
-        int x = PERM_COMBO[s][bh], y = PERM_COMBO[s][bo];
-        ah[s] = static_cast<uint16_t>(x);
-        ao[s] = static_cast<uint16_t>(y);
-        am[s] = combo_mask(x) | combo_mask(y);
-      }
-      cp.ph.push_back(ah);
-      cp.po.push_back(ao);
-      cp.pm.push_back(am);
+      if (!first) continue;
+      Matchup p;
+      for (int s = 0; s < NUM_SUIT_PERMS; ++s) p.images[s] = {PERM_COMBO[s][h], PERM_COMBO[s][o]};
+      std::sort(p.images.begin(), p.images.end());
+      p.count = static_cast<int>(std::unique(p.images.begin(), p.images.end()) - p.images.begin());
+      pairs.push_back(p);
     }
   }
-  return cp;
+  return pairs;
+}
+
+// On one board there are at most 91 non-flush strengths (the rank
+// pairs, including pocket pairs). Only one suit can make a flush. Its
+// zero, one or two extra ranks give at most 1 + 13 + 78 more values.
+// Thus a byte suffices with zero reserved for an unavailable hand.
+constexpr int kBatch = 128;
+static_assert(kBatch <= UINT8_MAX);  // Per-row win and tie counts fit in bytes.
+using Scores = std::array<uint8_t, kBatch>;
+
+void rank_board(const CBoard& b, int column, std::vector<Scores>& scores, std::vector<RankedHand>& hands) {
+  int cards[7];
+  std::copy(b.cards.begin(), b.cards.end(), cards);
+  hands.clear();
+  for (int c = 0; c < NUM_COMBOS; ++c) {
+    if (combo_mask(c) & b.mask) continue;
+    cards[5] = COMBOS[c].hi;
+    cards[6] = COMBOS[c].lo;
+    hands.emplace_back(evaluate(cards, 7), static_cast<uint16_t>(c));
+  }
+  sort_strengths(hands);
+  uint32_t last = 0;
+  uint8_t rank = 0;
+  for (auto [value, c] : hands) {
+    if (value != last) ++rank;
+    last = value;
+    scores[c][column] = rank;
+  }
 }
 
 PfTable generate_table() {
   auto t0 = std::chrono::steady_clock::now();
   init_cards();
   std::vector<CBoard> boards = canonical_boards();
-  CanonPairs cp = canonical_pairs();
+  const auto pairs = canonical_pairs();
   const int nb = static_cast<int>(boards.size());
-  const int np = static_cast<int>(cp.ph.size());
+  const int np = static_cast<int>(pairs.size());
   std::fprintf(stderr,
                "pf_h2h: generating exact preflop equity table (one-time): %d canonical boards x %d "
                "canonical matchups on %d threads\n",
                nb, np, pool().threads());
   std::fflush(stderr);
 
-  // Per-thread accumulators (integer win/tie counts per canonical matchup). Thread-local storage
-  // is registered into this list on first touch and merged after the parallel loop.
+  // All boards in a batch have the same stabilizer size. Counting in
+  // integers lets us divide once per matchup and batch, in any order.
+  std::sort(boards.begin(), boards.end(), [](const CBoard& a, const CBoard& b) { return a.stab < b.stab; });
+  std::vector<int> start;
+  for (int i = 0; i < nb;) {
+    start.push_back(i);
+    const int begin = i++;
+    while (i < nb && i < begin + kBatch && boards[i].stab == boards[begin].stab) ++i;
+  }
+  start.push_back(nb);
+
+  std::vector<uint32_t> win(np), tie(np);
   std::mutex acc_mu;
-  std::vector<std::pair<std::vector<uint32_t>*, std::vector<uint32_t>*>> accs;
-  auto task = [&](int i) {
-    thread_local std::vector<uint32_t> twin, ttie;
-    thread_local bool registered = false;
-    if (!registered) {
-      twin.assign(np, 0);
-      ttie.assign(np, 0);
-      std::lock_guard<std::mutex> lk(acc_mu);
-      accs.emplace_back(&twin, &ttie);
-      registered = true;
-    }
-    const CBoard& b = boards[i];
-    // Strength of every combo compatible with this board (only those are looked up below).
-    uint32_t str[NUM_COMBOS];
-    int cs7[7];
-    for (int k = 0; k < 5; ++k) cs7[k] = b.cards[k];
-    for (int c = 0; c < NUM_COMBOS; ++c) {
-      if (combo_mask(c) & b.mask) continue;
-      cs7[5] = COMBOS[c].hi;
-      cs7[6] = COMBOS[c].lo;
-      str[c] = evaluate(cs7, 7);
-    }
-    const uint32_t stab = b.stab;
-    // Sum over the 24 suit images of the hands (one image per real board in b's orbit, weighted
-    // exactly by the full S4 action: contributions are constant on stabilizer cosets, so dividing
-    // by |stab| gives the exact per-board count for every pair in this matchup class).
+  pool().parallel_for(static_cast<int>(start.size()) - 1, [&](int i) {
+    std::vector<Scores> scores(NUM_COMBOS);
+    std::vector<RankedHand> hands;
+    hands.reserve(NUM_COMBOS);
+    for (int j = start[i]; j < start[i + 1]; ++j) rank_board(boards[j], j - start[i], scores, hands);
+
+    // An unavailable hand (also the unused tail of a short batch)
+    // is weaker than any opponent in scores and stronger in other.
+    // Thus it never wins or ties, even when both are unavailable.
+    auto other = scores;
+    for (auto& row : other)
+      for (auto& score : row)
+        if (score == 0) score = 255;
+    std::vector<uint32_t> wins(np), ties(np);
+    const uint32_t stab = boards[start[i]].stab;
     for (int p = 0; p < np; ++p) {
-      const uint64_t* mm = cp.pm[p].data();
-      const uint16_t* xh = cp.ph[p].data();
-      const uint16_t* xo = cp.po[p].data();
       uint32_t w = 0, t = 0;
-      for (int s = 0; s < NUM_SUIT_PERMS; ++s) {
-        if (mm[s] & b.mask) continue;
-        uint32_t a = str[xh[s]], v = str[xo[s]];
-        w += a > v;
-        t += a == v;
+      for (int j = 0; j < pairs[p].count; ++j) {
+        auto [a, b] = pairs[p].images[j];
+        uint8_t won = 0, tied = 0;
+        for (int k = 0; k < kBatch; ++k) {
+          const uint8_t x = scores[a][k], y = other[b][k];
+          won += x > y;
+          tied += x == y;
+        }
+        w += won;
+        t += tied;
       }
-      twin[p] += w / stab;
-      ttie[p] += t / stab;
+      // Each distinct ordered image occurs equally often among the
+      // 24 permutations. The board stabilizer counts duplicate boards.
+      const uint32_t weight = NUM_SUIT_PERMS / pairs[p].count;
+      wins[p] = w * weight / stab;
+      ties[p] = t * weight / stab;
     }
-  };
-  {
-    std::function<void(int)> fn = task;
-    pool().parallel_for(nb, fn);
-  }
-  std::vector<uint32_t> win(np, 0), tie(np, 0);
-  {
     std::lock_guard<std::mutex> lk(acc_mu);
-    for (auto& [w, t] : accs)
-      for (int p = 0; p < np; ++p) {
-        win[p] += (*w)[p];
-        tie[p] += (*t)[p];
-      }
-  }
+    for (int p = 0; p < np; ++p) {
+      win[p] += wins[p];
+      tie[p] += ties[p];
+    }
+  });
 
   // Expand to the dense 1326x1326 table.
   PfTable t;
   t.win.assign(static_cast<size_t>(NUM_COMBOS) * NUM_COMBOS, 0);
   t.tie.assign(static_cast<size_t>(NUM_COMBOS) * NUM_COMBOS, 0);
-  for (int x = 0; x < NUM_COMBOS; ++x) {
-    uint64_t mx = combo_mask(x);
-    for (int y = 0; y < NUM_COMBOS; ++y) {
-      if (y == x || (combo_mask(y) & mx)) continue;
-      uint32_t best = UINT32_MAX;
-      bool oriented = true;
-      for (int s = 0; s < NUM_SUIT_PERMS; ++s) {
-        int a = PERM_COMBO[s][x], bb = PERM_COMBO[s][y];
-        uint32_t k1 = enc_pair(a, bb), k2 = enc_pair(bb, a);
-        if (k1 < best) {
-          best = k1;
-          oriented = true;
-        }
-        if (k2 < best) {
-          best = k2;
-          oriented = false;
-        }
-      }
-      uint32_t id = cp.id.at(best);
-      uint32_t w = win[id], ti = tie[id];
-      uint32_t l = PF_BOARDS_PER_PAIR - w - ti;
-      t.win[static_cast<size_t>(x) * NUM_COMBOS + y] = oriented ? w : l;
-      t.tie[static_cast<size_t>(x) * NUM_COMBOS + y] = ti;
+  for (int p = 0; p < np; ++p) {
+    for (int j = 0; j < pairs[p].count; ++j) {
+      auto [a, b] = pairs[p].images[j];
+      const size_t ab = static_cast<size_t>(a) * NUM_COMBOS + b;
+      const size_t ba = static_cast<size_t>(b) * NUM_COMBOS + a;
+      t.win[ab] = win[p];
+      t.win[ba] = PF_BOARDS_PER_PAIR - win[p] - tie[p];
+      t.tie[ab] = t.tie[ba] = tie[p];
     }
   }
 
   // Verify a sample of pairs by independent direct enumeration before trusting the table.
-  for (auto& [hs, os] : std::vector<std::pair<const char*, const char*>>{
-           {"AsAh", "KcKd"}, {"AsAh", "KsKh"}, {"AcKd", "QhJs"},
-           {"AsKs", "QsJs"}, {"AsKs", "QhJh"}, {"2c3d", "AhKs"}}) {
+  constexpr std::pair<const char*, const char*> checks[] = {
+      {"AsAh", "KcKd"}, {"AsAh", "KsKh"}, {"AcKd", "QhJs"},
+      {"AsKs", "QsJs"}, {"AsKs", "QhJh"}, {"2c3d", "AhKs"}};
+  pool().parallel_for(static_cast<int>(std::size(checks)), [&](int i) {
+    auto [hs, os] = checks[i];
     int h = parse_combo(hs), o = parse_combo(os);
     auto [dw, dt] = pf_pair_direct(h, o);
     uint32_t tww = t.win[static_cast<size_t>(h) * NUM_COMBOS + o];
@@ -254,7 +253,7 @@ PfTable generate_table() {
     if (dw != tww || dt != ttt)
       throw std::runtime_error("pf_h2h: generated table failed direct verification (" + std::string(hs) + " vs " +
                                os + ")");
-  }
+  });
 
   auto t1 = std::chrono::steady_clock::now();
   double secs = std::chrono::duration<double>(t1 - t0).count();

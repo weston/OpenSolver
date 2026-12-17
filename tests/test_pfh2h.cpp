@@ -1,6 +1,6 @@
 // Exact preflop hand-vs-hand table (pfh2h.*): invariants and agreement with direct board
 // enumeration for a sample of matchups. NOTE: the first run on a machine generates the table
-// (multithreaded, tens of seconds; cached under ~/.cache/wsolver afterwards).
+// (multithreaded, cached under ~/.cache/wsolver afterwards).
 #include <cstdint>
 #include <cstdio>
 
@@ -24,29 +24,33 @@ int main() {
   const size_t n = NUM_COMBOS;
   CHECK(t.win.size() == n * n && t.tie.size() == n * n, "table dimensions");
 
-  // Diagonal is never used.
-  for (int c = 0; c < NUM_COMBOS; ++c)
-    CHECK(t.win[c * n + c] == 0 && t.tie[c * n + c] == 0, "diagonal zero");
-
-  // Deterministic sample of compatible pairs: win+tie+lose = C(48,5), tie and counts consistent
-  // across the two orientations.
-  for (int k = 1; k < 20000; ++k) {
-    int h = (k * 613) % NUM_COMBOS;
-    int o = (k * 1237 + 77) % NUM_COMBOS;
-    if (h == o || (combo_mask(h) & combo_mask(o))) {
-      CHECK(t.win[h * n + o] == 0 && t.tie[h * n + o] == 0, "blocked pairs unused");
-      continue;
+  // Check the whole expansion, including swaps of a matchup that are
+  // themselves suit permutations. No blocked entries may be populated.
+  int blocked = 0, totals = 0, suits = 0;
+  for (int h = 0; h < NUM_COMBOS; ++h)
+    for (int o = 0; o < NUM_COMBOS; ++o) {
+      uint32_t w = t.win[h * n + o], ti = t.tie[h * n + o];
+      if (combo_mask(h) & combo_mask(o)) {
+        blocked += w != 0 || ti != 0;
+        continue;
+      }
+      if (h > o) continue;
+      totals += ti != t.tie[o * n + h] || w + ti + t.win[o * n + h] != PF_BOARDS_PER_PAIR;
+      for (int s = 0; s < NUM_SUIT_PERMS; ++s) {
+        const size_t image = PERM_COMBO[s][h] * n + PERM_COMBO[s][o];
+        suits += t.win[image] != w || t.tie[image] != ti;
+      }
     }
-    uint32_t w = t.win[h * n + o], ti = t.tie[h * n + o];
-    uint32_t w2 = t.win[o * n + h], ti2 = t.tie[o * n + h];
-    CHECK(ti == ti2, "tie symmetric");
-    CHECK(w + ti + w2 == PF_BOARDS_PER_PAIR, "win+tie+lose cover all boards");
-  }
+  CHECK(blocked == 0, "blocked pairs unused");
+  CHECK(totals == 0, "ties symmetric and win+tie+lose cover all boards");
+  CHECK(suits == 0, "all suit images have the same win and tie counts");
+  if (!fails) std::printf("test_pfh2h: all matchups and suit images agree\n");
 
   // Agreement with direct enumeration for representative matchups (pair vs pair with 0/1/2
   // shared suits, suited vs suited same/different suits, offsuit vs offsuit, connected lows).
   for (auto& [hs, os] : {std::pair<const char*, const char*>{"AsAh", "KcKd"},
                          {"AsAh", "KsKh"},
+                         {"AsAh", "AcAd"},
                          {"AsAd", "KhKs"},
                          {"AcKd", "QhJs"},
                          {"AsKs", "QsJs"},

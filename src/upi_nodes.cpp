@@ -604,8 +604,26 @@ std::string Upi::cmd_calc_ev(const Args& a, bool pp) {
   }
   if (!pp && a.size() == 3 && a[2] == "matchups") return floats_line(m1326.data(), NUM_COMBOS);
 
-  std::vector<float> cfv(Hp);
-  solver_->walk(Walk::Evaluate, r.node, p, rp, ro, cfv.data());
+  // A live solve can advance between reads. Only keep values on
+  // present streets and never keep the result of a failed lazy read.
+  const bool present = !tree_->missing_street || tree_->nodes[r.node].board_len < tree_->missing_street;
+  const bool keep = present && !solving_ && !always_recalc_street_ && a[1].size() <= 1024;
+  std::vector<float> cfv;
+  if (keep) {
+    for (const auto& e : recent_values_)
+      if (e.player == p && e.path == a[1]) {
+        cfv = e.cfv;
+        break;
+      }
+  }
+  if (cfv.empty()) {
+    cfv.resize(Hp);
+    solver_->walk(Walk::Evaluate, r.node, p, rp, ro, cfv.data());
+    if (keep && Hp && (!tree_->lazy || !tree_->lazy->failed.load())) {
+      if (recent_values_.size() == 32) recent_values_.pop_front();
+      recent_values_.push_back({a[1], p, cfv});
+    }
+  }
   // Pio semantics: matchups = own reach * compatible opponent mass; EV = cfv / compatible mass, the
   // hand's counterfactual value, for every hand of the player's own range - also one whose reach
   // here is exactly 0 (Pio prints a finite EV there, #247: its average strategy never quite reaches
@@ -1094,6 +1112,8 @@ void Upi::ensure_recalced(const NodeRef& r) {
   double pot = an.dead + an.inv[0] + an.inv[1];
   double acc = recalc_accuracy_[std::clamp(street - 3, 0, 2)] * pot;
   double secs = always_recalc_ms_ > 0 ? always_recalc_ms_ / 1000.0 : 0.0;
+  // Even a read can change earlier values by filling a missing street.
+  recent_values_.clear();
   solver_->cancel_flop_opening();
   if (!solve_metal_river(sub, acc, secs)) solve_subtree(sub, acc, 5000, secs);
   tree_->recalced.insert(sub.node);

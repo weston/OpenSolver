@@ -2590,6 +2590,56 @@ def check_parallel_save(exe):
                 u.close()
 
 
+def check_repeated_ev(exe):
+    """Reading an EV twice must see every change to the tree, including an implicit recalc."""
+    print("[repeated EVs]")
+    u = Upi(exe)
+    try:
+        def evs():
+            replies = [u.cmd(cmd) for cmd in ("calc_ev OOP r:0", "calc_ev IP r:0", "calc_ev_pp OOP r:0",
+                                              "calc_ev OOP r:0:c", "calc_ev OOP r:0 matchups")]
+            assert len(replies[0].split()) == 2652 and replies[2].startswith("EV:")
+            return replies
+
+        u.cmd("set_threads 4")
+        u.cmd("set_algorithm v4_large")
+        set_small_tree(u)
+        u.cmd("build_tree")
+        fresh = evs()
+        u.cmd("show_range IP r:0")
+        check(evs() == fresh, "a repeat distinguishes players, nodes, formatting and matchups")
+        u.cmd("go 5 steps")
+        u.cmd("wait_for_solver")
+        solved = evs()
+        check(solved[0] != fresh[0] and evs() == solved, "a solve replaces the initial values")
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "complete.cfr")
+            short = os.path.join(td, "flop.cfr")
+            u.cmd(f'dump_tree "{path}" lossless')
+            u.cmd(f'dump_tree "{short}" lossless no_turns')
+            u.cmd(f'load_tree "{path}"')
+            original = path + ".original"
+            os.replace(path, original)
+            with open(original, "rb") as src, open(path, "wb") as dst:
+                dst.write(src.read(os.path.getsize(original) // 2))
+            check(u.cmd("calc_ev OOP r:0").startswith("ERROR"), "report a missing segment while reading EV")
+            os.replace(original, path)
+            check(evs() == solved, "retry after restoring the missing segment")
+            u.cmd("set_strategy r:0 " + "1 " * 1326 + "0 " * 2652)
+            edited = evs()
+            u.cmd("clear_cache")
+            check(edited[0] != solved[0] and evs() == edited, "an edit changes EV before clearing the cache")
+            u.cmd(f'load_tree "{short}" full')
+            u.cmd("set_recalc_accuracy 0.1 0.1 0.1")
+            before = evs()
+            u.cmd("show_strategy r:0:c:c:Ks")
+            after = evs()
+            u.cmd("clear_cache")
+            check(after[0] != before[0] and evs() == after, "a turn recalc refreshes the earlier flop EV")
+    finally:
+        u.close()
+
+
 def check_bulk_load(exe):
     """#777: completing a lazy load keeps prior edits, including after a failed read and retry."""
     print("[bulk loading]")
@@ -4019,6 +4069,7 @@ def main(exe, big=False):
     check_framing(exe)
     check_save_robustness(exe)
     check_parallel_save(exe)
+    check_repeated_ev(exe)
     check_bulk_load(exe)
     check_full_load(exe)
     check_tree_construction_edges(exe)

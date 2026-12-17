@@ -283,6 +283,14 @@ class Upi {
   std::string stop_reason_;
   std::mutex tree_mu_;
   std::optional<RootStats> cached_root_stats_;
+  // The command reader alone visits this history. Keep the full path
+  // because isomorphic deals can reach a node through different frames.
+  struct NodeValues {
+    std::string path;
+    int player;
+    std::vector<float> cfv;
+  };
+  std::deque<NodeValues> recent_values_;
   TreePauseRequests pause_requests_;
   bool held_ = false;  // `hold` (viewer extension) is keeping a running solve parked
   void release_hold();

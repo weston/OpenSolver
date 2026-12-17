@@ -346,6 +346,15 @@ std::string Upi::dispatch(const std::string& cmd, const Args& args, bool& is_exi
     is_exit = true;
     return "";
   }
+  // Study asks for the same values in Strategy, Categories and Graphs.
+  // Only keep them across known reads. A new command, a failed edit,
+  // clear_cache or the start of any solve discards the history.
+  static const std::set<std::string> reads = {
+      "calc_eq_node", "calc_ev", "calc_ev_pp", "calc_global_freq", "calc_line_freq", "calc_results",
+      "is_ready", "show_categories", "show_category_names", "show_children", "show_effective_stack",
+      "show_hand_order", "show_incentives", "show_iters", "show_locked_combos", "show_node",
+      "show_range", "show_settings", "show_strategy", "show_strategy_pp", "solver_time"};
+  if (!recent_values_.empty() && !reads.count(cmd)) recent_values_.clear();
   auto it = handlers_.find(cmd);
   if (it == handlers_.end()) throw CmdError{"Command " + cmd + " not recognized", true};
   // Pio 3.10 answers these with "missing/incorrect tree" when no tree exists, before looking at

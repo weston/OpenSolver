@@ -9,6 +9,7 @@
 #include <string>
 
 #include "../src/cards.hpp"
+#include "../src/eval.hpp"
 #include "../src/fp16_sums.hpp"
 #include "../src/game.hpp"
 #include "../src/parallel.hpp"
@@ -1030,7 +1031,7 @@ static bool allin_tables_match() {
     rng ^= rng << 13, rng ^= rng >> 7, rng ^= rng << 17;
     return static_cast<float>(rng >> 40) / static_cast<float>(1 << 24);
   };
-  long terminals = 0, bad = 0;
+  long terminals = 0, bad = 0, blocked = 0, checked[2] = {};
   double worst = 0;
   for (const Spot& sp : spots) {
     GameConfig cfg;
@@ -1045,7 +1046,38 @@ static bool allin_tables_match() {
     cfg.eff_stack = sp.stack;
     cfg.lines.add = sp.lines;
     GameTree g;
+    g.gpu_tables = false;
     if (!g.build(cfg, err)) { std::printf("build: %s\n", err.c_str()); return false; }
+    // Check all blocked pairs and a sample of the legal pairs
+    // directly. Count each legal board once, even when its rank ties.
+    for (const auto& ar : g.allins) {
+      if (!ar.built() || ar.boards.size() != ar.runouts) return false;
+      uint64_t known = 0;
+      for (int card : ar.cards) known |= card_bit(card);
+      const size_t pairs = g.hands[0].size() * g.hands[1].size();
+      const bool turn = ar.cards.size() == 4;
+      if ((turn ? ar.e2b.size() : ar.e2.size()) != pairs) return false;
+      for (size_t k = 0; k < pairs; ++k) {
+        const uint64_t a = combo_mask(g.hands[0][k / g.hands[1].size()]);
+        const uint64_t b = combo_mask(g.hands[1][k % g.hands[1].size()]);
+        const int stored = turn ? ar.e2b[k] : ar.e2[k];
+        if ((a & b) || (known & (a | b))) {
+          if (stored) ++bad;
+          ++blocked;
+        } else if (k % 137 == 0) {
+          int valid = 0, expected = 0;
+          for (uint32_t id : ar.boards) {
+            const uint64_t board = g.showdowns[id].mask;
+            if (board & (a | b)) continue;
+            const auto x = evaluate_mask(board | a), y = evaluate_mask(board | b);
+            expected += 2 * (x > y) + (x == y);
+            ++valid;
+          }
+          if (valid != ar.valid || expected != stored) ++bad;
+          ++checked[turn];
+        }
+      }
+    }
     Solver s(g);
     for (const GNode& n : g.nodes) {
       if (n.kind != ANodeKind::Showdown || n.board_len == 5) continue;
@@ -1070,7 +1102,9 @@ static bool allin_tables_match() {
     }
   }
   std::printf("[allin tables] %ld terminal/player pairs, worst relative difference %.2e, %ld bad\n", terminals, worst, bad);
-  return bad == 0 && terminals > 0;
+  std::printf("[allin counts] %ld blocked, %ld flop and %ld turn pairs checked directly\n",
+              blocked, checked[0], checked[1]);
+  return bad == 0 && terminals > 0 && blocked && checked[0] && checked[1];
 }
 
 static bool gpu_postflop_allin_table_matches() {
@@ -1087,6 +1121,7 @@ static bool gpu_postflop_allin_table_matches() {
   cfg.lines.add = {{150}};
   cfg.lines.force = {{150, 150}};
   GameTree tree;
+  tree.gpu_tables = false;
   if (!tree.build(cfg, err) || tree.allins.size() != 1) return false;
   auto& counts = tree.allins.front().e2;
   auto expected = std::move(counts);
@@ -1536,6 +1571,7 @@ static bool preflop_runout_tables() {
       limit = static_cast<uint64_t>(std::max<int64_t>(1, static_cast<int64_t>(m.memory_bytes_for(true)) + sp.slack));
     }
     GameTree g;
+    g.gpu_tables = false;
     g.allin_plan = sp.ask;
     g.table_limit = limit;
     if (!g.build(cfg, err)) { std::printf("build: %s\n", err.c_str()); return false; }

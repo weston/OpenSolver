@@ -2573,11 +2573,20 @@ static bool betting_batches_match() {
   cfg.lines.add = {{0, 0, 0, 0, 50}, {0, 0, 20, 20, 60}, {0, 0, 0, 40, 40, 40, 90}};
   std::string err;
   if (!parse_range("JJ,TT,ATs,KTs:0.7", cfg.range[1], err)) return false;
-  for (int mode = 0; mode < 3; ++mode) {
+  for (int mode = 0; mode < 4; ++mode) {
     // A single combo gives zero opponent reach on some turns and rivers.
     if (!parse_range(mode == 2 ? "AhAc" : "AA:0.75,QQ,KQs,AKs,99", cfg.range[0], err)) return false;
-    // The last case puts one checkdown in the batch with the bets.
-    if (mode == 2) cfg.lines.add.back() = {0, 0, 0, 40, 40};
+    // Include one checkdown with the bets, then enough for a separate group.
+    if (mode >= 2) cfg.lines.add.back() = {0, 0, 0, 40, 40};
+    if (mode == 3) {
+      cfg.lines.add.push_back({0, 0, 50, 50});
+      cfg.lines.add.push_back({0, 0, 80, 80});
+      cfg.lines.add.push_back({0, 0, 0, 30, 30, 80});
+      cfg.lines.add.push_back({0, 0, 0, 90, 90, 150});
+      if (!parse_range("22+,A2s+,K5s+,Q8s+,J8s+,T8s+,98s,87s,76s,65s,A8o+,KTo+,QTo+,JTo", cfg.range[0], err) ||
+          !parse_range("22+,A2s+,K4s+,Q7s+,J8s+,T8s+,98s,87s,76s,54s,A9o+,KTo+,QTo+,JTo", cfg.range[1], err))
+        return false;
+    }
     cfg.iso_flop = mode != 1;
     GameTree a, b;
     for (auto* g : {&a, &b}) {
@@ -2626,7 +2635,7 @@ static bool betting_batches_match() {
         if (!found) return false;
       }
     }
-    for (int t = 1; t <= 12; ++t) {
+    for (int t = 1; t <= (mode == 3 ? 3 : 12); ++t) {
       plain.iterate(t, t % 2);
       batch.iterate(t, t % 2);
       if (!same()) {
@@ -2664,6 +2673,7 @@ static bool betting_batches_match() {
   }
   std::puts("[river reports] EV and best response match separate walks for both players");
   std::puts("[river lines] grouped and ordinary betting lines agree on all three layouts");
+  std::puts("[river lines] betting and checkdown groups match separate walks");
   return true;
 }
 

@@ -120,27 +120,22 @@ void GameTree::rank_showdown_board(ShowdownBoard& sb, const std::vector<uint16_t
   blocked[1].clear();
   const uint64_t mask = sb.mask;
   uint64_t remaining = mask;
-  int cs[7];
+  int cs[5];
   for (int i = 0; i < 5; ++i) {
     cs[i] = std::countr_zero(remaining);
     remaining &= remaining - 1;
   }
-  // Local indices increase in combo order for both players. A single
-  // stable sort of their union gives the same tie order for each.
-  thread_local std::vector<RankedHand> ranked;
-  ranked.clear();
-  ranked.reserve(combined.size());
+  BoardOrder order(cs);
   for (uint16_t c : combined) {
     if (combo_mask(c) & mask) {
       for (int p = 0; p < 2; ++p)
         if (local[p][c] >= 0) blocked[p].push_back(static_cast<uint16_t>(local[p][c]));
       continue;
     }
-    cs[5] = COMBOS[c].hi;
-    cs[6] = COMBOS[c].lo;
-    ranked.push_back({evaluate(cs, 7), c});
+    order.add(c);
   }
-  sort_strengths(ranked);
+  thread_local std::vector<RankedHand> ranked;
+  order.sorted(ranked);
   for (int p = 0; p < 2; ++p) {
     sb.blocked[p].assign(blocked[p].begin(), blocked[p].end());
     sb.ent[p].clear();
@@ -907,11 +902,9 @@ void fill_allin_table(const GameTree& g, const AllinRunouts& ar, std::vector<E>&
     const int count = std::min<int>(B, ar.runouts - first);
     Row* left = oop.data() + part * H0;
     Row* right = ip.data() + part * H1;
-    std::vector<RankedHand> hands;
-    hands.reserve(combined.size());
     for (int k = 0; k < count; ++k) {
-      uint8_t value = 0;
       if (!ar.boards.empty()) {
+        uint8_t value = 0;
         const auto& sb = g.showdowns[ar.boards[first + k]];
         int i = 0, j = 0;
         for (auto [a, b] : sb.groups[0]) {
@@ -920,28 +913,17 @@ void fill_allin_table(const GameTree& g, const AllinRunouts& ar, std::vector<E>&
           while (j < b) right[sb.ent[1][j++].idx][k] = value;
         }
       } else {
-        int cards[7];
+        const auto& cards = boards[first + k];
         uint64_t mask = 0;
-        for (int i = 0; i < 5; ++i) {
-          cards[i] = boards[first + k][i];
-          mask |= card_bit(cards[i]);
-        }
-        hands.clear();
-        for (uint16_t c : combined) {
-          if (combo_mask(c) & mask) continue;
-          cards[5] = COMBOS[c].hi;
-          cards[6] = COMBOS[c].lo;
-          hands.emplace_back(evaluate(cards, 7), c);
-        }
-        sort_strengths(hands);
-        uint32_t last = 0;
-        for (auto [strength, c] : hands) {
-          if (strength != last) ++value;
-          last = strength;
+        for (int card : cards) mask |= card_bit(card);
+        BoardOrder order(cards.data());
+        for (uint16_t c : combined)
+          if (!(combo_mask(c) & mask)) order.add(c);
+        order.for_each_rank([&](uint16_t c, uint8_t rank) {
           const int h = g.local[0][c], o = g.local[1][c];
-          if (h >= 0) left[h][k] = value;
-          if (o >= 0) right[o][k] = value;
-        }
+          if (h >= 0) left[h][k] = rank;
+          if (o >= 0) right[o][k] = rank;
+        });
       }
     }
   };

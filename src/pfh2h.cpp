@@ -138,24 +138,11 @@ constexpr int kBatch = 128;
 static_assert(kBatch <= UINT8_MAX);  // Per-row win and tie counts fit in bytes.
 using Scores = std::array<uint8_t, kBatch>;
 
-void rank_board(const CBoard& b, int column, std::vector<Scores>& scores, std::vector<RankedHand>& hands) {
-  int cards[7];
-  std::copy(b.cards.begin(), b.cards.end(), cards);
-  hands.clear();
-  for (int c = 0; c < NUM_COMBOS; ++c) {
-    if (combo_mask(c) & b.mask) continue;
-    cards[5] = COMBOS[c].hi;
-    cards[6] = COMBOS[c].lo;
-    hands.emplace_back(evaluate(cards, 7), static_cast<uint16_t>(c));
-  }
-  sort_strengths(hands);
-  uint32_t last = 0;
-  uint8_t rank = 0;
-  for (auto [value, c] : hands) {
-    if (value != last) ++rank;
-    last = value;
-    scores[c][column] = rank;
-  }
+void rank_board(const CBoard& b, int column, std::vector<Scores>& scores) {
+  BoardOrder order(b.cards.data());
+  for (int c = 0; c < NUM_COMBOS; ++c)
+    if (!(combo_mask(c) & b.mask)) order.add(static_cast<uint16_t>(c));
+  order.for_each_rank([&](uint16_t c, uint8_t rank) { scores[c][column] = rank; });
 }
 
 PfTable generate_table() {
@@ -186,9 +173,7 @@ PfTable generate_table() {
   std::mutex acc_mu;
   pool().parallel_for(static_cast<int>(start.size()) - 1, [&](int i) {
     std::vector<Scores> scores(NUM_COMBOS);
-    std::vector<RankedHand> hands;
-    hands.reserve(NUM_COMBOS);
-    for (int j = start[i]; j < start[i + 1]; ++j) rank_board(boards[j], j - start[i], scores, hands);
+    for (int j = start[i]; j < start[i + 1]; ++j) rank_board(boards[j], j - start[i], scores);
 
     // An unavailable hand (also the unused tail of a short batch)
     // is weaker than any opponent in scores and stronger in other.

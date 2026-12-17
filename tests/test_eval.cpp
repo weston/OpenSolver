@@ -1,8 +1,11 @@
 // Exhaustive evaluator test: category counts over all 7-card hands and
 // the number of distinct 5-card hand values (must be 7462).
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <set>
+#include <vector>
 
 #include "../src/cards.hpp"
 #include "../src/eval.hpp"
@@ -41,29 +44,47 @@ int main() {
     }
   }
 
-  // Compare the stable strength order with the original pair sort. Exercise
-  // both sides of the small-range cutoff and many equally ranked hands.
-  for (const char* board : {"AsKsQs7c2d", "7s7c7d7h2d", "6d8c9hThJs"}) {
+  // The class order and the dense comparison ranks must agree with
+  // evaluating every unblocked hand, including ties across classes.
+  // Include every suit with three, four and five cards on the board.
+  for (const char* board : {"7s7c7d7h2d", "6d8c9hThJs", "2c2d3c3h4c",
+                            "AsKsQs7c2d", "AhKhQh7c2d", "AdKdQd7c2s", "AcKcQc7s2d",
+                            "9d9s8s7s6s", "9d9h8h7h6h", "9s9d8d7d6d", "9d9c8c7c6c",
+                            "2s3s4s5sJs", "2h3h4h5hJh", "2d3d4d5dJd", "2c3c4c5cJc"}) {
     std::vector<int> cards;
-    parse_cards(board, cards);
-    uint64_t blocked = 0;
-    for (int c : cards) blocked |= card_bit(c);
-    std::vector<RankedHand> all;
-    for (int c = 0; c < NUM_COMBOS; ++c) {
-      if (combo_mask(c) & blocked) continue;
-      all.emplace_back(evaluate_mask(blocked | combo_mask(c)), static_cast<uint16_t>(c));
-    }
+    if (!parse_cards(board, cards) || cards.size() != 5) return 1;
+    const auto blocked = board_mask(cards);
     for (int n : {0, 1, 79, 80, 81, 1081}) {
-      std::vector<RankedHand> hands(all.begin(), all.begin() + n);
-      auto expected = hands;
+      BoardOrder order(cards.data());
+      std::vector<RankedHand> expected, hands;
+      for (int c = 0; c < NUM_COMBOS && static_cast<int>(expected.size()) < n; ++c) {
+        if (combo_mask(c) & blocked) continue;
+        order.add(static_cast<uint16_t>(c));
+        expected.emplace_back(evaluate_mask(blocked | combo_mask(c)), static_cast<uint16_t>(c));
+      }
       std::sort(expected.begin(), expected.end());
-      sort_strengths(hands);
-      if (hands != expected) {
+      order.sorted(hands);
+      std::array<uint8_t, NUM_COMBOS> rank{}, reference{};
+      int written = 0;
+      order.for_each_rank([&](uint16_t c, uint8_t r) {
+        rank[c] = r;
+        ++written;
+      });
+      uint8_t group = 0;
+      uint32_t last = 0;
+      for (auto [score, c] : expected) {
+        if (score != last) ++group;
+        reference[c] = group;
+        last = score;
+      }
+      if (written != n || hands != expected || rank != reference) {
         std::printf("FAIL strength order on %s for %d hands\n", board, n);
         ++fails;
       }
     }
   }
+
+  if (!fails) std::puts("Board orders and byte ranks match direct evaluation");
 
   // Distinct 5-card values.
   std::set<uint32_t> vals;

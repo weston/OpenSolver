@@ -102,12 +102,22 @@ int GameTree::showdown_board_id(const std::vector<int>& board) {
 }
 
 void GameTree::rank_showdown_boards(size_t first) {
+  if (first == showdowns.size()) return;
+  std::vector<uint16_t> combined;
+  combined.reserve(std::min<size_t>(NUM_COMBOS, hands[0].size() + hands[1].size()));
+  for (int c = 0; c < NUM_COMBOS; ++c)
+    if (local[0][c] >= 0 || local[1][c] >= 0) combined.push_back(static_cast<uint16_t>(c));
   pool().parallel_for(static_cast<int>(showdowns.size() - first), [&](int offset) {
-    rank_showdown_board(showdowns[first + offset]);
+    rank_showdown_board(showdowns[first + offset], combined);
   });
 }
 
-void GameTree::rank_showdown_board(ShowdownBoard& sb) const {
+void GameTree::rank_showdown_board(ShowdownBoard& sb, const std::vector<uint16_t>& combined) const {
+  // Grow the temporary lists once per worker. Allocate the board's
+  // lists only when we know their final sizes.
+  thread_local std::vector<uint16_t> blocked[2];
+  blocked[0].clear();
+  blocked[1].clear();
   const uint64_t mask = sb.mask;
   uint64_t remaining = mask;
   int cs[7];
@@ -115,42 +125,48 @@ void GameTree::rank_showdown_board(ShowdownBoard& sb) const {
     cs[i] = std::countr_zero(remaining);
     remaining &= remaining - 1;
   }
-  std::vector<uint32_t> str[2];
+  // Local indices increase in combo order for both players. A single
+  // stable sort of their union gives the same tie order for each.
+  thread_local std::vector<RankedHand> ranked;
+  ranked.clear();
+  ranked.reserve(combined.size());
+  for (uint16_t c : combined) {
+    if (combo_mask(c) & mask) {
+      for (int p = 0; p < 2; ++p)
+        if (local[p][c] >= 0) blocked[p].push_back(static_cast<uint16_t>(local[p][c]));
+      continue;
+    }
+    cs[5] = COMBOS[c].hi;
+    cs[6] = COMBOS[c].lo;
+    ranked.push_back({evaluate(cs, 7), c});
+  }
+  sort_strengths(ranked);
   for (int p = 0; p < 2; ++p) {
-    std::vector<std::pair<uint32_t, uint16_t>> v;
-    v.reserve(hands[p].size());
-    for (size_t h = 0; h < hands[p].size(); ++h) {
-      if (combo_mask(hands[p][h]) & mask) {
-        sb.blocked[p].push_back(static_cast<uint16_t>(h));
-        continue;
+    sb.blocked[p].assign(blocked[p].begin(), blocked[p].end());
+    sb.ent[p].clear();
+    sb.ent[p].reserve(hands[p].size() - sb.blocked[p].size());
+  }
+  thread_local std::vector<std::pair<uint16_t, uint16_t>> groups[2];
+  groups[0].clear();
+  groups[1].clear();
+  size_t i = 0;
+  while (i < ranked.size()) {
+    const auto strength = ranked[i].first;
+    do {
+      const auto c = ranked[i++].second;
+      for (int p = 0; p < 2; ++p) {
+        if (local[p][c] < 0) continue;
+        const auto h = static_cast<uint16_t>(local[p][c]);
+        sb.ent[p].push_back({h, COMBOS[c].hi, COMBOS[c].lo, static_cast<int16_t>(local[1 - p][c])});
       }
-      cs[5] = hcard[p][0][h];
-      cs[6] = hcard[p][1][h];
-      v.push_back({evaluate(cs, 7), static_cast<uint16_t>(h)});
-    }
-    std::sort(v.begin(), v.end());
-    sb.ent[p].resize(v.size());
-    str[p].resize(v.size());
-    for (size_t i = 0; i < v.size(); ++i) {
-      uint16_t h = v[i].second;
-      sb.ent[p][i] = {h, hcard[p][0][h], hcard[p][1][h], static_cast<int16_t>(same_hand[p][h])};
-      str[p][i] = v[i].first;
-    }
+    } while (i < ranked.size() && ranked[i].first == strength);
+    const auto a = static_cast<uint16_t>(sb.ent[0].size());
+    const auto b = static_cast<uint16_t>(sb.ent[1].size());
+    groups[0].emplace_back(a, b);
+    groups[1].emplace_back(b, a);
   }
-  for (int p = 0; p < 2; ++p) {
-    const auto& sp = str[p];
-    const auto& so = str[1 - p];
-    auto& gr = sb.groups[p];
-    gr.clear();
-    size_t i = 0, j = 0;
-    while (i < sp.size() || j < so.size()) {
-      uint32_t s = i < sp.size() ? sp[i] : UINT32_MAX;
-      if (j < so.size() && so[j] < s) s = so[j];
-      while (i < sp.size() && sp[i] == s) ++i;
-      while (j < so.size() && so[j] == s) ++j;
-      gr.push_back({static_cast<uint16_t>(i), static_cast<uint16_t>(j)});
-    }
-  }
+  for (int p = 0; p < 2; ++p)
+    sb.groups[p].assign(groups[p].begin(), groups[p].end());
 }
 
 // Flop-deal normalization tables. Over the suit-symmetrized subset (variant weight w = weight / (W*|G|)),

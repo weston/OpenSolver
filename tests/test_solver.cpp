@@ -1,5 +1,6 @@
 // Engine smoke test: exploitability must fall toward 0 on river / turn / flop trees.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -1016,6 +1017,59 @@ static bool stochastic_sums() {
   std::printf("[stochastic sums] 2000 increments of 0.1 step: mean %.2f steps (expect 200, nearest rounding: 0), "
               "replay %s\n", mean, a == b ? "identical" : "DIFFERS");
   return ok;
+}
+
+// Reconstruct both lists directly from the final board and the local
+// hands. Map order gives increasing strength and insertion order breaks ties.
+static bool showdown_orders() {
+  size_t count = 0;
+  for (int shape = 0; shape < 4; ++shape) {
+    GameConfig cfg;
+    parse_cards(shape == 0 ? "AsKsQsJs" : shape == 1 ? "8h8c8d8s" : "Qs8d7s2c", cfg.board);
+    cfg.pot[2] = 60;
+    cfg.eff_stack = 240;
+    cfg.lines.add = {{0, 0, 20}};
+    cfg.union_hands = shape == 3;
+    for (int c = 0; c < NUM_COMBOS; ++c)
+      for (int p = 0; p < 2; ++p) {
+        const bool in = shape == 0 ? true : shape == 1 ? c % 2 == p
+                      : shape == 2 ? (c + 4 * p) % 97 == 0 : (c + 2 * p) % 7 < 3;
+        cfg.range[p][c] = in ? 1.f : 0.f;
+      }
+    GameTree g;
+    std::string err;
+    if (!g.build(cfg, err, false) || g.showdowns.empty()) return false;
+    for (const auto& sb : g.showdowns) {
+      std::map<uint32_t, std::array<std::vector<uint16_t>, 2>> by_rank;
+      for (int p = 0; p < 2; ++p) {
+        std::vector<uint16_t> blocked;
+        for (uint16_t h = 0; h < g.num_hands(p); ++h) {
+          const auto cards = combo_mask(g.hands[p][h]);
+          if (cards & sb.mask) blocked.push_back(h);
+          else by_rank[evaluate_mask(cards | sb.mask)][p].push_back(h);
+        }
+        if (sb.blocked[p] != blocked || sb.ent[p].size() + blocked.size() != g.hands[p].size()) return false;
+      }
+      if (sb.groups[0].size() != by_rank.size() || sb.groups[1].size() != by_rank.size()) return false;
+      size_t pos[2] = {}, group = 0;
+      for (const auto& [value, hands] : by_rank) {
+        for (int p = 0; p < 2; ++p)
+          for (auto h : hands[p]) {
+            const auto& e = sb.ent[p][pos[p]++];
+            const auto cards = COMBOS[g.hands[p][h]];
+            if (e.idx != h || e.c1 != cards.hi || e.c2 != cards.lo || e.same != g.same_hand[p][h]) return false;
+          }
+        for (int p = 0; p < 2; ++p) {
+          const auto& ends = sb.groups[p][group];
+          if (ends.first != pos[p] || ends.second != pos[1 - p]) return false;
+        }
+        ++group;
+      }
+      ++count;
+    }
+  }
+  std::printf("[showdown orders] entries, ties, and blocked hands match on %zu boards\n", count);
+  return true;
 }
 
 // All-in terminals before the river: the outcome-table path must match evaluating every runout with
@@ -2971,6 +3025,7 @@ int main(int argc, char** argv) {
   fails += !showdown_kernels_match();
   fails += !decompress_midsolve();
   fails += !stochastic_sums();
+  fails += !showdown_orders();
   fails += !allin_tables_match();
   fails += !gpu_postflop_allin_table_matches();
   fails += !flop_deal_adds_up();

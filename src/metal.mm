@@ -33,8 +33,8 @@ const char kernel_source[] =
 struct Metal {
   id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
   id<MTLCommandQueue> queue = [dev newCommandQueue];
-  id<MTLLibrary> library, compact_library[2][2][2];
-  std::once_flag compact_once[2][2][2];
+  id<MTLLibrary> libraries[2][2][2]{};
+  std::once_flag library_once[2][2][2];
   // sums_as_regrets: a report pass of a hybrid's fp16 sums (#589), which reads them in the regrets' place
   id<MTLLibrary> compile(bool compact, bool half_sums = false, bool sums_as_regrets = false) {
     NSError* error = nil;
@@ -53,11 +53,29 @@ struct Metal {
                                      @"WSOLVER_SUMS_AS_REGRETS": @(sums_as_regrets)};
     auto result = [dev newLibraryWithSource:[NSString stringWithUTF8String:kernel_source] options:options error:&error];
     if (!result) fail(error);
+    if (std::getenv("WSOLVER_GPU_PROFILE"))
+      std::fprintf(stderr, "GPU profile: Metal library %s regrets, %s sums\n",
+                   sums_as_regrets ? "fp16" : compact ? "bfloat16" : "float32", half_sums ? "fp16" : "float32");
     return result;
+  }
+  id<MTLLibrary> library_for(bool compact, bool half_sums, bool sums_as_regrets) {
+    auto& entry = libraries[compact][half_sums][sums_as_regrets];
+    std::call_once(library_once[compact][half_sums][sums_as_regrets],
+                   [&] { entry = compile(compact, half_sums, sums_as_regrets); });
+    return entry;
+  }
+  // A 16-bit hybrid uses the ordinary library for terminals, bfloat16 regrets for solving and the
+  // fp16 sums as regrets in reports. Compile independent libraries together on the first solve.
+  void prepare_hybrid(bool reports) {
+    pool().parallel_for(reports ? 3 : 2, [this](int i) {
+      @autoreleasepool {
+        const bool solve = i == 1, report = i == 2;
+        library_for(solve, solve || report, report);
+      }
+    });
   }
   Metal() {
     if (!queue) throw std::runtime_error("Metal command queue unavailable");
-    library = compile(false);
   }
   [[noreturn]] static void fail(NSError* error) {
     throw std::runtime_error(error ? error.localizedDescription.UTF8String : "Metal command failed");
@@ -65,13 +83,7 @@ struct Metal {
   id<MTLComputePipelineState> pipeline(NSString* name, bool replay = false, bool early = false,
                                        AverageMode average_mode = DenseAverage, bool compact = false, bool half_sums = false,
                                        unsigned pass_mode = 0, bool sums_as_regrets = false) {
-    auto selected_library = library;
-    if (compact || half_sums || sums_as_regrets) {
-      auto& cached = compact_library[compact][half_sums][sums_as_regrets];
-      std::call_once(compact_once[compact][half_sums][sums_as_regrets],
-                     [&] { cached = compile(compact, half_sums, sums_as_regrets); });
-      selected_library = cached;
-    }
+    auto selected_library = library_for(compact, half_sums, sums_as_regrets);
     NSError* error = nil;
     auto descriptor = [MTLComputePipelineDescriptor new];
     descriptor.label = name;
@@ -1023,7 +1035,9 @@ class PostflopSolve final : public MetalSolve {
       // a report reads the sums where the regrets are (buffers above): in their own words, fp16 or float32
       const bool sums_as_regrets = pass_mode && compact_sums && pipe != terminals && pipe != allins;
       const bool compact = !pass_mode && compact_regrets && pipe != terminals && pipe != allins;
-      const bool half_sums = writes_strategy && compact_sums;
+      // Kernels that only read regrets can use the strategy kernels' library
+      // when those regrets are compact or come from the sums in a report.
+      const bool half_sums = compact_sums && (writes_strategy || compact || sums_as_regrets);
       const unsigned pass = writes_strategy ? pass_mode : 0;
       if (compact || half_sums || sums_as_regrets || policy || average != DenseAverage || pass) {
         auto& variants = specialized_pipelines[unsigned(compact) + 2 * unsigned(half_sums) + 4 * unsigned(sums_as_regrets)]
@@ -1399,6 +1413,7 @@ class MetalSubtrees final : public SubtreeDevice {
     if (!layout.empty() && layout.back().tree + layout.back().count > limit)
       throw std::runtime_error("tree exceeds Metal index limits");  // cannot be: the roots were chosen to fit
     @autoreleasepool {
+      if (g.compressed) m.prepare_hybrid(river_sums);
       s = std::make_unique<PostflopSolve>(g, available, &roots);
       // The whole of the tree's rows is bound (each share's subtrees are spread through it), so a smaller share
       // would not fit where this does not: the CPU then solves alone. A 16-bit tree has no float32 rows to bind.

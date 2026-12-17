@@ -370,7 +370,7 @@ class Solver {
   // updates bottom-up. Same operations in the same order as walk_t, so bit-identical.
   void river_cfr(uint32_t ni, int p, const float* rp, const float* ro, float* out);
   void river_down(uint32_t ni, int p, const float* rp, const float* ro, float* out);
-  // The same for the exploitability check's fused walk (walk_evbr): on-policy values and best responses.
+  // The same for reports and EV queries. A null br requests only the on-policy values.
   using RiverPolicies = std::span<const std::pair<uint32_t, float*>>;
   void river_evbr(uint32_t ni, int p, const float* ro, float* ev, float* br, RiverPolicies policies = {});
   void river_evbr_down(uint32_t ni, int p, const float* ro, float* ev, float* br, RiverPolicies policies);
@@ -405,8 +405,9 @@ class Solver {
   // use the average strategy and return EV followed by best response per deal.
   // With room for both players, a report also fills other in the same
   // walk. Only a CFR pass with both reaches can update strategy rows.
+  // Use the tree's opponent range unless a query supplies its own.
   std::vector<const float*> prepare_deals(int p, bool average, const float* own = nullptr,
-                                          std::vector<const float*>* other = nullptr);
+                                          std::vector<const float*>* other = nullptr, const float* opponent = nullptr);
   // Strategy sums at flop and turn decisions only. For a solve whose average strategy is read only above
   // the river (Upi::rare_turn_lines' rough solve): the sums never feed the regrets, so the regrets and the
   // flop and turn sums are what they would be with every sum kept, for less memory traffic.

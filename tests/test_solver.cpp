@@ -2452,6 +2452,27 @@ static bool checkdown_batches_match() {
   return true;
 }
 
+// EV queries need each hand's value, including hands the player never reaches.
+// Try both the initial reaches and custom ones at the root and its last child.
+static bool same_query_values(const GameTree& g, Solver& plain, Solver& batch) {
+  for (int p : {0, 1}) {
+    const int H = g.num_hands(p);
+    std::vector<float> own(H);
+    auto opp = g.init_reach[1 - p];
+    for (size_t i = 0; i < opp.size(); i += 3) opp[i] = 0.f;
+    std::vector<float> expected(H), actual(H);
+    for (uint32_t ni : {0u, g.nodes[0].first_child + g.nodes[0].num_children - 1u}) {
+      auto compare = [&](const auto& rp, const auto& ro) {
+        plain.walk(Walk::Evaluate, ni, p, rp.data(), ro.data(), expected.data());
+        batch.walk(Walk::Evaluate, ni, p, rp.data(), ro.data(), actual.data());
+        return same_bytes(expected, actual);
+      };
+      if (!compare(g.init_reach[p], g.init_reach[1 - p]) || !compare(own, opp)) return false;
+    }
+  }
+  return true;
+}
+
 // One turn deal leads to three different river lines. Its prepared
 // value and all the updated rows must match walking that deal directly.
 static bool betting_batches_match() {
@@ -2547,7 +2568,7 @@ static bool betting_batches_match() {
       }
     }
     const auto x = plain.root_stats(), y = batch.root_stats();
-    if (!same()) return false;
+    if (!same_query_values(a, plain, batch) || !same()) return false;
     for (int p = 0; p < 2; ++p)
       if (x.ev[p] != y.ev[p] || x.mes[p] != y.mes[p]) return false;
   }
@@ -2582,6 +2603,7 @@ static bool river_batch_matches() {
     s2.iterate(t);
   }
   auto same_state = [&] { return same_bytes(g1.regrets, g2.regrets) && same_bytes(g1.strat, g2.strat); };
+  if (!same_query_values(g1, s1, s2)) return false;
   const bool same = same_state();
   std::printf("[river batch] two-phase river walk vs walk_t after 60 iterations: %s (%zu floats)\n",
               same ? "identical" : "DIFFER", g1.regrets.size());
@@ -2621,6 +2643,7 @@ static bool river_batch_matches() {
   s1.pruning = s2.pruning = false;  // still walk through the traverser's zero-probability bets
   s1.iterate(61);
   s2.iterate(61);
+  if (!same_query_values(g1, s1, s2)) return false;
   const bool same_pure = same_state();
   std::printf("[river batch] zero-reach river actions vs walk_t: %s\n", same_pure ? "identical" : "DIFFER");
   return same && same_stats && same_deviations && same_pure && !g1.regrets.empty();
@@ -2649,6 +2672,7 @@ static bool river_reach_rows() {
       g->allocate_storage();
     }
     plain.river_batch = false;
+    plain.batch_river_lines = false;
     batch.river_batch = true;
     for (auto* s : {&plain, &batch}) {
       s->flop_ip_first = true;
@@ -2669,7 +2693,9 @@ static bool river_reach_rows() {
       plain.update_flop_opening();
       batch.update_flop_opening();
     }
+    if (!same_query_values(a, plain, batch)) return false;
   }
+  std::puts("[river batch] individual EVs match walk_t for both players on all three layouts");
   std::printf("[river batch] reaches and updates match walk_t with active, skipped and resumed sums on all three layouts\n");
   return true;
 }

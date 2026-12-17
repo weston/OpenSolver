@@ -3105,6 +3105,20 @@ def check_sampled_averaging(exe):
             devices = ["v4_large"]
             if "v4_gpu," in run("list_algorithms"):
                 devices.append("v4_gpu")
+            if "v4_gpu" in devices and platform.system() == "Darwin" and platform.machine() == "arm64":
+                # The paired fixture starts with half-precision sums. Only a multi-threaded accuracy solve
+                # prepares the bfloat16 library alongside the opening's float32 regrets.
+                for threads, go in ((4, "go"), (1, "go"), (4, "go 1 steps")):
+                    script = [f"set_threads {threads}", "set_algorithm v4_gpu", "set_info_freq 5",
+                              "set_accuracy 0.003 fraction", f'load_tree "{paired}" full', go, "wait_for_solver", "exit"]
+                    proc = subprocess.run([exe], input="\n".join(script) + "\n", text=True, capture_output=True,
+                                          env=dict(os.environ, WSOLVER_GPU_PROFILE="1"), timeout=600)
+                    together = proc.stderr.count("GPU profile: preparing Metal opening libraries together")
+                    later = proc.stderr.count("GPU profile: Metal library bfloat16 regrets, fp16 sums")
+                    check(proc.returncode == 0 and "ERROR" not in proc.stdout and "SOLVER: device gpu" in proc.stdout and
+                          proc.stderr.count("GPU profile: Metal library float32 regrets, fp16 sums") == 1 and
+                          together == (threads > 1 and go == "go") and later == (go == "go"),
+                          f"Metal opening libraries for {go} on {threads} threads (together {together}, later {later})")
             results = []
             for device in devices:
                 run("set_algorithm " + device)

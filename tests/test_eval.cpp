@@ -6,6 +6,7 @@
 
 #include "../src/cards.hpp"
 #include "../src/eval.hpp"
+#include "../src/strength_order.hpp"
 
 using namespace pio;
 
@@ -37,6 +38,30 @@ int main() {
     if (sign != c.expect) {
       std::printf("FAIL compare %s vs %s: got %d expected %d\n", c.a, c.b, sign, c.expect);
       ++fails;
+    }
+  }
+
+  // Compare the stable strength order with the original pair sort. Exercise
+  // both sides of the small-range cutoff and many equally ranked hands.
+  for (const char* board : {"AsKsQs7c2d", "7s7c7d7h2d", "6d8c9hThJs"}) {
+    std::vector<int> cards;
+    parse_cards(board, cards);
+    uint64_t blocked = 0;
+    for (int c : cards) blocked |= card_bit(c);
+    std::vector<RankedHand> all;
+    for (int c = 0; c < NUM_COMBOS; ++c) {
+      if (combo_mask(c) & blocked) continue;
+      all.emplace_back(evaluate_mask(blocked | combo_mask(c)), static_cast<uint16_t>(c));
+    }
+    for (int n : {0, 1, 79, 80, 81, 1081}) {
+      std::vector<RankedHand> hands(all.begin(), all.begin() + n);
+      auto expected = hands;
+      std::sort(expected.begin(), expected.end());
+      sort_strengths(hands);
+      if (hands != expected) {
+        std::printf("FAIL strength order on %s for %d hands\n", board, n);
+        ++fails;
+      }
     }
   }
 

@@ -348,7 +348,7 @@ std::string Upi::cmd_show_strategy(const Args& a, bool pp) {
   const bool keep_unreached = tree_->cfg.union_hands;
   for (int h = 0; h < H; ++h)
     if (reach[h] > 0 || keep_unreached) hero[PERM_COMBO[r.frame][tree_->hands[actor][h]]] = 1.0f;
-  EquityResult eq = range_equity(r.board, hero, all);
+  EquityResult eq = range_equity(r.board, hero, all, true);
   for (int h = 0; h < H; ++h)
     if (reach[h] > 0 || keep_unreached) order.push_back({eq.eq[PERM_COMBO[r.frame][tree_->hands[actor][h]]], h});
   std::stable_sort(order.begin(), order.end(), [](auto& x, auto& y) { return x.first > y.first; });
@@ -672,10 +672,12 @@ std::string Upi::cmd_calc_eq(const Args& a, bool pp, bool node) {
   // Pio reports matchups as weight * compatible villain mass * number of (ordered) runouts.
   int bl = static_cast<int>(board.size());
   double runouts = bl == 3 ? 45.0 * 44.0 : bl == 4 ? 44.0 : 1.0;
-  std::array<float, NUM_COMBOS> all_hero{};
-  for (int c = 0; c < NUM_COMBOS; ++c) all_hero[c] = node ? hero[c] : 1.0f;  // global: Pio evaluates every hand
-  EquityResult er = range_equity(board, all_hero, vil);
-  EquityResult tot = range_equity(board, hero, vil);
+  // Only calc_eq displays hands outside the range, and it prints no total.
+  // The other commands need the weighted total and only report hands in range.
+  auto hands = hero;
+  if (!node && !pp) hands.fill(1.0f);
+  // Outside the pause a live solve can resize the pool between iterations.
+  EquityResult er = range_equity(board, hands, vil, !solving_);
   uint64_t bm = board_mask(board);
   const float nanv = std::numeric_limits<float>::quiet_NaN(), infv = std::numeric_limits<float>::infinity();
   std::array<float, NUM_COMBOS> eq{}, mu{};
@@ -692,12 +694,12 @@ std::string Upi::cmd_calc_eq(const Args& a, bool pp, bool node) {
     for (int c = 0; c < NUM_COMBOS; ++c)
       if (hero[c] > 0 && !(combo_mask(c) & bm) && mu[c] > 0) rows.push_back({eq[c], c});
     std::stable_sort(rows.begin(), rows.end(), [](auto& x, auto& y) { return x.first > y.first; });
-    std::string s = "EV: " + pfmt("%f", tot.total * 100.0);
+    std::string s = "EV: " + pfmt("%f", er.total * 100.0);
     for (auto& [e, c] : rows) s += "\n" + combo_str(c) + ": " + pfmt("%.2f", e * 100.0) + "; " + pfmt("%.2f", mu[c]);
     return s + "\n\n";  // blank line before END, like Pio (#125)
   }
   std::string s = floats_line(eq.data(), NUM_COMBOS) + "\n" + floats_line(mu.data(), NUM_COMBOS);
-  if (node) s += "\n" + fmt(tot.total);
+  if (node) s += "\n" + fmt(er.total);
   return s;
 }
 

@@ -5,7 +5,7 @@
 import { H, RANKS, SUITS, GLYPH, el, cardEl, comboEl, comboClass, parseCards, blockedBy, displayCombo, categoryLabel as prettyCat } from "./cards.js";
 import { prepare as prepareBlockers, comboReport, classReport, shareChanges, cardEffects } from "./blockers.js";
 import { curves as rangeCurves, at as rangeAt, shareAbove } from "./graphs.js";
-import { sideCache } from "./sidecache.js";
+import { nodeValues, sideCache } from "./sidecache.js";
 import { renderRunouts, forgetRunouts } from "./beta.js";
 import { renderMixing } from "./mixing.js";
 import { renderVolume } from "./volume.js";
@@ -28,8 +28,7 @@ const S = {
   decId: null,
   mode: "strategy",  // strategy | range | ev
   player: null,      // for range / ev; null = the actor
-  range: null,       // /api/range of the current node
-  ev: {},            // player -> /api/ev of the current node
+  data: null,        // ranges and both players' EVs for this navigation
   pinned: null,      // class pinned by click
   handCombos: null,
   hover: null,
@@ -205,7 +204,11 @@ export async function gotoNode(id) {
       }
     }
     if (seq !== S.seq) return;
-    Object.assign(S, { id, path: p.nodes, history: p.history || [], eff: p.eff_stack || 0, cur, dec, decId, range: null, ev: {}, loaded: true,
+    // Only cur is this node's strategy. At a deal or a terminal, dec belongs to an ancestor.
+    const base = S.base;
+    const data = nodeValues(cur, (key) => get(key === "range" ? `${base}/range?id=${q(id)}`
+                                                            : `${base}/ev?id=${q(id)}&player=${key}`));
+    Object.assign(S, { id, path: p.nodes, history: p.history || [], eff: p.eff_stack || 0, cur, dec, decId, data, loaded: true,
                        variant: p.variant || null, variants: p.variants || (p.variant ? [p.variant] : []) });
     if (S.pinned && !Object.prototype.hasOwnProperty.call(H.byClass, S.pinned)) S.pinned = null;
     if (S.handCombos) {
@@ -226,16 +229,6 @@ export async function gotoNode(id) {
   }
 }
 
-/** The current node's ranges, fetched once. A late answer for a node left meanwhile is dropped: assigning
- *  S.range after the await used to put node A's ranges on node B (#369). */
-async function loadRange() {
-  if (S.range) return S.range;
-  const id = S.id, base = S.base;
-  const r = await get(`${base}/range?id=` + q(id));
-  if (S.id === id && S.base === base) S.range = r;
-  return r;
-}
-
 /** Forget what was read from the tree: the decision above a deal/end node and the categories. A
  *  refresh (solve finished, a lock, a refine, a new board) must not reuse them (#369). */
 function invalidate() {
@@ -254,11 +247,9 @@ const side = sideCache(get, fail);
 const sideData = (slot, key, url, build) => side.load(slot, key, url, build);
 
 async function loadModeData() {
-  await loadRange();
-  if (S.mode === "ev") {
-    const pl = viewPlayer();
-    if (!S.ev[pl]) S.ev[pl] = await get(`${S.base}/ev?id=${q(S.id)}&player=${pl}`);
-  }
+  const data = S.data;
+  await data.load("range");
+  if (data === S.data && S.mode === "ev") await data.load(viewPlayer());
 }
 
 function viewPlayer() {
@@ -536,24 +527,22 @@ function renderPotInfo() {
 /** Each range's EV at this node as % of the pot, filled in once /api/ev answers ("—" where there is none,
  *  e.g. at a fold or showdown). */
 async function fillRangeEvs(evs, pot) {
-  // Everything is this node's: a navigation meanwhile replaces S.ev / S.range, so the answers go
-  // into the cache captured here (never the next node's), and nothing is shown once it is stale.
-  const seq = S.seq, id = S.id, base = S.base, cache = S.ev;
+  const seq = S.seq, id = S.id, base = S.base, data = S.data;
   const stale = () => seq !== S.seq || S.id !== id || S.base !== base;
   let range;
   try {
     for (const pl of ["OOP", "IP"]) {
-      if (!cache[pl]) cache[pl] = await get(`${base}/ev?id=${q(id)}&player=${pl}`);
+      await data.load(pl);
       if (stale()) return;
     }
-    range = await loadRange();
+    range = await data.load("range");
   } catch (e) {
     if (!stale()) for (const pl of ["OOP", "IP"]) evs[pl].textContent = "—";
     return;
   }
   if (stale()) return;
   for (const pl of ["OOP", "IP"]) {
-    const e = cache[pl], w = pl === "OOP" ? range.oop : range.ip;
+    const e = data.values[pl], w = pl === "OOP" ? range.oop : range.ip;
     let num = 0, den = 0;
     for (let i = 0; i < 1326; i++) {
       // matchups already include the hand's reach (see the matrix's EV mode)
@@ -733,6 +722,8 @@ export function evColor(v, scale) {
 }
 
 function renderMatrix() {
+  // Heights can be toggled before a visit has received its ranges.
+  if (S.mode !== "strategy" && !S.data?.values.range) return;
   const m = $("matrix");
   const note = $("matrix-note");
   const n = S.path[S.path.length - 1];
@@ -769,9 +760,10 @@ function renderMatrix() {
     note.textContent = S.decId !== S.id ? `Last decision: ${d.actor} at ${S.decId}${more}` : "";
   } else {
     const pl = viewPlayer();
-    const w = pl === "OOP" ? S.range.oop : S.range.ip;
+    const { range } = S.data.values;
+    const w = pl === "OOP" ? range.oop : range.ip;
     const blocked = blockedBy(boardOf(n));
-    const evd = S.mode === "ev" ? S.ev[pl] : null;
+    const evd = S.mode === "ev" ? S.data.values[pl] : null;
     const pot = potOf(n) || 1;
     const weights = cells.map((x) => classWeight(w, x.cls, blocked));
     const boxes = boxHeights(weights);
@@ -1748,6 +1740,17 @@ function initSideResize() {
   window.addEventListener("resize", () => { if (width != null) apply(width); });   // keep it within a smaller window
 }
 
+async function changeMatrix() {
+  if (!S.loaded) return;
+  const { data, mode, player } = S;
+  const current = () => S.loaded && data === S.data && mode === S.mode && player === S.player;
+  if (mode !== "strategy") {
+    try { await loadModeData(); } catch (e) { if (current()) fail(e); return; }
+  }
+  if (!current()) return;
+  renderTitle(); renderMatrix(); renderSide(); syncUrl();
+}
+
 export function initStudy() {
   initSideResize();
   const graphResize = new ResizeObserver(() => {
@@ -1758,9 +1761,7 @@ export function initStudy() {
     b.onclick = async () => {
       S.mode = b.dataset.mode;
       $("view-seg").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
-      if (!S.loaded) return;
-      try { if (S.mode !== "strategy") await loadModeData(); } catch (e) { fail(e); }
-      renderTitle(); renderMatrix(); renderSide(); syncUrl();
+      return changeMatrix();
     };
   });
   const norm = $("normalize-heights");
@@ -1773,9 +1774,7 @@ export function initStudy() {
   $("player-seg").querySelectorAll("button").forEach((b) => {
     b.onclick = async () => {
       S.player = b.dataset.player;
-      if (!S.loaded) return;
-      try { await loadModeData(); } catch (e) { fail(e); }
-      renderTitle(); renderMatrix(); renderSide(); syncUrl();
+      return changeMatrix();
     };
   });
   document.querySelectorAll(".side-tabs button").forEach((b) => {

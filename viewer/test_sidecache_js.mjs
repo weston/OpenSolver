@@ -1,6 +1,6 @@
 // Unit test for the side tabs' data cache (viewer/static/sidecache.js).
 // usage: node viewer/test_sidecache_js.mjs
-import { sideCache } from "./static/sidecache.js";
+import { nodeValues, sideCache } from "./static/sidecache.js";
 
 let fails = 0;
 const check = (cond, msg) => { console.log((cond ? "  ok: " : "  FAIL: ") + msg); if (!cond) fails++; };
@@ -68,6 +68,30 @@ async function main() {
     check((await b) === null && errs.length === 1, "a stale error is not");
     c.load("gr", "k", "/g", build);
     check(srv.asks.length === 3, "after an error the key can be asked again");
+  }
+  for (const actor of ["OOP", "IP"]) {
+    const other = actor === "IP" ? "OOP" : "IP";
+    const srv = fakeServer(), ev = { ev: [0], matchups: [1] };
+    const node = nodeValues({ actor, ev }, srv.fetchJSON);
+    check(await node.load(actor) === ev && !srv.asks.length, "reuse " + actor + " strategy EV and matchups");
+    const a = node.load(other), b = node.load(other);
+    const r = node.load("range"), s = node.load("range");
+    check(srv.asks.length === 2 && srv.asks[0].url === other, "share the other EV and range requests");
+    const fresh = nodeValues({ actor, ev: {} }, srv.fetchJSON);
+    srv.asks[0].resolve({ ev: [1] });
+    srv.asks[1].resolve({ oop: [1] });
+    check(await a === await b && await r === await s, "both views get each answer");
+    check(await node.load(other) === await a && srv.asks.length === 2, "keep the reply for this visit");
+    check(!fresh.values[other] && !fresh.values.range && fresh.values[actor] !== ev, "refresh drops the previous visit");
+  }
+  {
+    const srv = fakeServer(), node = nodeValues({}, srv.fetchJSON);
+    const ask = node.load("OOP").catch((e) => e.message);
+    srv.asks[0].reject(new Error("missing"));
+    check(await ask === "missing" && !node.values.OOP, "a node without strategy tries its own EV");
+    const retry = node.load("OOP");
+    srv.asks[1].resolve({ ev: [2] });
+    check((await retry).ev[0] === 2, "request the value again after an error");
   }
   await tick();
 }

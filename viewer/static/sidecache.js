@@ -42,3 +42,24 @@ export function sideCache(fetchJSON, onError) {
     },
   };
 }
+
+// One per navigation, including refreshes of the same node (#369). The pot panel
+// and the matrix can both need the same range or EV while its reply is in flight.
+export function nodeValues(strategy, fetchValue) {
+  const values = {}, pending = {};
+  if (strategy.actor && strategy.ev) values[strategy.actor] = strategy.ev;
+  return {
+    values,
+    async load(key) {
+      if (values[key]) return values[key];
+      if (pending[key]) return pending[key];
+      try {
+        pending[key] = fetchValue(key);
+        values[key] = await pending[key];
+        return values[key];
+      } finally {
+        delete pending[key];
+      }
+    },
+  };
+}

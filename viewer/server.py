@@ -70,8 +70,9 @@ class SolverError(Exception):
 class Solver:
     """One UPI session with ./solver: a lock for commands, a pump thread for SOLVER blocks."""
 
-    def __init__(self, exe):
+    def __init__(self, exe, *, discover_devices=True):
         self.exe = exe
+        self.discover_devices = discover_devices
         self.cmd_lock = threading.RLock()
         self.state_lock = threading.Lock()
         self.progress_cv = threading.Condition(self.state_lock)  # notified on every SOLVER event
@@ -125,7 +126,7 @@ class Solver:
         self.gpu_algorithm, self.gpu_name = None, None
         self.gpu_tree_limit_mb = None
         try:
-            algorithms = self.cmd("list_algorithms").splitlines()
+            algorithms = self.cmd("list_algorithms").splitlines() if self.discover_devices else []
             # v4_gpu (Metal, CUDA or OpenCL), or v4_metal from a solver that predates it
             gpu = next((a for a in algorithms if a.startswith("v4_gpu,")), None) or \
                 next((a for a in algorithms if a.startswith("v4_metal,")), None)

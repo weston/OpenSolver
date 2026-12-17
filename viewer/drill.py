@@ -1,4 +1,5 @@
 import copy
+from functools import lru_cache
 import math
 import os
 import random
@@ -113,6 +114,7 @@ class Hand:
         self.solver, self.seat, self.mode, self.rng = solver, seat, mode, rng
         self.answer_mode = answer_mode
         self.reference = solver
+        self.ev_pair = vsrv.ev_pair
         self.count = count
         self.frequency_tolerance = frequency_tolerance
         self.order = vsrv.hand_order(solver)
@@ -279,7 +281,7 @@ class Hand:
 
     def grade(self, item, chosen):
         if self.action_evs is None:
-            self.action_evs = [vsrv.ev_pair(self.solver, self.seat, c["id"])["ev"]
+            self.action_evs = [self.ev_pair(self.solver, self.seat, c["id"])["ev"]
                                if c["id"] not in self.disabled else [None] * vsrv.NUM_COMBOS for c in self.children]
         evs = [row[item["index"]] for row in self.action_evs]
         if any(ev is None and a["id"] not in self.disabled for ev, a in zip(evs, self.actions)):
@@ -312,6 +314,7 @@ class Hand:
         hand.original = self.original or self
         hand.unrestricted = self.unrestricted or self
         hand.solver, hand.disabled = solver, disabled
+        hand.ev_pair = vsrv.ev_pair  # Re-solves have their own strategies, even at the same node.
         children = vsrv.parse_children(solver.cmd("show_children " + self.node["id"]))
         if {c["id"] for c in children} != {a["id"] for a in hand.actions} - set(disabled):
             raise vsrv.SolverError("re-solved actions do not match the selected sizes")
@@ -400,6 +403,8 @@ class DrillService:
         self.prep_lock = threading.Lock()
         self.temp = None
         self.reader = None
+        self.snapshot = None
+        self.reader_evs = lru_cache(maxsize=32)(vsrv.ev_pair)
         self.playing_solver = None
         self.resolver = None
         self.resolve_applied = False
@@ -615,6 +620,13 @@ class DrillService:
             self.preparation = {"stage": phase, "board": job["board"]}
             self.phase_started = time.monotonic()
 
+    def snapshot_key(self, path):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None  # Let load_tree report the error.
+        return (self.reader.generation, path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
     def next(self):
         if self.hand and self.hand.phase != "complete":
             raise vsrv.SolverError("finish this hand first")
@@ -627,10 +639,18 @@ class DrillService:
             jobs.close_solver(self.playing_solver)
             self.playing_solver = None
         if self.reader is None:
-            self.reader = vsrv.Solver(self.solver_exe)
+            # The reader never selects a device. Re-solves have a separate solver.
+            self.reader = vsrv.Solver(self.solver_exe, discover_devices=False)
             self.reader.cmd("set_threads 2")
         path = vsrv.safe_path(solve["path"])
-        self.reader.cmd(f'load_tree "{path}" full', timeout=3600)
+        key = self.snapshot_key(path)
+        previous, self.snapshot = self.snapshot, None  # A failed load or deal may change the reader.
+        if key is None or key != previous:
+            self.reader_evs.cache_clear()
+            self.reader.cmd(f'load_tree "{path}" full', timeout=3600)
+            self.incomplete = "INCOMPLETE_TREE" in vsrv.parse_node_block(self.reader.cmd("show_node r"))["flags"]
+            if key != self.snapshot_key(path):
+                key = None
         seat = self.config["seat"]
         if seat == "alternate":
             seat = PLAYERS[self.number % 2]
@@ -638,6 +658,12 @@ class DrillService:
         node = self.resolve_node(self.reader, self.config["node"])
         hand = Hand(self.reader, node, seat, self.config["mode"], self.rng,
                     self.config["count"], previous_combo, self.config["frequency_tolerance"], self.config["answer_mode"])
+        # Only the drill reads this tree. Showdown sets the inputs to calc_eq, leaving
+        # the loaded strategies intact. A missing turn or river can be solved in place,
+        # so only reuse a truncated save after a single decision through the flop.
+        if not self.incomplete or (hand.mode == "node" and hand.phase == "decision" and len(cards(hand.node["board"])) <= 3):
+            self.snapshot = key
+            hand.ev_pair = self.reader_evs
         previous_solve = self.used_solve
         self.used_solve = solve
         self.hand = hand
@@ -756,6 +782,8 @@ class DrillService:
         if self.config:
             self.sessions.end(self.session)
         self.temp = self.reader = self.worker = self.hand = self.config = None
+        self.snapshot = None
+        self.reader_evs.cache_clear()
         self.ready = []
         self.used_solve = None
         self.error = self.progress = self.preparation = None

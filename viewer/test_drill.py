@@ -441,6 +441,58 @@ class DrillTest(unittest.TestCase):
         self.finish(state)
         self.assertIn("Kh", self.solver.cmd("show_node r:0"))
 
+    def test_repeat_deal_grades_a_new_combo_without_reloading_or_walking_the_tree(self):
+        self.addCleanup(self.service.rng.setstate, self.service.rng.getstate())
+        self.service.rng.seed(42)
+        first = self.begin(mode="node")
+        self.finish(first)
+        reader = self.service.reader
+        with patch.object(reader, "cmd", wraps=reader.cmd) as cmd:
+            state = self.post("next", self.ready())
+            self.assertNotEqual(first["hand"]["hero"], state["hand"]["hero"])
+            hero = vsrv.hand_order(self.solver).index(state["hand"]["hero"])
+            expected = [vsrv.ev_pair(self.solver, "OOP", a["id"])["ev"][hero] for a in state["hand"]["actions"]]
+            state = self.post("action", state, action=state["hand"]["actions"][0]["id"])
+            feedback = state["hand"]["feedback"]["hands"][0]
+            self.assertEqual([a["ev"] for a in feedback["actions"]], expected)
+            self.assertFalse(any(c.args[0].startswith(("load_tree ", "calc_ev ")) for c in cmd.call_args_list))
+        self.finish(state)
+        with patch.object(reader, "cmd", wraps=reader.cmd) as startup:
+            reader.restart()
+            self.assertFalse(any(c.args[0].startswith(("list_algorithms", "show_gpu", "set_algorithm "))
+                                 for c in startup.call_args_list))
+        self.assertEqual(self.finish(self.post("next", self.ready()))["stats"]["decisions"], 3)
+
+    def test_deal_reloads_a_replaced_save_and_recovers_from_a_failed_load(self):
+        self.addCleanup(self.service.rng.setstate, self.service.rng.getstate())
+        self.finish(self.begin(mode="node"))
+        path = self.service.used_solve["path"]
+        self.solver.cmds(["set_board 2c3d4h5s8c", "build_tree", "go 50 steps", "wait_for_solver",
+                          f'dump_tree "{path}.new" lossless'])
+        os.replace(path + ".new", path)
+        state = self.post("next", self.ready())
+        self.assertIn("8c", state["hand"]["node"]["board"])
+        with patch.object(self.service.reader, "cmd", wraps=self.service.reader.cmd) as cmd:
+            self.finish(state)
+            self.assertTrue(any(c.args[0].startswith("calc_ev ") for c in cmd.call_args_list))
+        state = self.ready()
+        self.service.ready[0]["path"] = path + ".missing"
+        self.request("next", {"token": state["token"]}, expected=400)
+        self.service.ready[0]["path"] = path
+        self.assertEqual(self.finish(self.post("next", state))["stats"]["decisions"], 3)
+
+    def test_redeal_starts_fresh_after_solving_a_missing_street(self):
+        self.addCleanup(self.service.rng.setstate, self.service.rng.getstate())
+        path = os.path.join(self.temp.name, "missing-rivers.cfr")
+        self.solver.cmds(["set_board 2c3d4h5s", "clear_lines", "add_line 0 0 30 60 60",
+                          "build_tree", "go 50 steps", "wait_for_solver", f'dump_tree "{path}" no_rivers',
+                          f'load_tree "{path}" full'])
+        self.finish(self.begin(mode="node", node="r:0:c:c:9c"))
+        reader = self.service.reader
+        with patch.object(reader, "cmd", wraps=reader.cmd) as cmd:
+            self.finish(self.post("next", self.ready()))
+            self.assertTrue(any(c.args[0].startswith("load_tree ") for c in cmd.call_args_list))
+
     def test_selected_node_ends_after_one_decision(self):
         state = self.begin(mode="node", node="r:0:b30", seat="IP")
         self.assertEqual(state["hand"]["node"]["id"], "r:0:b30")

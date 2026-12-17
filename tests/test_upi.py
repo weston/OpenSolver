@@ -3903,6 +3903,17 @@ def check_hybrid(exe):
               f"a 0.3% solve's GPU share in 16-bit words: it reaches the target, and the tree it publishes measures "
               f"what its last report did ({values[-2:]})")
 
+        # A compact hybrid needs three library variants. Neither reach propagation nor a resumed solve
+        # should compile extra ones. Compilation order may vary across workers.
+        script[script.index("small_strats off")] = "small_strats on"
+        script[script.index("go"):] = ["go 10 steps", "wait_for_solver"] * 2 + ["exit"]
+        env["WSOLVER_GPU_PROFILE"] = "1"
+        run = subprocess.run([exe], input="\n".join(script) + "\n", capture_output=True, text=True, env=env, timeout=600)
+        libraries = sorted(re.findall(r"^GPU profile: Metal library (.+)$", run.stderr, re.M))
+        check(run.returncode == 0 and "ERROR" not in run.stdout and run.stdout.count("SOLVER: device hybrid") == 2 and
+              libraries == ["bfloat16 regrets, fp16 sums", "float32 regrets, float32 sums", "fp16 regrets, fp16 sums"],
+              f"a 16-bit hybrid shares Metal libraries across passes and solves ({libraries})")
+
 
 def main(exe, big=False):
     check_hybrid(exe)

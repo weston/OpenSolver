@@ -3418,6 +3418,38 @@ def check_metal_resume_memory(exe):
           f"an overflowing checkpoint resumes exactly on CPU ({fallback})")
 
 
+def check_metal_discovery(exe):
+    def before_listing(lines):
+        env = dict(os.environ, WSOLVER_GPU_PROFILE="1")
+        env.pop("WSOLVER_HYBRID", None)
+        proc = subprocess.run([exe], input="\n".join(lines + ["list_algorithms", "exit"]) + "\n",
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=env, timeout=60)
+        reply, discovery, options = proc.stdout.partition("GPU profile: Metal discovery ")
+        assert proc.returncode == 0 and "ERROR" not in proc.stdout and discovery and "v4_large,DCFR," in options
+        return reply
+
+    with tempfile.TemporaryDirectory() as tmp:
+        saved = os.path.join(tmp, "river.cfr")
+        cpu = before_listing(["is_ready", "set_algorithm auto", "show_settings", "set_board Kh9h4h2c7d",
+                              "set_range OOP AA,QQ", "set_range IP KK,JJ", "set_pot 0 0 100", "set_eff_stack 100",
+                              "add_line 0 50", "build_tree", "go 1 steps", "wait_for_solver", "show_iters",
+                              f'dump_tree "{saved}" lossless'])
+        check("algorithm:auto" in cpu and "wait_for_solver ok!\n1\n" in cpu,
+              "a CPU session first checks Metal when listing devices")
+        read = before_listing([f'load_tree "{saved}" full', "calc_ev OOP r:0", "show_iters"])
+        check("load_tree ok!" in read and read.endswith("\n1\n"),
+              "a saved river can be read before checking Metal")
+        flop = os.path.join(tmp, "flop.cfr")
+        built = before_listing(["set_algorithm v4_large", "small_strats on", "set_board Kh9h4h",
+                                "set_range OOP AA,QQ", "set_range IP KK,JJ", "set_pot 0 0 100",
+                                "set_eff_stack 100", "add_line 0 0 40", "build_tree smart_rivers prune_rare_any_size",
+                                f'dump_tree "{flop}" no_turns'])
+        check("dump_tree ok!" in built, "a compact CPU build can finish before checking Metal")
+        turn = before_listing([f'load_tree "{flop}"', "set_recalc_accuracy 1 1 1",
+                               "show_strategy r:0:c:c:2c", "show_node r:0:c:c:2c"])
+        check("ALREADY_RECALCED" in turn, "a missing turn can be solved before checking Metal")
+
 def check_solve_device(exe):
     u = Upi(exe)
     try:
@@ -3447,6 +3479,7 @@ def check_solve_device(exe):
         settings = [line.strip() for line in u.cmd("show_settings").splitlines()]
         gpu_default = "algorithm:v4_metal" in settings or "algorithm:v4_gpu" in settings
         if "algorithm:v4_metal" in settings:
+            check_metal_discovery(exe)
             check_metal_resume_memory(exe)
         gpu = run() if gpu_default else run("v4_gpu")
         check(["SOLVER: device gpu"] in u.solver_msgs,

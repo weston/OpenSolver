@@ -171,7 +171,7 @@ uint64_t available_memory_bytes() {
 
 // ------------------------------------------------------------------------------------------------
 
-Upi::Upi() : algorithm_(gpu_preferred() ? kGpuAlgorithm : "auto"), algorithm_default_(gpu_preferred()) {
+Upi::Upi() {
   init_cards();
   cfg_.iso_flop = true;
   cfg_.iso_turn = false;
@@ -417,7 +417,7 @@ void Upi::start_solver(double seconds, long long steps, std::shared_ptr<SubtreeJ
     solver_->set_average_sampling(AverageSampling::Dense);
   // Metal's hybrid too: its GPU share holds bfloat16 regrets and fp16 sums where the whole-tree solve would
   solver_->select_sampled_averaging(accuracy_solve ? target : 0.,
-                                    gpu_algorithm(algorithm) || (metal_available() && hybrid_algorithm(algorithm)));
+                                    gpu_algorithm(algorithm) || (hybrid_algorithm(algorithm) && metal_available()));
   if (!sub && (accuracy_solve || target > 0.) && !solver_->is_bfloat_target(target))
     solver_->set_bfloat_regrets(false);
   if (solver_->fp16_sums() && (tree_->iterations >= 1024 ||
@@ -432,12 +432,20 @@ void Upi::start_solver(double seconds, long long steps, std::shared_ptr<SubtreeJ
   // when chosen (the viewer's CPU and GPU together, and Auto's pick of them): its timing reads true only from above
   // (#589) and changes the rounding from run to run (#631), and on a 16 GB M4 it moved HUNL SRP Medium's 16-bit share
   // from 75% to 68% at iteration 20 for a rebuild that did not fit, the rest on the CPU (95 s against 47.5 s).
-  const bool timed = hybrid && !algorithm_default_ && !metal_available();
+  const bool timed = hybrid && !algorithm_.empty() && !metal_available();
   solve_gpu_ = gpu;
   solver_thread_ = std::thread([this, seconds, steps, gpu, hybrid, timed, stable_flop, sub = std::move(sub),
                                 endl_str = std::move(endl_str)] {
     solver_thread_main(seconds, steps, std::move(sub), endl_str, gpu, hybrid, timed, stable_flop);
   });
+}
+
+// Discover the device only if the session needs the default. In particular,
+// a client that starts by selecting the CPU need never initialize Metal.
+const std::string& Upi::configured_algorithm() const {
+  if (!algorithm_.empty()) return algorithm_;
+  static const std::string preferred = gpu_preferred() ? kGpuAlgorithm : "auto";
+  return preferred;
 }
 
 // The algorithm a solve of the tree runs. Apple Silicon's default (#589) solves a whole flop tree on the CPU and
@@ -446,7 +454,8 @@ void Upi::start_solver(double seconds, long long steps, std::shared_ptr<SubtreeJ
 // What either cannot take goes to the CPU for the same reasons.
 std::string Upi::solve_algorithm(bool subtree) const {
   const bool flop = tree_ && !subtree && !tree_->cfg.preflop && !tree_->nodes.empty() && tree_->nodes[0].board_len == 3;
-  return algorithm_default_ && flop ? "v4_hybrid" : algorithm_;
+  const auto& algorithm = configured_algorithm();
+  return flop && algorithm_.empty() && gpu_algorithm(algorithm) ? "v4_hybrid" : algorithm;
 }
 
 void Upi::start_subtree_solve(const NodeRef& r, double seconds, long long steps) {
@@ -1035,7 +1044,7 @@ std::string Upi::cmd_build_tree(const Args& a) {
       (any_size || tree_->nodes.size() >= kRareMinNodes)) {
     try {
       const auto algorithm = solve_algorithm(false);
-      const bool words = tree_->compressed && metal_available() && (gpu_algorithm(algorithm) || hybrid_algorithm(algorithm));
+      const bool words = tree_->compressed && (gpu_algorithm(algorithm) || hybrid_algorithm(algorithm)) && metal_available();
       const uint64_t budget = words ? std::min(tree_->memory_bytes(), available_memory_bytes() * 3 / 4) : 0;
       c.rare_lines = rare_turn_lines(kRareLine, kRareSteps);
       // Rebuild even if nothing was pruned: the rough solve wrote the rows.
@@ -1081,7 +1090,9 @@ void Upi::plan_outcome_tables(GameTree& t, uint64_t avail, bool compress) const 
   t.table_limit = outcome_tables_ == "auto" ? avail * 9 / 10 : 0;
   t.limit_compress = compress;
   t.limit_preds = predictive_;
-  t.gpu_tables = gpu_algorithm(algorithm_);
+  // A load for browsing may never need a device, even with all-ins on the turn.
+  if (algorithm_.empty()) t.gpu_tables.reset();
+  else t.gpu_tables = gpu_algorithm(algorithm_);
   t.allin_plan = outcome_tables_ == "fast" ? 3 : -1;
 }
 
@@ -1125,7 +1136,7 @@ std::string Upi::build_from(GameConfig c, bool mem_ignore, bool pessimistic, con
     // and tables add about a quarter to the state) stays float32; one that would not keeps the CPU's choice.
     const uint64_t th = threads_ > 0 ? static_cast<uint64_t>(threads_)
                                      : std::max<uint64_t>(1, std::thread::hardware_concurrency());
-    const uint64_t gpu_limit = gpu_algorithm(algorithm_) ? gpu_tree_limit_bytes() : 0;
+    const uint64_t gpu_limit = gpu_algorithm(configured_algorithm()) ? gpu_tree_limit_bytes() : 0;
     const bool for_gpu = gpu_limit && full <= gpu_limit;
     t->compressed = c.preflop || full > avail * 9 / 10 || (!for_gpu && full * th >= (uint64_t(2) << 30));
 #endif
@@ -1151,7 +1162,7 @@ std::string Upi::build_from(GameConfig c, bool mem_ignore, bool pessimistic, con
   apply_pcfr_settings();
   solver_->pruning = pruning_;
   solver_->prune_period = prune_period_;
-  tree_alg_ = algorithm_;
+  tree_alg_ = configured_algorithm();
   iterations_ = 0;
   discount_restart_ = 0;
   solve_seconds_ = 0;
@@ -1254,7 +1265,7 @@ void Upi::register_commands() {
                   "algorithm:%s\ncompression_level (1-21): %d\ncompression_precision (6-16): %d",
                   accuracy_, accuracy_fraction_ ? "fraction" : "chips", threads_, info_freq_, 1.0, recalc_accuracy_[0],
                   recalc_accuracy_[1], recalc_accuracy_[2], cfg_.iso_flop ? 1 : 0, cfg_.iso_turn ? 1 : 0,
-                  ignore_mem_check_ ? 1 : 0, algorithm_.c_str(), compression_level_, compression_precision_);
+                  ignore_mem_check_ ? 1 : 0, configured_algorithm().c_str(), compression_level_, compression_precision_);
     return std::string(buf);
   };
   H["bench"] = [this](const Args&) { return cmd_bench(); };
@@ -1834,7 +1845,6 @@ void Upi::register_commands() {
     if (solving_ && gpu_algorithm(a[0]) != solve_gpu_)
       throw CmdError{"stop the solver first"};
     algorithm_ = a[0];
-    algorithm_default_ = false;
     return std::string("set_algorithm ok!");
   };
   H["ignore_mem_check"] = [this](const Args& a) {

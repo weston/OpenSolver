@@ -20,6 +20,8 @@ class ThreadPool {
   ~ThreadPool();
   void set_threads(int threads);  // total threads including the caller; <=0 -> hardware
   int threads() const { return nthreads_; }
+  // Scheduling hint only. A worker may have taken a job since this read.
+  int idle_threads() const { return idle_.load(std::memory_order_relaxed); }
 
   // Runs f(i) for i in [0, n). Safe to call recursively from inside f.
   // widen=false: the tasks do not count toward the exposed parallel width, so loops nested

@@ -2994,10 +2994,11 @@ bool Solver::betting_rivers(int p, std::span<const Deal> lines, bool pair) {
 
   const int width = Report ? 2 * (pair ? Hp + Ho : Hp) : Hp;
   for (const auto& d : lines) std::fill_n(d.sum, width, 0.f);
-  for (size_t k = 0; k < ci.cards.size(); ++k) {
+  // Each river has its own strategy rows and worker scratch. Add its
+  // results to the turn on the calling thread, in original card order.
+  auto board = [&](size_t k, float* values) {
     ArenaScope sc;
     const int card = ci.cards[k];
-    float* values = sc.a.alloc(lines.size() * width);
     if constexpr (Report) {
       auto evaluate = [&](int player, int offset, RiverPolicies policies) {
         const int H = g_.num_hands(player), O = g_.num_hands(1 - player);
@@ -3031,6 +3032,9 @@ bool Solver::betting_rivers(int p, std::span<const Deal> lines, bool pair) {
       }
       river_up(p);
     }
+  };
+  auto collect = [&](size_t k, float* values) {
+    const int card = ci.cards[k];
     for (size_t j = 0; j < lines.size(); ++j) {
       auto add = [&](int player, int offset) {
         float* out = values + j * width + offset;
@@ -3046,6 +3050,35 @@ bool Solver::betting_rivers(int p, std::span<const Deal> lines, bool pair) {
         }
       }
     }
+  };
+  // Keep working locally while the pool is busy. If another thread
+  // runs out of work, share the remaining cards within 512 KiB of
+  // result space per batch. A single card always fits the serial path.
+  constexpr size_t max_values = 512 * 1024 / sizeof(float);
+  constexpr size_t grain = 4;
+  const size_t stride = lines.size() * width;
+  const size_t size = ci.cards.size();
+  // The batch needs at least two tasks. Small groups cost less to do locally.
+  const bool share = parallel && lines.size() * (Hp + Ho) >= 2048 && stride <= max_values / (grain + 1) &&
+                     pool().threads() > 1;
+  size_t k = 0;
+  while (k < size) {
+    ArenaScope sc;
+    size_t batch = 1;
+    if (share && k % grain == 0 && size - k > grain && pool().idle_threads() > 0)
+      batch = std::min(size - k, max_values / stride);
+    float* values = sc.a.alloc(batch * stride);
+    if (batch > 1) {
+      pool().parallel_for(static_cast<int>((batch + grain - 1) / grain), [&](int i) {
+        const size_t first = i * grain;
+        const size_t end = std::min(first + grain, batch);
+        for (size_t j = first; j < end; ++j) board(k + j, values + stride * j);
+      });
+    } else {
+      board(k, values);
+    }
+    for (size_t i = 0; i < batch; ++i) collect(k + i, values + stride * i);
+    k += batch;
   }
   const float inv = 1.f / float(ci.num_possible);
   for (const auto& d : lines)
@@ -3186,16 +3219,18 @@ std::vector<const float*> Solver::prepare_deals(int p, bool average, const float
     auto is_checkdown = [&](const Deal& d) { return forced[d.node->anode]; };
     const auto split = checks >= min_checks ? std::partition(rivers.begin(), rivers.end(), is_checkdown)
                                             : rivers.begin();
-    const std::span<const Deal> decisions(split, rivers.end());
-    if (average ? betting_rivers<true>(p, decisions, pair) : betting_rivers<false>(p, decisions, false))
-      for (const auto& d : decisions) ready[d.node->aux] = d.sum;
     const std::span<const Deal> checkdowns(rivers.begin(), split);
+    // Finish the checkdowns first. Other workers can help finish the
+    // larger betting group if this is one of the last turns left.
     if (checkdowns.size() >= min_checks && checkdown_rivers(p, checkdowns, pair))
       for (const auto& d : checkdowns) {
         if (average) std::copy_n(d.sum, Hp, d.sum + Hp);
         if (pair) std::copy_n(d.sum + 2 * Hp, Ho, d.sum + 2 * Hp + Ho);
         ready[d.node->aux] = d.sum;
       }
+    const std::span<const Deal> decisions(split, rivers.end());
+    if (average ? betting_rivers<true>(p, decisions, pair) : betting_rivers<false>(p, decisions, false))
+      for (const auto& d : decisions) ready[d.node->aux] = d.sum;
     if (!group) return;
     if (pair)
       for (const auto& d : rivers)

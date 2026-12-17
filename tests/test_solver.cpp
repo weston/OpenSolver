@@ -2132,6 +2132,28 @@ static bool row_codes(GameTree& g, const GNode& n, float peak) {
          std::memcmp(g.strat_q.data() + g.qo(n), sums, sizeof(sums)) == 0;
 }
 
+// With a fixed seed, shifting all weights by a power of two changes the
+// scale alone, even when their reciprocal multiplier would overflow (#817).
+static bool tiny_strategy_sums(GameTree& g, const GNode& n) {
+  const uint16_t* keep = g.keep_of(n);
+  const float pattern[] = {0.f, 1.f, .5f, .25f, .75f, 0.f};
+  std::vector<float> row(g.node_size(n)), scaled(row.size());
+  for (size_t i = 0; i < row.size(); ++i) row[i] = pattern[i % 6];
+  for (size_t i = 0; i < 6; ++i) row[keep ? keep[i] : i] = pattern[i];
+  const uint16_t* codes = g.strat_q.data() + g.qo(n);
+  for (uint32_t seed = 0; seed < 8; ++seed) {
+    g.round_seed = seed;
+    g.strat_commit(n, row.data());
+    const std::vector<uint16_t> expected(codes, codes + g.stored_size(n));
+    for (float peak : {0x1p-113f, 0x1p-118f}) {
+      for (size_t i = 0; i < row.size(); ++i) scaled[i] = row[i] * peak;
+      g.strat_commit(n, scaled.data(), seed & 1 ? peak : -1.f);
+      if (g.sscale[n.aux] != peak / 65535.f || !std::equal(expected.begin(), expected.end(), codes)) return false;
+    }
+  }
+  return true;
+}
+
 // A river containing either card of the only combo leaves zero entries.
 // Such a row expands to zeros and owns no part of the next row (#794).
 static bool empty_compact_rows() {
@@ -2252,7 +2274,7 @@ static bool compact_rows_roundtrip() {
   for (uint32_t ni : compact) {
     const GNode& n = gc.nodes[ni];
     if (GameTree::shares_row(n) || gc.row_len(n) < 6) continue;
-    tiny = true;
+    tiny = tiny_strategy_sums(gc, n) && tiny_strategy_sums(gf, gf.nodes[ni]);
     for (float peak : {1.0f, 0x1p-118f})
       tiny &= row_codes(gc, n, peak) && row_codes(gf, gf.nodes[ni], peak);
     break;

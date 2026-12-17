@@ -1410,7 +1410,16 @@ void GameTree::strat_commit(const GNode& n, const float* data, float maxval) {
     return;
   }
   sscale[n.aux] = m / 65535.0f;
-  const float inv = 65535.0f / m;
+  float inv = 65535.0f / m;
+  if (!std::isfinite(inv)) [[unlikely]] {
+    // Shift both operands by the same power of two. Even the smallest positive
+    // float then has a finite multiplier. Keep the original scale and draws.
+    constexpr float shift = 0x1p64f;
+    float* scaled = full_rows_tmp<float>(len);
+    for (size_t i = 0; i < len; ++i) scaled[i] = nonnegative_sum(data[i]) * shift;
+    data = scaled;
+    inv = 65535.0f / (m * shift);
+  }
   // Stochastic rounding (see round_seed): floor(x + u), u uniform in [0, 1) read from a fixed table of
   // uniforms at an offset that a hash of the node's slot and the iteration's seed picks.
   const float* U = rounding_uniforms();

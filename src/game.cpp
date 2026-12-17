@@ -14,6 +14,7 @@
 #include "compact_rows.hpp"
 
 #include "eval.hpp"
+#include "strength_order.hpp"
 
 namespace pio {
 
@@ -860,122 +861,117 @@ void GameTree::select_rows(bool compact) {
 }
 
 namespace {
-// Runouts whose ranks are held back before they are added to the table (see the fill without boards).
-// Measured on 200 flops with every hand (M4, 10 threads, whole build): 1 runout 9.5 s, 4 7.3 s,
-// 8 7.1 s, 16 7.0 s, 32 7.2 s, 64 7.6 s - flat from 4 to 32, so the value is not a tuned one.
-constexpr int ALLIN_FILL_BLOCK = 16;
-template <class E>
-void fill_allin_table(const GameTree& g, const AllinRunouts& ar, const std::vector<uint8_t>& compat, std::vector<E>& e2) {
+// Each hand has one byte per runout. A fixed board has at most 91
+// rank pairs, plus at most 1 + 13 + 78 flush values from zero, one or
+// two cards of the only suit that can make a flush. Zero on the left
+// and 255 on the right make a blocked hand or unused column score zero.
+template <int B, class E, class T>
+void fill_allin_table(const GameTree& g, const AllinRunouts& ar, std::vector<E>& e2, std::vector<T>& triangle) {
+  static_assert(B * 2 <= UINT8_MAX);
+  using Row = std::array<uint8_t, B>;
   const int H0 = g.num_hands(0), H1 = g.num_hands(1);
-  e2.assign(static_cast<size_t>(H0) * H1, 0);
-  std::vector<int16_t> r0(H0), r1(H1);
-  for (uint32_t bid : ar.boards) {
-    const ShowdownBoard& sb = g.showdowns[bid];
-    std::fill(r0.begin(), r0.end(), int16_t(-1));
-    std::fill(r1.begin(), r1.end(), int16_t(-1));
-    int i0 = 0, j0 = 0;
-    int16_t gi = 0;
-    for (const auto& gr : sb.groups[0]) {  // strength groups ascending: the group index is the rank
-      for (int i = i0; i < gr.first; ++i) r0[sb.ent[0][i].idx] = gi;
-      for (int j = j0; j < gr.second; ++j) r1[sb.ent[1][j].idx] = gi;
-      i0 = gr.first;
-      j0 = gr.second;
-      ++gi;
-    }
-    for (int h = 0; h < H0; ++h) {
-      const int16_t rh = r0[h];
-      if (rh < 0) continue;
-      E* row = e2.data() + static_cast<size_t>(h) * H1;
-      const uint8_t* cr = compat.data() + static_cast<size_t>(h) * H1;
-      for (int o = 0; o < H1; ++o) {
-        const int16_t ro = r1[o];
-        const E v = static_cast<E>(ro < 0 ? 0 : rh > ro ? 2 : rh == ro ? 1 : 0);
-        row[o] = static_cast<E>(row[o] + (cr[o] ? v : 0));
-      }
-    }
+  const int blocks = (ar.runouts + B - 1) / B;
+  Row missing{};
+  missing.fill(UINT8_MAX);
+  std::vector<Row> oop(blocks * H0), ip(blocks * H1, missing);
+  std::vector<uint16_t> combined;
+  std::vector<std::array<int, 5>> boards;
+  if (ar.boards.empty()) {
+    // Without stored boards, rank a hand just once even if both players have it.
+    combined.reserve(std::min(NUM_COMBOS, H0 + H1));
+    for (int c = 0; c < NUM_COMBOS; ++c)
+      if (g.local[0][c] >= 0 || g.local[1][c] >= 0) combined.push_back(static_cast<uint16_t>(c));
+    boards.reserve(ar.runouts);
+    for_each_runout(ar, [&](const std::vector<int>& board) {
+      std::copy(board.begin(), board.end(), boards.emplace_back().begin());
+    });
   }
-}
-
-// The same counts for a set whose boards are not stored: strengths straight from the evaluator, so
-// nothing but the table is ever allocated for the set. The runouts are taken ALLIN_FILL_BLOCK at a
-// time: a row of the table then takes the ranks of all of them while it sits in the first-level cache,
-// instead of the whole table (3.5 MB for a flop with every hand) being streamed once per runout.
-template <class E>
-void fill_allin_table(const GameTree& g, const AllinRunouts& ar, std::vector<E>& e2) {
-  const int H0 = g.num_hands(0), H1 = g.num_hands(1);
-  const int B = ALLIN_FILL_BLOCK;
-  e2.assign(static_cast<size_t>(H0) * H1, 0);
-  std::vector<uint32_t> s0(H0), s1(H1), all;  // strength, 0 for a hand the board blocks
-  std::vector<int16_t> r0(static_cast<size_t>(B) * H0), r1(static_cast<size_t>(B) * H1);
-  all.reserve(static_cast<size_t>(H0) + H1);
-  int nb = 0;
-  auto flush = [&] {
-    for (int h = 0; h < H0; ++h) {
-      E* row = e2.data() + static_cast<size_t>(h) * H1;
-      for (int b = 0; b < nb; ++b) {
-        const int16_t rh = r0[static_cast<size_t>(b) * H0 + h];
-        if (rh < 0) continue;
-        const int16_t* r = r1.data() + static_cast<size_t>(b) * H1;
-        for (int o = 0; o < H1; ++o) row[o] = static_cast<E>(row[o] + (rh > r[o]) + (rh >= r[o]));
+  auto rank = [&](int part) {
+    const int first = part * B;
+    const int count = std::min<int>(B, ar.runouts - first);
+    Row* left = oop.data() + part * H0;
+    Row* right = ip.data() + part * H1;
+    std::vector<RankedHand> hands;
+    hands.reserve(combined.size());
+    for (int k = 0; k < count; ++k) {
+      uint8_t value = 0;
+      if (!ar.boards.empty()) {
+        const auto& sb = g.showdowns[ar.boards[first + k]];
+        int i = 0, j = 0;
+        for (auto [a, b] : sb.groups[0]) {
+          ++value;
+          while (i < a) left[sb.ent[0][i++].idx][k] = value;
+          while (j < b) right[sb.ent[1][j++].idx][k] = value;
+        }
+      } else {
+        int cards[7];
+        uint64_t mask = 0;
+        for (int i = 0; i < 5; ++i) {
+          cards[i] = boards[first + k][i];
+          mask |= card_bit(cards[i]);
+        }
+        hands.clear();
+        for (uint16_t c : combined) {
+          if (combo_mask(c) & mask) continue;
+          cards[5] = COMBOS[c].hi;
+          cards[6] = COMBOS[c].lo;
+          hands.emplace_back(evaluate(cards, 7), c);
+        }
+        sort_strengths(hands);
+        uint32_t last = 0;
+        for (auto [strength, c] : hands) {
+          if (strength != last) ++value;
+          last = strength;
+          const int h = g.local[0][c], o = g.local[1][c];
+          if (h >= 0) left[h][k] = value;
+          if (o >= 0) right[o][k] = value;
+        }
       }
     }
-    nb = 0;
   };
-  for_each_runout(ar, [&](const std::vector<int>& b) {
-    const uint64_t mask = board_mask(b);
-    int cs[7];
-    for (int i = 0; i < 5; ++i) cs[i] = b[i];
-    all.clear();
-    for (int h = 0; h < H0; ++h) {
-      s0[h] = 0;
-      if (combo_mask(g.hands[0][h]) & mask) continue;
-      cs[5] = g.hcard[0][0][h];
-      cs[6] = g.hcard[0][1][h];
-      all.push_back(s0[h] = evaluate(cs, 7));
-    }
-    for (int o = 0; o < H1; ++o) {
-      s1[o] = 0;
-      if (combo_mask(g.hands[1][o]) & mask) continue;
-      const int32_t same = g.same_hand[1][o];
-      if (same >= 0) {
-        s1[o] = s0[same];
-        continue;
+  pool().parallel_for(blocks, rank);
+
+  // A compact table needs only the live hands below the diagonal.
+  // Accumulate a single row in local hand order and pack it on the way out.
+  const bool tri = g.compact_tables();
+  const int rows = tri ? static_cast<int>(ar.live.size()) : H0;
+  if (tri) triangle.resize(rows * (rows - 1) / 2);
+  else e2.assign(static_cast<size_t>(H0) * H1, 0);
+  auto fill = [&](int i) {
+    if (tri && i == 0) return;
+    const int h = tri ? ar.live[i] : i;
+    const int limit = tri ? h : H1;
+    E buffer[NUM_COMBOS];
+    E* row = tri ? buffer : e2.data() + static_cast<size_t>(h) * H1;
+    if (tri) std::fill_n(buffer, limit, E{});
+    for (int part = 0; part < blocks; ++part) {
+      const Row& left = oop[part * H0 + h];
+      const Row* right = ip.data() + part * H1;
+      for (int o = 0; o < limit; ++o) {
+        uint8_t add = 0;
+        for (int k = 0; k < B; ++k) {
+          const auto x = left[k], y = right[o][k];
+          add += (x > y) + (x >= y);  // two per win, one per tie
+        }
+        row[o] = static_cast<E>(row[o] + add);
       }
-      cs[5] = g.hcard[1][0][o];
-      cs[6] = g.hcard[1][1][o];
-      all.push_back(s1[o] = evaluate(cs, 7));
     }
-    // Ranks in 16 bits (a board has at most 2 * 1,081 hands), so the pair loop above is narrow.
-    std::sort(all.begin(), all.end());
-    all.erase(std::unique(all.begin(), all.end()), all.end());
-    auto rank = [&](uint32_t v) { return static_cast<int16_t>(std::lower_bound(all.begin(), all.end(), v) - all.begin()); };
-    int16_t* q0 = r0.data() + static_cast<size_t>(nb) * H0;
-    int16_t* q1 = r1.data() + static_cast<size_t>(nb) * H1;
-    for (int h = 0; h < H0; ++h) q0[h] = s0[h] ? rank(s0[h]) : int16_t(-1);
-    for (int o = 0; o < H1; ++o) q1[o] = s1[o] ? rank(s1[o]) : INT16_MAX;  // above every rank: counts 0
-    if (++nb == B) flush();
-  });
-  flush();
-  // Pairs sharing a card never meet: their counts are 0, so a reach on them contributes nothing.
-  for (int h = 0; h < H0; ++h)
+    // For disjoint pairs, subtracting valid converts twice the win
+    // count plus ties to wins minus losses. Shared cards always score 0.
     for (int k = 0; k < 2; ++k)
-      for (uint16_t o : g.hands_with_card[1][g.hcard[0][k][h]]) e2[static_cast<size_t>(h) * H1 + o] = 0;
+      for (uint16_t o : g.hands_with_card[1][g.hcard[0][k][h]]) row[o] = tri ? static_cast<E>(ar.valid) : 0;
+    if (tri) {
+      T* dest = triangle.data() + i * (i - 1) / 2;
+      for (int j = 0; j < i; ++j) dest[j] = static_cast<T>(row[ar.live[j]] - ar.valid);
+    }
+  };
+  // Scheduling individual rows costs more than it saves on turn
+  // tables and small ranges. Different tables already run in parallel.
+  if (blocks > 1 && H0 * H1 >= 65536) pool().parallel_for(rows, fill);
+  else
+    for (int i = 0; i < rows; ++i) fill(i);
 }
 
-// A full table as filled above, made compact: AllinRunouts::tri8 / tri16.
-template <class E, class T>
-void compact_allin_table(const GameTree& g, AllinRunouts& ar, const std::vector<E>& e2, std::vector<T>& tri) {
-  const size_t H = static_cast<size_t>(g.num_hands(0));
-  const size_t n = ar.live.size();
-  tri.assign(n * (n - (n > 0)) / 2, 0);
-  T* t = tri.data();
-  for (size_t i = 1; i < n; ++i) {
-    const E* row = e2.data() + ar.live[i] * H;
-    const uint64_t mi = combo_mask(g.hands[0][ar.live[i]]);
-    for (size_t j = 0; j < i; ++j, ++t)
-      if (!(combo_mask(g.hands[0][ar.live[j]]) & mi)) *t = static_cast<T>(static_cast<int>(row[ar.live[j]]) - ar.valid);
-  }
-}
 }  // namespace
 
 void GameTree::build_allin_tables() {
@@ -995,23 +991,11 @@ void GameTree::build_allin_tables() {
     built |= allins[i].built();
   }
   if (todo.empty() || built) return;
-  // Pairs sharing a card never meet: their counts stay 0, so a reach on them contributes nothing.
-  std::vector<uint8_t> compat;
-  for (uint32_t i : todo)
-    if (!allins[i].boards.empty() && compat.empty()) {
-      compat.resize(static_cast<size_t>(H0) * H1);
-      for (int h = 0; h < H0; ++h) {
-        const uint64_t mh = combo_mask(hands[0][h]);
-        for (int o = 0; o < H1; ++o) compat[static_cast<size_t>(h) * H1 + o] = (combo_mask(hands[1][o]) & mh) == 0;
-      }
-    }
   const bool use_gpu = need_device && (gpu_tables.has_value() ? *gpu_tables && gpu_available() : gpu_preferred());
   std::function<void(int)> fn = [&](int k) {
     AllinRunouts& ar = allins[todo[static_cast<size_t>(k)]];
     ar.valid = static_cast<int>(std::lround(1.0 / static_cast<double>(ar.scale)));
     const bool small = ar.runouts <= 127;  // 2 * 127 fits uint8
-    std::vector<uint8_t> full8;  // a compact table is filled as a full one first, which then goes
-    std::vector<uint16_t> full16;
     if (tri) {
       uint64_t mask = 0;
       for (uint8_t card : ar.cards) mask |= card_bit(card);
@@ -1034,11 +1018,8 @@ void GameTree::build_allin_tables() {
         if (tri) throw;
       }
     }
-    std::vector<uint8_t>& t8 = tri ? full8 : ar.e2b;
-    std::vector<uint16_t>& t16 = tri ? full16 : ar.e2;
-    if (ar.boards.empty()) small ? fill_allin_table(*this, ar, t8) : fill_allin_table(*this, ar, t16);
-    else small ? fill_allin_table(*this, ar, compat, t8) : fill_allin_table(*this, ar, compat, t16);
-    if (tri) small ? compact_allin_table(*this, ar, full8, ar.tri8) : compact_allin_table(*this, ar, full16, ar.tri16);
+    if (small) fill_allin_table<48>(*this, ar, ar.e2b, ar.tri8);
+    else fill_allin_table<96>(*this, ar, ar.e2, ar.tri16);
   };
   pool().parallel_for(static_cast<int>(todo.size()), fn);
 }

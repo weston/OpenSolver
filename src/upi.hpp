@@ -1,6 +1,7 @@
 // UPI (Universal Poker Interface) command processor.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -291,6 +292,14 @@ class Upi {
     std::vector<float> cfv;
   };
   std::deque<NodeValues> recent_values_;
+  // Graphs and Blockers each request both players' equities. The command
+  // reader can reuse a reply for exactly the same board and reaches.
+  struct NodeEquity {
+    std::vector<int> board;
+    std::array<float, NUM_COMBOS> hero, villain;
+    std::string reply;
+  };
+  std::deque<NodeEquity> recent_equities_;
   TreePauseRequests pause_requests_;
   bool held_ = false;  // `hold` (viewer extension) is keeping a running solve parked
   void release_hold();

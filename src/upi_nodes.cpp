@@ -680,6 +680,7 @@ std::string Upi::cmd_calc_eq(const Args& a, bool pp, bool node) {
   int p = player_arg(a[0]);
   std::array<float, NUM_COMBOS> hero{}, vil{};
   std::vector<int> board;
+  bool keep = false;
   if (node) {
     if (a.size() < 2) throw CmdError{"incorrect or missing argument"};
     TreePause np(pause_requests_, tree_mu_, pause_cv_, pause_mu_);
@@ -691,6 +692,16 @@ std::string Upi::cmd_calc_eq(const Args& a, bool pp, bool node) {
     to_1326(p, r.frame, (p == 0 ? r0 : r1).data(), hero.data());
     to_1326(1 - p, r.frame, (p == 0 ? r1 : r0).data(), vil.data());
     board = r.board;
+    keep = !solving_ && (!tree_->lazy || !tree_->lazy->failed.load());
+    if (keep) {
+      // Check the actual inputs after any on-demand recalculation. A path
+      // alone would miss changes to an ancestor's strategy.
+      constexpr size_t bytes = NUM_COMBOS * sizeof(float);
+      for (const auto& e : recent_equities_)
+        if (e.board == board && !std::memcmp(e.hero.data(), hero.data(), bytes) &&
+            !std::memcmp(e.villain.data(), vil.data(), bytes))
+          return e.reply;
+    }
   } else {
     if (cfg_.board.size() < 3) throw CmdError{"incorrect or missing argument"};
     for (int i = 0; i < NUM_COMBOS; ++i) {
@@ -730,6 +741,10 @@ std::string Upi::cmd_calc_eq(const Args& a, bool pp, bool node) {
   }
   std::string s = floats_line(eq.data(), NUM_COMBOS) + "\n" + floats_line(mu.data(), NUM_COMBOS);
   if (node) s += "\n" + fmt(er.total);
+  if (keep) {
+    if (recent_equities_.size() == 2) recent_equities_.pop_front();
+    recent_equities_.push_back({std::move(board), hero, vil, s});
+  }
   return s;
 }
 

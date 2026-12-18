@@ -2027,6 +2027,7 @@ void Upi::register_commands() {
   H["clear_cache"] = [this](const Args&) {
     TreePause tp(pause_requests_, tree_mu_, pause_cv_, pause_mu_);
     cached_root_stats_.reset();
+    recent_equities_.clear();
     return std::string("clear_cache ok!");
   };
   H["deactivate"] = [](const Args&) { return std::string("Deactivation successful!"); };

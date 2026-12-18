@@ -2110,10 +2110,13 @@ static bool compact_sums_match(bool digits) {
       table[k] = static_cast<E>(static_cast<int>((k * 57 + 23) % (2 * limit + 1)) - limit);
     auto at = [&](int i, int j) { return table[i * (i - 1) / 2 + j]; };
     // Dense, all zero, one empty group at each position, and repeated empty groups.
-    for (int gap : {-1, -2, 0, 1, 2, 3, 4, -3}) {
+    // The last pattern selects both columns, only the earlier,
+    // only the later and neither, within each group of eight hands.
+    for (int gap : {-1, -2, 0, 1, 2, 3, 4, -3, -4}) {
       std::vector<float> r(n), s(n), ref(n);
       for (int i = 0; i < n; ++i)
-        if (gap != -2 && i / 16 != gap && (gap != -3 || i / 16 % 3 == 0))
+        if (gap != -2 && i / 16 != gap && (gap != -3 || i / 16 % 3 == 0) &&
+            (gap != -4 || i % 8 < 3 || i % 8 == 5))
           r[i] = std::ldexp(1.f, -(i * 13 % 31));
       triangle::sum(table.data(), r.data(), s.data(), n, digits);
       ReachDigits q;
@@ -2155,6 +2158,7 @@ static bool compact_float_sums() {
 static bool compact_digit_sums() {
   if (!compact_sums_match<int8_t>(true)) return false;
   std::puts("[compact tables] byte tables match direct whole-number sums");
+  std::puts("[turn counts] paired, single and missing columns agree");
   return true;
 }
 

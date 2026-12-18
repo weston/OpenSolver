@@ -76,6 +76,60 @@ static bool compatible_hands() {
   return true;
 }
 
+// Price all four table choices from the boards actually kept. Two flops share
+// two cards, so the same five-card board can be used by both and by both streets.
+static bool allin_levels() {
+  GameConfig cfg;
+  cfg.preflop = true;
+  cfg.collapse_checkdowns = true;
+  cfg.pot[0] = 100, cfg.pot[1] = 50;
+  cfg.eff_stack = 10000;
+  cfg.lines.add = {{250, 250}, {10000, 10000}};
+  Schematic sc;
+  sc.exit_line = {250, 250};
+  sc.pot[0] = sc.pot[1] = 250;
+  sc.eff_stack = 10000;
+  sc.lines.add = {{250, 500, 500, 1000}, {250, 250, 500, 10000}, {250, 10000}};
+  cfg.schematics.push_back(sc);
+  for (int c : {parse_card("2s"), parse_card("7h")})
+    cfg.subset.push_back({1.f, {parse_card("Qs"), parse_card("4h"), c}});
+  std::string err;
+  if (!parse_range("22+,A2s+,KTs+,AKo", cfg.range[0], err)) return false;
+  for (bool same : {true, false}) {
+    cfg.range[1] = cfg.range[0];
+    if (!same && !parse_range("QQ+,AQs+,AKo", cfg.range[1], err)) return false;
+    int best = -1;
+    uint64_t least = 0;
+    for (int ask : {0, 1, 2, 3, -1}) {
+      GameTree g;
+      g.allin_plan = ask;
+      if (!g.build(cfg, err, false)) return false;
+      uint64_t bytes = 0;
+      int chosen = 0, levels = 0;
+      for (const AllinRunouts& ar : g.allins) {
+        if (ar.exact) continue;
+        const int level = ar.cards.size() == 4 ? 2 : 1;
+        levels |= level;
+        uint64_t mask = 0;
+        for (uint8_t c : ar.cards) mask |= card_bit(c);
+        int live = 0;
+        for (uint16_t h : g.hands[0]) live += (combo_mask(h) & mask) == 0;
+        if (live != g.allin_live_hands(ar)) return false;
+        if (ar.table) {
+          chosen |= level;
+          bytes += g.allin_table_bytes(ar);
+        }
+      }
+      for (const auto& sb : g.showdowns)
+        bytes += sizeof(sb) + sizeof(SdEntry) * (sb.ent[0].size() + sb.ent[1].size());
+      if (levels != 3 || chosen != (ask < 0 ? best : ask)) return false;
+      if (ask >= 0 && (best < 0 || bytes <= least)) best = ask, least = bytes;
+    }
+  }
+  std::puts("[all-in levels] prices from the retained boards and hand counts agree");
+  return true;
+}
+
 // Check the hand counts either side of a vector and every possible short last block, including
 // hands with no positive regrets. Use the game's decoded values so 16-bit rounding is part of the input.
 static bool regret_matching_rows() {
@@ -3235,6 +3289,7 @@ int main(int argc, char** argv) {
   fails += !compact_float_sums();
   fails += !compact_digit_sums();
   fails += !reach_digits_sums();
+  fails += !allin_levels();
   fails += !preflop_runout_tables();
   fails += !checkdown_batches_match();
   fails += !betting_batches_match();

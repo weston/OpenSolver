@@ -18,6 +18,7 @@
 #include "../src/range.hpp"
 #include "../src/reach_digits.hpp"
 #include "../src/solver.hpp"
+#include "../src/triangle_sums.hpp"
 #include "../src/state_transfer.hpp"
 #include "../src/gpu.hpp"
 #include "../src/upi.hpp"
@@ -1843,6 +1844,51 @@ static bool preflop_runout_tables() {
   return ok;
 }
 
+// Check each hand separately, including every short last group. Powers of two
+// keep the products exact while still making the order of accumulation matter.
+template <class E>
+static bool compact_sums_match(bool digits) {
+  auto check = [&](int n) {
+    std::vector<E> table(n * (n - 1) / 2);
+    const int limit = sizeof(E) == 1 ? 44 : 990;
+    for (size_t k = 0; k < table.size(); ++k)
+      table[k] = static_cast<E>(static_cast<int>((k * 57 + 23) % (2 * limit + 1)) - limit);
+    auto at = [&](int i, int j) { return table[i * (i - 1) / 2 + j]; };
+    // Dense, all zero, one empty group at each position, and repeated empty groups.
+    for (int gap : {-1, -2, 0, 1, 2, 3, 4, -3}) {
+      std::vector<float> r(n), s(n), ref(n);
+      for (int i = 0; i < n; ++i)
+        if (gap != -2 && i / 16 != gap && (gap != -3 || i / 16 % 3 == 0))
+          r[i] = std::ldexp(1.f, -(i * 13 % 31));
+      triangle::sum(table.data(), r.data(), s.data(), n, digits);
+      for (int i = 0; i < n; ++i) {
+        float d = 0.f;
+        const int full = i - i % 16;
+        for (int j = full; j < i; ++j) d += r[j] * at(i, j);
+        for (int lane = 0; lane < 16; ++lane) {
+          float partial = 0.f;
+          for (int j = lane; j < full; j += 16) partial += r[j] * at(i, j);
+          d += partial;
+        }
+        for (int j = i + 1; j < n; ++j)
+          if (r[j] != 0.f) d -= r[j] * at(j, i);
+        ref[i] = d;
+      }
+      if (!same_bytes(s, ref)) return false;
+    }
+    return true;
+  };
+  for (int n = 0; n <= 80; ++n)
+    if (!check(n)) return false;
+  return check(1128) && check(1176) && check(NUM_COMBOS);
+}
+
+static bool compact_float_sums() {
+  if (!compact_sums_match<int16_t>(false) || !compact_sums_match<int8_t>(false)) return false;
+  std::puts("[compact tables] sparse and dense sums match in hand order");
+  return true;
+}
+
 // #507: the sums of a byte table on reaches as whole numbers (reach_digits.hpp). What the header says of
 // itself is checked to the letter: a reach is its whole number to half a unit, the largest is all the
 // units, the sum of a row is the sum of the whole numbers exactly (the dot-product instruction and the
@@ -3126,6 +3172,7 @@ int main(int argc, char** argv) {
   fails += !gpu_postflop_allin_table_matches();
   fails += !flop_deal_adds_up();
   fails += !flop_subset_one_weight();
+  fails += !compact_float_sums();
   fails += !reach_digits_sums();
   fails += !preflop_runout_tables();
   fails += !checkdown_batches_match();

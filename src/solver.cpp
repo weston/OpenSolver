@@ -1,4 +1,5 @@
 #include "solver.hpp"
+#include "triangle_sums.hpp"
 #include "bfloat_regrets.hpp"
 #include "fp16_sums.hpp"
 #include "compact_rows.hpp"
@@ -1056,25 +1057,6 @@ void Solver::allin_table_value(const AllinRunouts& ar, const E* e2, float W, flo
 // against OOP's hand h, 2V - e2[h][x] = V + c[x][h], gives the same expression: one function for both.
 // A row of the triangle serves twice, as the part of S[i] under the diagonal and, negated, as column i
 // of the rows above it.
-namespace {
-// In functions of their own: inside the loop over the rows the compiler left the sixteen sums scalar.
-template <class E>
-[[gnu::noinline]] float tri_dot(const float* r, const E* row, int n) {
-  float part[16] = {};
-  int j = 0;
-  for (; j + 16 <= n; j += 16)
-    for (int l = 0; l < 16; ++l) part[l] += r[j + l] * static_cast<float>(row[j + l]);
-  float d = 0.0f;
-  for (; j < n; ++j) d += r[j] * static_cast<float>(row[j]);
-  for (int l = 0; l < 16; ++l) d += part[l];
-  return d;
-}
-template <class E>
-[[gnu::noinline]] void tri_axpy(float* s, float a, const E* row, int n) {
-  for (int j = 0; j < n; ++j) s[j] += a * static_cast<float>(row[j]);
-}
-}  // namespace
-
 template <class E>
 void Solver::allin_tri_value(const AllinRunouts& ar, const E* tri, float W, float L, int p, const float* ro,
                              float* out) const {
@@ -1088,22 +1070,7 @@ void Solver::allin_tri_value(const AllinRunouts& ar, const E* tri, float W, floa
   float* r = sc.a.alloc(n);
   float* s = sc.a.alloc_zero(n);
   for (int i = 0; i < n; ++i) r[i] = ro[live[i]];
-  const E* row = tri;
-  bool whole = false;
-  if constexpr (sizeof(E) == 1) {
-    // A byte table: the sums under the diagonal on whole numbers (reach_digits.hpp; 9 KB of stack).
-    if (ReachDigits q; allin_digits && q.set(r, n)) {
-      for (int i = 1; i < n; row += i, ++i) {
-        s[i] += static_cast<float>(static_cast<double>(tri_dot_digits(q, row, i)) * q.unit);
-        if (r[i] != 0.0f) tri_axpy(s, -r[i], row, i);
-      }
-      whole = true;
-    }
-  }
-  for (int i = 1; !whole && i < n; row += i, ++i) {
-    s[i] += tri_dot(r, row, i);
-    if (r[i] != 0.0f) tri_axpy(s, -r[i], row, i);  // most opponent hands have no reach at an all-in
-  }
+  triangle::sum(tri, r, s, n, allin_digits);
   for (int i = 0; i < n; ++i) {
     const int h = live[i];
     out[h] = half * (s[i] + V * cm[h]) + L * cm[h];

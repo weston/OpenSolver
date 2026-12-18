@@ -315,7 +315,34 @@ static bool flop_exit_values() {
       }
     }
     if (exits != 1) return false;
+    // A report traverses each exit just once. Compare it to two
+    // independent walks before and after the strategies have changed.
+    auto reports_match = [&] {
+      const auto stats = s.root_stats();
+      for (int p : {0, 1}) {
+        const auto& reach = g.init_reach[p];
+        auto value = [&](Walk mode) {
+          std::vector<float> out(reach.size());
+          s.walk(mode, 0, p, reach.data(), g.init_reach[1 - p].data(), out.data());
+          double sum = 0;
+          for (size_t i = 0; i < reach.size(); ++i) sum += double(reach[i]) * out[i];
+          return sum / s.root_matchups();
+        };
+        if (stats.ev[p] != value(Walk::Evaluate) || stats.mes[p] != value(Walk::BestResponse)) return false;
+      }
+      return true;
+    };
+    for (int t = 0; t <= 20; ++t) {
+      if (t) s.iterate(t);
+      if (t == 0 || t == 3 || t == 20) {
+        for (bool parallel : {false, true}) {
+          s.parallel = parallel;
+          if (!reports_match()) return false;
+        }
+      }
+    }
   }
+  std::puts("[flop reports] EV and best response match independent walks");
   std::puts("[flop exits] both players match serial hand sums in deal order");
   return true;
 }

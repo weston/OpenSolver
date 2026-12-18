@@ -2840,12 +2840,14 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
 // over the opponent's reach: each hand's total deal probability is exact (and its value, whenever N
 // does not vary across opponents), and a pair has one weight for each player.
 void Solver::flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, const float* rp, const float* ro,
-                       float* out) {
+                       float* out, float* br) {
   const int o = 1 - p;
   const int Hp = g_.num_hands(p), Ho = g_.num_hands(o);
   const int K = n.num_children;
   ArenaScope sc;
-  float* res = sc.a.alloc(static_cast<size_t>(K) * Hp);
+  const size_t entries = static_cast<size_t>(K) * Hp;
+  float* res = sc.a.alloc(entries);
+  float* best = br ? sc.a.alloc(entries) : nullptr;
   const bool one_weight = g_.cfg.zero_sum_subset;
   const float* sp = g_.flop_scale[p].data();
   const float* so = g_.flop_scale[o].data();
@@ -2856,7 +2858,8 @@ void Solver::flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, c
   auto task = [&](int k) {
     ArenaScope tsc;
     const auto& f = ci.flops[k];
-    float* rk = res + static_cast<size_t>(k) * Hp;
+    const size_t start = static_cast<size_t>(k) * Hp;
+    float* rk = res + start;
     float* ro2 = tsc.a.alloc(Ho);
     if (one_weight) {
       for (int j = 0; j < Ho; ++j) ro2[j] = ro[j] * so[j];
@@ -2870,10 +2873,16 @@ void Solver::flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, c
     uint32_t child = n.first_child + static_cast<uint32_t>(k);
     if (all_zero(ro2, Ho) && !(mode == Walk::BestResponse && write_best_response)) {
       std::memset(rk, 0, sizeof(float) * Hp);
+      if (best) std::memset(best + start, 0, sizeof(float) * Hp);
       if (mode == Walk::CFR) strategy_only(child, p, rp2);
       return;
     }
-    walk(mode, child, p, rp2, ro2, rk);
+    if (best) {
+      walk_evbr(child, p, rp2, ro2, rk, best + start);
+      zero_flop(p, best + start, f);
+    } else {
+      walk(mode, child, p, rp2, ro2, rk);
+    }
     zero_flop(p, rk, f);
   };
   if (parallel && K > 1) {
@@ -2904,21 +2913,25 @@ void Solver::flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, c
   // order. Only the hands are split between workers.
   auto apply = [&](int task) {
     const int first = task * chunk, count = std::min(chunk, Hp - first);
-    double acc[chunk] = {};
-    for (int k = 0; k < K; ++k) {
-      const float* rk = res + static_cast<size_t>(k) * Hp;
-      const double w = static_cast<double>(ci.fweight[k]) * gn;
-      for (int m = 0; m < perms; ++m) {
-        const uint16_t* ph = map[m] + first;
-        if (count == chunk) {
-          for (int i = 0; i < chunk; ++i) acc[i] += w * rk[ph[i]];
-        } else {
-          for (int i = 0; i < count; ++i) acc[i] += w * rk[ph[i]];
+    auto reduce = [&](const float* values, float* dst) {
+      double acc[chunk] = {};
+      for (int k = 0; k < K; ++k) {
+        const float* rk = values + static_cast<size_t>(k) * Hp;
+        const double w = static_cast<double>(ci.fweight[k]) * gn;
+        for (int m = 0; m < perms; ++m) {
+          const uint16_t* ph = map[m] + first;
+          if (count == chunk) {
+            for (int i = 0; i < chunk; ++i) acc[i] += w * rk[ph[i]];
+          } else {
+            for (int i = 0; i < count; ++i) acc[i] += w * rk[ph[i]];
+          }
         }
       }
-    }
-    for (int i = 0; i < count; ++i)
-      out[first + i] = static_cast<float>(one_weight ? acc[i] * sp[first + i] : acc[i]);
+      for (int i = 0; i < count; ++i)
+        dst[first + i] = static_cast<float>(one_weight ? acc[i] * sp[first + i] : acc[i]);
+    };
+    reduce(res, out);
+    if (br) reduce(best, br);
     if (one_weight && half_dead == 0.0) return;
 
     for (int begin = first; begin < first + count; begin += width) {
@@ -2931,10 +2944,14 @@ void Solver::flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, c
       for (int i = 0; i < length; ++i) {
         const int h = begin + i;
         const double dealt = sums.dealt[i], total = sums.total[i];
-        if (one_weight)
-          out[h] += static_cast<float>(half_dead * (total - dealt * sp[h]));
-        else if (out[h] != 0.f)
-          out[h] = dealt > 0 ? static_cast<float>(out[h] * total / dealt) : 0.0f;
+        auto normalize = [&](float& value) {
+          if (one_weight)
+            value += static_cast<float>(half_dead * (total - dealt * sp[h]));
+          else if (value != 0.f)
+            value = dealt > 0 ? static_cast<float>(value * total / dealt) : 0.0f;
+        };
+        normalize(out[h]);
+        if (br) normalize(br[h]);
       }
     }
   };
@@ -3829,9 +3846,10 @@ void Solver::walk_evbr(uint32_t ni, int p, const float* rp, const float* ro, flo
       return;
     case ANodeKind::Chance: {
       const ChanceInfo& ci = g_.chances[n.aux];
-      if (ci.flop_deal) {  // preflop trees only: rare, use the separate walks
-        flop_deal(n, ci, Walk::Evaluate, p, rp, ro, ev);
-        flop_deal(n, ci, Walk::BestResponse, p, rp, ro, br);
+      if (ci.flop_deal) {
+        // A report can share each flop's reaches, terminal values and
+        // compatible masses. A stored best response still uses walk_t.
+        flop_deal(n, ci, Walk::Evaluate, p, rp, ro, ev, br);
         return;
       }
       if (reports && reports->prepared && reports->prepared[n.aux]) {

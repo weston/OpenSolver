@@ -2612,6 +2612,23 @@ def check_repeated_ev(exe):
         u.cmd("wait_for_solver")
         solved = evs()
         check(solved[0] != fresh[0] and evs() == solved, "a solve replaces the initial values")
+        # A parent read may already have evaluated the check. Its own
+        # incentive belongs to the parent, and an unvisited child with
+        # zero reach may still have a counterfactual value.
+        def compare_children():
+            for player in ("OOP", "IP"):
+                u.cmd("clear_cache")
+                assert len(u.cmd(f"calc_ev {player} r:0").split()) == 2652
+                cmd = f"calc_ev {player} r:0:c"
+                after_parent = u.cmd(cmd)
+                u.cmd("clear_cache")
+                if len(after_parent.split()) != 2652 or after_parent != u.cmd(cmd):
+                    return False
+            return True
+
+        assert u.cmd("set_incentives_node r:0 1.25 0.5 -2") == "set_incentives_node ok!"
+        check(compare_children(), "EV after a check excludes the parent's incentive")
+        assert u.cmd("clear_incentives") == "clear_incentives ok!"
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "complete.cfr")
             short = os.path.join(td, "flop.cfr")
@@ -2626,6 +2643,7 @@ def check_repeated_ev(exe):
             os.replace(original, path)
             check(evs() == solved, "retry after restoring the missing segment")
             u.cmd("set_strategy r:0 " + "1 " * 1326 + "0 " * 2652)
+            check(compare_children(), "a check with zero reach still has its own EV")
             edited = evs()
             u.cmd("clear_cache")
             check(edited[0] != solved[0] and evs() == edited, "an edit changes EV before clearing the cache")

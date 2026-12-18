@@ -618,10 +618,22 @@ std::string Upi::cmd_calc_ev(const Args& a, bool pp) {
   }
   if (cfv.empty()) {
     cfv.resize(Hp);
-    solver_->walk(Walk::Evaluate, r.node, p, rp, ro, cfv.data());
+    const auto& n = tree_->nodes[r.node];
+    const bool children = keep && n.kind == ANodeKind::Decision && n.num_children <= 8;
+    std::vector<std::vector<float>> actions;
+    solver_->walk(Walk::Evaluate, r.node, p, rp, ro, cfv.data(), children ? &actions : nullptr);
     if (keep && Hp && (!tree_->lazy || !tree_->lazy->failed.load())) {
-      if (recent_values_.size() == 32) recent_values_.pop_front();
-      recent_values_.push_back({a[1], p, cfv});
+      auto remember = [&](const std::string& path, const std::vector<float>& row) {
+        if (path.size() > 1024) return;
+        if (recent_values_.size() == 32) recent_values_.pop_front();
+        recent_values_.push_back({path, p, row});
+      };
+      if (!actions.empty()) {
+        const auto& an = tree_->an(n);
+        for (size_t i = 0; i < actions.size(); ++i)
+          if (!actions[i].empty()) remember(r.id + ":" + action_label(an, an.actions[i]), actions[i]);
+      }
+      remember(a[1], cfv);
     }
   }
   // Pio semantics: matchups = own reach * compatible opponent mass; EV = cfv / compatible mass, the

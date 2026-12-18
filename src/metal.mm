@@ -30,6 +30,9 @@ using std::vector;
 const char kernel_source[] =
 #include "metal_kernels.inc"
     ;
+const char table_source[] =
+#include "metal_table.inc"
+    ;
 
 struct Metal {
   id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
@@ -37,7 +40,8 @@ struct Metal {
   id<MTLLibrary> libraries[2][2][2]{};
   std::once_flag library_once[2][2][2];
   // sums_as_regrets: a report pass of a hybrid's fp16 sums (#589), which reads them in the regrets' place
-  id<MTLLibrary> compile(bool compact, bool half_sums = false, bool sums_as_regrets = false) {
+  id<MTLLibrary> compile(bool compact, bool half_sums = false, bool sums_as_regrets = false,
+                         const char* code = kernel_source) {
     NSError* error = nil;
     auto options = [MTLCompileOptions new];
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
@@ -52,11 +56,15 @@ struct Metal {
     if (compact || half_sums || sums_as_regrets)
       options.preprocessorMacros = @{@"WSOLVER_BFLOAT": @(compact), @"WSOLVER_FP16_SUMS": @(half_sums),
                                      @"WSOLVER_SUMS_AS_REGRETS": @(sums_as_regrets)};
-    auto result = [dev newLibraryWithSource:[NSString stringWithUTF8String:kernel_source] options:options error:&error];
+    auto result = [dev newLibraryWithSource:[NSString stringWithUTF8String:code] options:options error:&error];
     if (!result) fail(error);
-    if (std::getenv("WSOLVER_GPU_PROFILE"))
-      std::fprintf(stderr, "GPU profile: Metal library %s regrets, %s sums\n",
-                   sums_as_regrets ? "fp16" : compact ? "bfloat16" : "float32", half_sums ? "fp16" : "float32");
+    if (std::getenv("WSOLVER_GPU_PROFILE")) {
+      if (code == table_source)
+        std::fprintf(stderr, "GPU profile: Metal flop table library\n");
+      else
+        std::fprintf(stderr, "GPU profile: Metal library %s regrets, %s sums\n",
+                     sums_as_regrets ? "fp16" : compact ? "bfloat16" : "float32", half_sums ? "fp16" : "float32");
+    }
     return result;
   }
   id<MTLLibrary> library_for(bool compact, bool half_sums, bool sums_as_regrets) {
@@ -87,6 +95,11 @@ struct Metal {
                                        AverageMode average_mode = DenseAverage, bool compact = false, bool half_sums = false,
                                        unsigned pass_mode = 0, bool sums_as_regrets = false) {
     auto selected_library = library_for(compact, half_sums, sums_as_regrets);
+    return make_pipeline(selected_library, name, replay, early, average_mode, pass_mode);
+  }
+  id<MTLComputePipelineState> make_pipeline(id<MTLLibrary> selected_library, NSString* name, bool replay = false,
+                                           bool early = false, AverageMode average_mode = DenseAverage,
+                                           unsigned pass_mode = 0) {
     NSError* error = nil;
     auto descriptor = [MTLComputePipelineDescriptor new];
     descriptor.label = name;
@@ -2040,7 +2053,14 @@ std::unique_ptr<SubtreeDevice> make_gpu_subtrees(GameTree& tree, uint64_t availa
 void metal_flop_table(const GameTree& g, AllinRunouts& ar, const std::vector<std::array<uint32_t, 4>>& runout_boards) {
   @autoreleasepool {
     auto& m = metal();
-    static auto rank = m.pipeline(@"rankhands"), count = m.pipeline(@"countpairs");
+    // A preflop tree solves on the CPU. A Smart tree can compile the
+    // float32 library in parallel with the compact ones when solving.
+    // A plain GPU solve usually needs float32 next, so use that library
+    // from the start. Either pair of pipelines serves all later tables.
+    static auto library = g.cfg.preflop || g.cfg.river_sizing == RiverSizing::Smart
+                              ? m.compile(false, false, false, table_source)
+                              : m.library_for(false, false, false);
+    static auto rank = m.make_pipeline(library, @"rankhands"), count = m.make_pipeline(library, @"countpairs");
     const bool compact = g.compact_tables();
     const unsigned H = compact ? ar.live.size() : g.num_hands(0);
     const unsigned O = compact ? H : g.num_hands(1);

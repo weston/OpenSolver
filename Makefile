@@ -324,19 +324,22 @@ build/cuda_kernels.inc: src/gpu_cuda.h $(GPU_KERNELS) | build
 GPU_SOLVE_OBJ := build/gpu_solve.o build/win/gpu_solve.o $(PGO_DIR)/gen/gpu_solve.o $(PGO_DIR)/opt/gpu_solve.o
 $(GPU_SOLVE_OBJ): build/opencl_kernels.inc build/cuda_kernels.inc
 
+build/metal_table.inc: src/flop_table.metal | build
+	{ echo 'R"MSL('; cat $^; echo ')MSL"'; } > $@
+
 build/metal_kernels.inc: src/bfloat_regrets.hpp src/metal_layout.h src/postflop.metal src/flop_table.metal | build
 	{ echo 'R"MSL('; cat $^; echo ')MSL"'; } > $@
 
-build/metal.o: src/metal.mm $(wildcard src/*.hpp) build/metal_kernels.inc | build
+build/metal.o: src/metal.mm $(wildcard src/*.hpp) build/metal_kernels.inc build/metal_table.inc | build
 	$(CXX) $(CXXFLAGS) -fobjc-arc -Ibuild -c $< -o $@
 
-$(PGO_DIR)/gen/metal.o: src/metal.mm $(PGO_DEPS) build/metal_kernels.inc | $(PGO_DIR)/gen
+$(PGO_DIR)/gen/metal.o: src/metal.mm $(PGO_DEPS) build/metal_kernels.inc build/metal_table.inc | $(PGO_DIR)/gen
 	$(CXX) $(RELEASE_CXXFLAGS) $(PGO_GEN) -fobjc-arc -Ibuild -c $< -o $@
 
-$(PGO_DIR)/opt/metal.o: src/metal.mm $(PGO_DEPS) build/metal_kernels.inc $(PGO_TRAIN_DEP) | $(PGO_DIR)/opt
+$(PGO_DIR)/opt/metal.o: src/metal.mm $(PGO_DEPS) build/metal_kernels.inc build/metal_table.inc $(PGO_TRAIN_DEP) | $(PGO_DIR)/opt
 	$(CXX) $(RELEASE_CXXFLAGS) $(LTO_FLAG) $(PGO_USE) -fobjc-arc -Ibuild -c $< -o $@
 
-build/macos/obj/metal.o: src/metal.mm $(wildcard src/*.hpp) build/metal_kernels.inc | build/macos/obj
+build/macos/obj/metal.o: src/metal.mm $(wildcard src/*.hpp) build/metal_kernels.inc build/metal_table.inc | build/macos/obj
 	$(CXX) $(MACOS_CXXFLAGS) -fobjc-arc -Ibuild -c $< -o $@
 
 ifeq ($(shell uname -sm),Darwin arm64)

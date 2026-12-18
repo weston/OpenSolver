@@ -2104,8 +2104,9 @@ void metal_flop_table(const GameTree& g, AllinRunouts& ar, const std::vector<std
     [enc endEncoding];
     m.finish(cmd);
     if (compact) {
-      ar.tri16.resize(entries);
-      memcpy(ar.tri16.data(), result.contents, result.length);
+      // The compact result is signed. Convert it once, like the CPU builder.
+      const auto* counts = static_cast<const int16_t*>(result.contents);
+      ar.tri16.assign(counts, counts + entries);
     } else {
       ar.e2.resize(entries);
       memcpy(ar.e2.data(), result.contents, result.length);

@@ -1,8 +1,8 @@
 #include "equity.hpp"
 
 #include <algorithm>
-#include <cstring>
 #include <iterator>
+#include <memory>
 
 #include "eval.hpp"
 #include "parallel.hpp"
@@ -17,11 +17,12 @@ struct Live {
   std::vector<int> combos;
   std::vector<float> w;
   std::array<float, NUM_COMBOS> by_combo{};
-  std::array<int, NUM_COMBOS> index{};
+  std::array<int, NUM_COMBOS> index;
 };
 
 Live live_hands(const std::array<float, NUM_COMBOS>& r, uint64_t dead) {
   Live l;
+  l.index.fill(-1);
   for (int c = 0; c < NUM_COMBOS; ++c)
     if (r[c] > 0 && !(combo_mask(c) & dead)) {
       l.combos.push_back(c);
@@ -51,62 +52,54 @@ void accumulate_board(const int* board5, const Live& hero, const Live& vil, cons
   BoardOrder order(board5);
   for (int c : hands)
     if (!(combo_mask(c) & bm)) order.add(static_cast<uint16_t>(c));
-  thread_local std::vector<RankedHand> ranked;
   thread_local std::vector<double> winv;
-  order.sorted(ranked);
-  thread_local std::vector<std::pair<uint32_t, int>> hs, vs;
-  hs.clear();
-  vs.clear();
-  for (auto [rank, c] : ranked) {
-    if (hero.by_combo[c]) hs.push_back({rank, hero.index[c]});
-    if (vil.by_combo[c]) vs.push_back({rank, vil.index[c]});
+  BoardOrder::Groups groups;
+  order.grouped(groups);
+  // Visit each tie as a group, reading the weights of weaker hands
+  // before adding the group's own weights. The completed sweep also
+  // gives the totals for this board.
+  double csall[NUM_CARDS] = {}, total = 0;
+  winv.resize(groups.end[groups.count]);
+  for (int g = 1; g <= groups.count; ++g) {
+    const size_t first = groups.end[g - 1], end = groups.end[g];
+    for (size_t i = first; i < end; ++i) {
+      const auto cards = COMBOS[groups.hands[i]];
+      winv[i] = total - csall[cards.hi] - csall[cards.lo];
+    }
+    for (size_t i = first; i < end; ++i) {
+      const int c = groups.hands[i];
+      const double w = vil.by_combo[c];
+      if (!w) continue;
+      total += w;
+      csall[COMBOS[c].hi] += w;
+      csall[COMBOS[c].lo] += w;
+    }
   }
-  double csall[NUM_CARDS] = {0}, total = 0;
-  for (auto& v : vs) {
-    int c = vil.combos[v.second];
-    double w = vil.w[v.second];
-    total += w;
-    csall[COMBOS[c].hi] += w;
-    csall[COMBOS[c].lo] += w;
-  }
-  double cs[NUM_CARDS];
-  std::memset(cs, 0, sizeof(cs));
-  double cum = 0;
-  size_t j = 0;
-  winv.assign(hs.size(), 0.0);
-  for (size_t i = 0; i < hs.size(); ++i) {
-    while (j < vs.size() && vs[j].first < hs[i].first) {
-      int c = vil.combos[vs[j].second];
-      double w = vil.w[vs[j].second];
+  // The reverse sweep counts losses in decreasing strength and
+  // decreasing combo order, just as in the original two-list walk.
+  double cs[NUM_CARDS] = {}, cum = 0;
+  for (int g = groups.count; g; --g) {
+    const size_t first = groups.end[g - 1], end = groups.end[g];
+    for (size_t i = first; i < end; ++i) {
+      const int c = groups.hands[i];
+      const int idx = hero.index[c];
+      if (idx < 0) continue;
+      const auto cards = COMBOS[c];
+      const double lose = cum - cs[cards.hi] - cs[cards.lo];
+      // The identical combo was subtracted twice.
+      const double comp = total - csall[cards.hi] - csall[cards.lo] + vil.by_combo[c];
+      win[idx] += winv[i];
+      compat[idx] += comp;
+      tie[idx] += comp - winv[i] - lose;
+    }
+    for (size_t i = end; i-- > first;) {
+      const int c = groups.hands[i];
+      const double w = vil.by_combo[c];
+      if (!w) continue;
       cum += w;
       cs[COMBOS[c].hi] += w;
       cs[COMBOS[c].lo] += w;
-      ++j;
     }
-    int hc = hero.combos[hs[i].second];
-    winv[i] = cum - cs[COMBOS[hc].hi] - cs[COMBOS[hc].lo];
-  }
-  std::memset(cs, 0, sizeof(cs));
-  cum = 0;
-  size_t k = vs.size();
-  for (size_t i = hs.size(); i-- > 0;) {
-    while (k > 0 && vs[k - 1].first > hs[i].first) {
-      int c = vil.combos[vs[k - 1].second];
-      double w = vil.w[vs[k - 1].second];
-      cum += w;
-      cs[COMBOS[c].hi] += w;
-      cs[COMBOS[c].lo] += w;
-      --k;
-    }
-    int idx = hs[i].second;
-    int hc = hero.combos[idx];
-    double lose = cum - cs[COMBOS[hc].hi] - cs[COMBOS[hc].lo];
-    // Inclusion-exclusion: the identical villain combo contains both hero cards and was
-    // subtracted twice, so add it back once.
-    double comp = total - csall[COMBOS[hc].hi] - csall[COMBOS[hc].lo] + vil.by_combo[hc];
-    win[idx] += winv[i];
-    compat[idx] += comp;
-    tie[idx] += comp - winv[i] - lose;
   }
 }
 
@@ -115,24 +108,37 @@ void accumulate_board(const int* board5, const Live& hero, const Live& vil, cons
 void accumulate_runouts(const std::vector<std::array<int, 5>>& boards, const Live& h, const Live& v,
                         const std::vector<int>& hands, double* win, double* tie, double* compat) {
   const size_t n = h.combos.size();
+  // Round each row up to a multiple of sixteen doubles. Each worker
+  // initializes its own runouts, including those in the first block.
+  const size_t stride = (n + 15u) & ~size_t(15);
   constexpr size_t budget = 8 * 1024 * 1024;
-  const size_t block = std::min(boards.size(), budget / (3 * n * sizeof(double)));
-  std::vector<double> scratch(3 * n * block);
+  const size_t block = std::min(boards.size(), budget / (3 * stride * sizeof(double)));
+  auto scratch = std::make_unique_for_overwrite<double[]>(3 * stride * block);
   for (size_t start = 0; start < boards.size(); start += block) {
     const size_t count = std::min(block, boards.size() - start);
     pool().parallel_for(static_cast<int>(count), [&](int k) {
-      double* p = scratch.data() + k * (3 * n);
-      if (start) std::fill_n(p, 3 * n, 0.0);
-      accumulate_board(boards[start + k].data(), h, v, hands, p, p + n, p + 2 * n);
+      double* p = scratch.get() + k * (3 * stride);
+      std::fill_n(p, 3 * stride, 0.0);
+      accumulate_board(boards[start + k].data(), h, v, hands, p, p + stride, p + 2 * stride);
     });
-    for (size_t k = 0; k < count; ++k) {
-      const double* p = scratch.data() + k * (3 * n);
-      for (size_t i = 0; i < n; ++i) {
-        win[i] += p[i];
-        tie[i] += p[n + i];
-        compat[i] += p[2 * n + i];
+    // For a single card to come the caller can finish the short sum.
+    // Otherwise split the hands, keeping the deal order within each sum.
+    const size_t width = count <= NUM_CARDS ? n : 32;
+    const size_t chunks = (n + width - 1) / width;
+    auto reduce = [&](size_t task) {
+      const size_t first = task * width;
+      const size_t end = std::min(n, first + width);
+      for (size_t k = 0; k < count; ++k) {
+        const double* p = scratch.get() + k * (3 * stride);
+        for (size_t i = first; i < end; ++i) {
+          win[i] += p[i];
+          tie[i] += p[stride + i];
+          compat[i] += p[2 * stride + i];
+        }
       }
-    }
+    };
+    if (chunks == 1) reduce(0);
+    else pool().parallel_for(static_cast<int>(chunks), reduce);
   }
 }
 

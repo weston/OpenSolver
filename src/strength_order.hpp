@@ -62,7 +62,7 @@ class BoardOrder {
   // A score fits in 24 bits. The class in the low byte makes each key
   // unique, so the number of smaller keys is its exact position. This
   // short inner loop can compare many classes in parallel.
-  void ranks(uint8_t* rank, uint16_t* start) const {
+  int ranks(uint8_t* rank, uint16_t* start) const {
     uint8_t order[classes];
     for (int i = 0; i < used_; ++i) {
       int pos = 0;
@@ -80,6 +80,7 @@ class BoardOrder {
       rank[id] = group;
       offset += count_[id];
     }
+    return group;
   }
 
  public:
@@ -110,6 +111,23 @@ class BoardOrder {
     for (int i = 0; i < size_; ++i) {
       const auto c = hands_[i];
       write(c, rank[(*map_)[c]]);
+    }
+  }
+
+  // The cursor after the last hand is the exclusive end of each tie.
+  struct Groups {
+    uint16_t hands[NUM_COMBOS];
+    uint16_t end[classes + 1];
+    int count;
+  };
+
+  void grouped(Groups& out) const {
+    uint8_t rank[classes];
+    out.end[0] = 0;
+    out.count = ranks(rank, out.end);
+    for (int i = 0; i < size_; ++i) {
+      const auto c = hands_[i];
+      out.hands[out.end[rank[(*map_)[c]]]++] = c;
     }
   }
 

@@ -709,6 +709,43 @@ def check_equity_ranges(exe):
         u.close()
 
 
+def check_equity_repeats(exe):
+    """A Study panel can ask for both players again after an ancestor edit."""
+    u = Upi(exe)
+    try:
+        u.cmd("set_threads 4")
+        u.cmd("set_algorithm v4_large")
+        set_small_tree(u)
+        assert u.cmd("build_tree") == "build_tree ok!"
+
+        def pair(node):
+            rows = [u.cmd(f"calc_eq_node {p} {node}") for p in ("OOP", "IP")]
+            assert all([len(line.split()) for line in r.splitlines()] == [1326, 1326, 1] for r in rows)
+            return rows
+
+        node = "r:0:c"
+        before = pair(node)
+        u.cmd("show_node " + node)
+        check(pair(node) == before, "repeat both node equities after another read")
+        # Only OOP's reach changes. It is the first range for one request
+        # and the second range for the other.
+        assert u.cmd("set_strategy r:0 " + "0.125 " * 1326 + "0 " * 1326 + "0.875 " * 1326) == "set_strategy ok!"
+        after = pair(node)
+        u.cmd("clear_cache")
+        check(all(a != b for a, b in zip(before, after)) and pair(node) == after,
+              "both players see an edit to one range at the same path")
+        u.cmd("set_equal_strats")
+        check(pair(node) == before, "restoring the strategy restores node equities")
+        # Neither four blocks these ranges. The club puts three clubs on the board.
+        a, b = "r:0:c:c:4d", "r:0:c:c:4c"
+        first, second = pair(a), pair(b)
+        u.cmd("clear_cache")
+        check(first != second and second == pair(b) and first == pair(a),
+              "node equity uses the actual public cards")
+    finally:
+        u.close()
+
+
 def check_equity_threads(exe):
     u = Upi(exe)
     try:
@@ -723,6 +760,7 @@ def check_equity_threads(exe):
         serial = [u.cmd(q) for q in queries]
         assert all(r.strip() and "ERROR" not in r for r in serial)
         assert "ok!" in u.cmd("set_threads 4")
+        u.cmd("clear_cache")  # Exercise the four-thread calculation on the same inputs.
         check(serial == [u.cmd(q) for q in queries], "flop and turn equity replies unchanged with four threads")
     finally:
         u.close()
@@ -4077,6 +4115,7 @@ def main(exe, big=False):
     check_hybrid(exe)
     check_equity_ranges(exe)
     check_equity_threads(exe)
+    check_equity_repeats(exe)
     check_solve_device(exe)
     check_wide_ranges_gpu(exe)
     check_flop_update_order(exe)

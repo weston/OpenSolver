@@ -2554,8 +2554,37 @@ static bool same_query_values(const GameTree& g, Solver& plain, Solver& batch) {
     for (uint32_t ni : {0u, g.nodes[0].first_child + g.nodes[0].num_children - 1u}) {
       auto compare = [&](const auto& rp, const auto& ro) {
         plain.walk(Walk::Evaluate, ni, p, rp.data(), ro.data(), expected.data());
-        batch.walk(Walk::Evaluate, ni, p, rp.data(), ro.data(), actual.data());
-        return same_bytes(expected, actual);
+        // Check each captured action against a new walk with the acting
+        // player's reach multiplied by the probability of that action.
+        std::vector<std::vector<float>> actions{{-42.f}};
+        batch.walk(Walk::Evaluate, ni, p, rp.data(), ro.data(), actual.data(), &actions);
+        if (!same_bytes(expected, actual)) return false;
+        const GNode& n = g.nodes[ni];
+        if (n.kind != ANodeKind::Decision) return actions.empty();
+        if (n.num_children == 1 && actions.empty()) return true;
+        if (actions.size() != n.num_children) return false;
+        const int actor = n.player;
+        const int Ha = g.num_hands(actor);
+        std::vector<float> strategy(n.num_children * Ha);
+        plain.average_strategy(ni, strategy.data());
+        for (size_t a = 0; a < actions.size(); ++a) {
+          const uint32_t child = n.first_child + static_cast<uint32_t>(a);
+          const auto kind = g.nodes[child].kind;
+          std::vector<float> reach = actor == p ? rp : ro;
+          for (int h = 0; h < Ha; ++h) reach[h] *= strategy[a * Ha + h];
+          const bool skip = actor != p && std::all_of(reach.begin(), reach.end(), [](float x) { return x == 0; });
+          if (kind == ANodeKind::Fold || kind == ANodeKind::Showdown || skip) {
+            if (!actions[a].empty()) return false;
+          } else {
+            plain.walk(Walk::Evaluate, child, p, (actor == p ? reach : rp).data(),
+                       (actor == p ? ro : reach).data(), expected.data());
+            if (!same_bytes(expected, actions[a])) {
+              std::printf("action value mismatch at %u / %zu for %d\n", ni, a, p);
+              return false;
+            }
+          }
+        }
+        return true;
       };
       if (!compare(g.init_reach[p], g.init_reach[1 - p]) || !compare(own, opp)) return false;
     }
@@ -2796,6 +2825,7 @@ static bool river_reach_rows() {
     if (!same_query_values(a, plain, batch)) return false;
   }
   std::puts("[river batch] individual EVs match walk_t for both players on all three layouts");
+  std::puts("[child values] action EVs equal separate walks for both players on all three layouts");
   std::printf("[river batch] reaches and updates match walk_t with active, skipped and resumed sums on all three layouts\n");
   return true;
 }

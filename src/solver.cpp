@@ -1710,7 +1710,9 @@ void Solver::average_strategy(uint32_t ni, float* out) const {
   if (n.flags & GF_ELIMINATED) apply_elimination(ni, out);
 }
 
-void Solver::walk(Walk mode, uint32_t ni, int p, const float* rp, const float* ro, float* out) {
+void Solver::walk(Walk mode, uint32_t ni, int p, const float* rp, const float* ro, float* out,
+                  std::vector<std::vector<float>>* actions) {
+  if (actions) actions->clear();
   switch (mode) {
     case Walk::CFR: walk_t<Walk::CFR>(ni, p, rp, ro, out); break;
     case Walk::BestResponse: walk_t<Walk::BestResponse>(ni, p, rp, ro, out); break;
@@ -1720,7 +1722,7 @@ void Solver::walk(Walk mode, uint32_t ni, int p, const float* rp, const float* r
       // A root query can carry different ranges from the ones used to build the tree.
       if (!ni && !write_best_response && g_.incentives.empty())
         prepared = prepare_deals(p, true, rp, nullptr, ro);
-      walk_t<Walk::Evaluate>(ni, p, rp, ro, out, prepared.empty() ? nullptr : prepared.data());
+      walk_t<Walk::Evaluate>(ni, p, rp, ro, out, prepared.empty() ? nullptr : prepared.data(), actions);
       break;
     }
   }
@@ -2279,7 +2281,7 @@ static void average_cards(const GameTree& g, int p, const ChanceInfo& ci, const 
 // [river batch] check compares the two walks bit for bit.
 template <Walk M>
 void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float* out,
-                    const float* const* prepared) {
+                    const float* const* prepared, std::vector<std::vector<float>>* actions) {
   const GNode& n = g_.nodes[ni];
   const int o = 1 - p;
   const int Hp = g_.num_hands(p), Ho = g_.num_hands(o);
@@ -2357,6 +2359,19 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
     return;
   }
   const int A = n.num_children;
+  // Copy only after all child tasks have finished. Our incentives at
+  // this decision are not part of the EV at any of its children.
+  auto keep_actions = [&](const float* results, const uint8_t* used) {
+    if (!actions) return;
+    actions->resize(A);
+    for (int a = 0; a < A; ++a) {
+      if (used && !used[a]) continue;
+      const auto kind = g_.nodes[n.first_child + static_cast<uint32_t>(a)].kind;
+      if (kind == ANodeKind::Fold || kind == ANodeKind::Showdown) continue;
+      const float* row = results + static_cast<size_t>(a) * Hp;
+      (*actions)[a].assign(row, row + Hp);
+    }
+  };
   const int actor = n.player;
   const int Ha = g_.num_hands(actor);
   ArenaScope sc;
@@ -2415,6 +2430,7 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
       walk_t<M>(ci, p, rp2, ro, ca, prepared);
     };
     run_actions(n, A, act, prepared != nullptr);
+    if constexpr (M == Walk::Evaluate) keep_actions(cfv, nullptr);
     if (M != Walk::CFR && (n.flags & GF_INCENTIVES)) add_incentives(ni, p, ro, cfv);
     if (M == Walk::BestResponse) {
       std::memcpy(out, cfv, sizeof(float) * Hp);
@@ -2563,6 +2579,7 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
     used[a] = 1;
   };
   run_actions(n, A, act, prepared != nullptr);
+  if constexpr (M == Walk::Evaluate) keep_actions(contrib, used);
   std::memset(out, 0, sizeof(float) * Hp);
   for (int a = 0; a < A; ++a) {
     if (!used[a]) continue;

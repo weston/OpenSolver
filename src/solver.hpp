@@ -452,7 +452,10 @@ class Solver {
 
   // Generic traversal from node `ni` for player p. reach vectors are in the canonical frame of the
   // node, of length H[p] and H[1-p]. out has length H[p] (counterfactual values).
-  void walk(Walk mode, uint32_t ni, int p, const float* rp, const float* ro, float* out);
+  // An evaluation can also return the rows of its immediate actions.
+  // Unevaluated actions and terminals have no row.
+  void walk(Walk mode, uint32_t ni, int p, const float* rp, const float* ro, float* out,
+            std::vector<std::vector<float>>* actions = nullptr);
 
   // Stats from the tree root.
   RootStats root_stats();
@@ -493,7 +496,7 @@ class Solver {
 
   template <Walk M>
   void walk_t(uint32_t ni, int p, const float* rp, const float* ro, float* out,
-              const float* const* prepared = nullptr);
+              const float* const* prepared = nullptr, std::vector<std::vector<float>>* actions = nullptr);
   template <typename F>
   void run_actions(const GNode& n, int A, F& act, bool prepared = false);
   void strategy_only(uint32_t ni, int p, const float* rp, bool prepared = false);

@@ -31,6 +31,51 @@ static bool same_bytes(const V& a, const V& b) {
          (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0);
 }
 
+// Accumulate every opponent hand and its two blockers in hand order.
+// Compare the float bits even when a board or a line has zeroed a reach.
+static bool compatible_hands() {
+  for (int mode : {0, 1, 2}) {
+    GameConfig cfg;
+    cfg.preflop = true;
+    cfg.pot[0] = 100, cfg.pot[1] = 50;
+    cfg.eff_stack = 800;
+    cfg.lines.add = {{250, 250}, {800, 800}};
+    cfg.range[0].fill(1.f);
+    cfg.range[1].fill(1.f);
+    if (mode != 0)
+      for (int h = 0; h < NUM_COMBOS; h += 3) cfg.range[1][h] = 0.f;
+    cfg.union_hands = mode == 2;
+    GameTree g;
+    std::string err;
+    if (!g.build(cfg, err, false) || (g.num_hands(1) == NUM_COMBOS) != (mode != 1)) return false;
+    Solver s(g);
+    for (int p : {0, 1}) {
+      const int o = 1 - p;
+      for (int stride : {1, 11, 137, 0}) {
+        std::vector<float> reach(g.num_hands(o)), expected(g.num_hands(p)), actual(expected.size(), -1.f);
+        float total = 0, cards[NUM_CARDS] = {};
+        for (int h = 0; h < g.num_hands(o); ++h) {
+          const int ci = g.hands[o][h];
+          if (stride && h % stride == 0 && cfg.range[o][ci] > 0)
+            reach[h] = std::ldexp(float((73 * h + 17) % 251), -(9 + h % 140));
+          total += reach[h];
+          cards[COMBOS[ci].hi] += reach[h];
+          cards[COMBOS[ci].lo] += reach[h];
+        }
+        for (int h = 0; h < g.num_hands(p); ++h) {
+          const int ci = g.hands[p][h], same = g.local[o][ci];
+          expected[h] = total - cards[COMBOS[ci].hi] - cards[COMBOS[ci].lo];
+          if (same >= 0) expected[h] += reach[same];
+        }
+        s.compat_mass(p, reach.data(), actual.data());
+        if (!same_bytes(actual, expected)) return false;
+      }
+    }
+  }
+  std::puts("[compatible hands] full, unequal and union ranges match the hand-order sums");
+  return true;
+}
+
 // Check the hand counts either side of a vector and every possible short last block, including
 // hands with no positive regrets. Use the game's decoded values so 16-bit rounding is part of the input.
 static bool regret_matching_rows() {
@@ -3114,6 +3159,7 @@ int main(int argc, char** argv) {
   init_cards();
   bool big = argc > 1 && std::string(argv[1]) == "big";
   int fails = 0;
+  fails += !compatible_hands();
   fails += !regret_matching_rows();
   fails += !bfloat_regret_reports();
   fails += !equity_by_hand();

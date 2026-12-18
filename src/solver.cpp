@@ -166,6 +166,31 @@ void Solver::compat_mass(int p, const float* ro, float* out) const {
   const int Hp = g_.num_hands(p), Ho = g_.num_hands(o);
   float cs[NUM_CARDS] = {0};
   float total = 0;
+  // With full ranges both hand lists are in combo order. On the
+  // row with high card hi the low cards run from zero to hi - 1.
+  // This is the first row that contributes to cs[hi].
+  if (Hp == NUM_COMBOS && Ho == NUM_COMBOS) {
+    int first = 0;
+    for (int hi = 1; hi < NUM_CARDS; ++hi) {
+      float high = 0;
+      for (int lo = 0; lo < hi; ++lo) {
+        const float r = ro[first + lo];
+        total += r;
+        high += r;
+        cs[lo] += r;
+      }
+      cs[hi] = high;
+      first += hi;
+    }
+    first = 0;
+    for (int hi = 1; hi < NUM_CARDS; ++hi) {
+      const float left = total - cs[hi];
+      for (int lo = 0; lo < hi; ++lo)
+        out[first + lo] = left - cs[lo] + ro[first + lo];
+      first += hi;
+    }
+    return;
+  }
   const uint8_t* oc1 = g_.hcard[o][0].data();
   const uint8_t* oc2 = g_.hcard[o][1].data();
   for (int k = 0; k < Ho; ++k) {

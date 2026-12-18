@@ -182,44 +182,71 @@ void GameTree::compute_flop_compat() {
   double W = 0;
   for (auto& f : cfg.subset) W += f.weight;
   const double gn = 1.0 / static_cast<double>(perm_all.size());
-  for (int p = 0; p < 2; ++p) {
-    const size_t H = hands[p].size();
-    // Summed in double: 1,755 flops in 24 suit variants are 42,120 terms of about 2e-5 each. Summed as
-    // floats a hand's own sum came out 2.8e-4 over and the count for a pair of hands 3.5e-4 over (17,302
-    // flops where there are 17,296), which took that share of an ante out of every flop (#505).
-    std::vector<double> compat(H, 0.0), card(H * NUM_CARDS, 0.0), pair(H * NUM_COMBOS, 0.0);
-    for (auto& f : cfg.subset) {
-      const double w = f.weight / W * gn;
-      for (uint8_t pm : perm_all) {
-        int c[3] = {PERM_CARD[pm][f.cards[0]], PERM_CARD[pm][f.cards[1]], PERM_CARD[pm][f.cards[2]]};
-        uint64_t fm = card_bit(c[0]) | card_bit(c[1]) | card_bit(c[2]);
-        int pr[3] = {combo_index(c[0], c[1]), combo_index(c[0], c[2]), combo_index(c[1], c[2])};
-        for (size_t h = 0; h < H; ++h) {
-          if (combo_mask(hands[p][h]) & fm) continue;
-          compat[h] += w;
-          for (int k = 0; k < 3; ++k) {
-            card[h * NUM_CARDS + c[k]] += w;
-            pair[h * NUM_COMBOS + pr[k]] += w;
-          }
-        }
+  // Keep the original subset order, including the permutations of each
+  // flop, so the counts for a hand add up in the same order on any worker.
+  struct Deal {
+    uint64_t mask;
+    double weight;
+    uint16_t pair[3];
+    uint8_t card[3];
+  };
+  std::vector<Deal> deals;
+  deals.reserve(cfg.subset.size() * perm_all.size());
+  for (const auto& f : cfg.subset) {
+    const double w = f.weight / W * gn;
+    for (uint8_t pm : perm_all) {
+      Deal& d = deals.emplace_back();
+      d.weight = w;
+      d.mask = 0;
+      for (int k = 0; k < 3; ++k) {
+        d.card[k] = static_cast<uint8_t>(PERM_CARD[pm][f.cards[k]]);
+        d.mask |= card_bit(d.card[k]);
       }
+      d.pair[0] = static_cast<uint16_t>(combo_index(d.card[0], d.card[1]));
+      d.pair[1] = static_cast<uint16_t>(combo_index(d.card[0], d.card[2]));
+      d.pair[2] = static_cast<uint16_t>(combo_index(d.card[1], d.card[2]));
     }
-    // Keep the four individual float roundings of the original walk.
-    // The runout counts above are temporary. Store only the final pair weights.
+  }
+  for (int p = 0; p < 2; ++p) {
+    // With identical hand lists the board weights in both
+    // orientations are identical, even if the reaches differ.
+    if (p && same_hands) {
+      flop_compat[1] = flop_compat[0];
+      continue;
+    }
     const int o = 1 - p;
     const int blocks = (num_hands(p) + kFlopBlock - 1) / kFlopBlock;
     flop_compat[p].assign(size_t(blocks) * num_hands(o) * kFlopBlock, kBlockedPair);
-    for (int h = 0; h < num_hands(p); ++h) {
-      const uint64_t mask = combo_mask(hands[p][h]);
-      const double* cards = card.data() + size_t(h) * NUM_CARDS;
-      const double* pairs = pair.data() + size_t(h) * NUM_COMBOS;
-      for (int j = 0; j < num_hands(o); ++j) {
-        const int hand = hands[o][j];
-        if (mask & combo_mask(hand)) continue;
-        flop_compat[p][flop_index(p, h, j)] = float(compat[h]) - float(cards[hcard[o][0][j]]) -
-                                              float(cards[hcard[o][1][j]]) + float(pairs[hand]);
+    pool().parallel_for(blocks, [&](int block) {
+      const int first = block * kFlopBlock;
+      const int end = std::min(first + kFlopBlock, num_hands(p));
+      constexpr int width = 4;
+      for (int t = first; t < end; t += width) {
+        double total[width]{}, cards[NUM_CARDS][width]{}, pairs[NUM_COMBOS][width]{};
+        uint64_t mask[width]{};
+        const int n = std::min(end - t, width);
+        for (int q = 0; q < n; ++q) mask[q] = combo_mask(hands[p][t + q]);
+        for (const Deal& d : deals) {
+          for (int q = 0; q < width; ++q) {
+            const double w = (mask[q] & d.mask) ? 0.0 : d.weight;
+            total[q] += w;
+            for (int k = 0; k < 3; ++k) {
+              cards[d.card[k]][q] += w;
+              pairs[d.pair[k]][q] += w;
+            }
+          }
+        }
+        for (int j = 0; j < num_hands(o); ++j) {
+          const int hand = hands[o][j];
+          const uint64_t other = combo_mask(hand);
+          for (int q = 0; q < n; ++q) {
+            if (mask[q] & other) continue;
+            flop_compat[p][flop_index(p, t + q, j)] = float(total[q]) - float(cards[hcard[o][0][j]][q]) -
+                                                      float(cards[hcard[o][1][j]][q]) + float(pairs[hand][q]);
+          }
+        }
       }
-    }
+    });
   }
   for (int p = 0; p < 2; ++p) flop_scale[p].clear();
   if (!cfg.zero_sum_subset) return;

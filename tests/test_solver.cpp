@@ -178,6 +178,57 @@ static bool tree_estimates() {
   return true;
 }
 
+// Sum the total, each single-card weight and the two-card weight
+// independently for every pair. The four float conversions matter.
+static bool flop_weights() {
+  GameConfig cfg;
+  cfg.preflop = true;
+  cfg.pot[0] = 100, cfg.pot[1] = 50;
+  cfg.eff_stack = 800;
+  cfg.lines.add = {{250, 250}, {800, 800}};
+  cfg.subset = {{.07f, {parse_card("Qs"), parse_card("4h"), parse_card("2s")}},
+                {.21f, {parse_card("Jh"), parse_card("8s"), parse_card("4d")}},
+                {.72f, {parse_card("7s"), parse_card("7h"), parse_card("3d")}}};
+  std::string err;
+  if (!parse_range("QQ+,AQs+,76s", cfg.range[0], err)) return false;
+  for (auto range : {"QQ+,AQs+:0.25,76s", "44-22,KQs,KJs,T9s", "AA,AsKs,7h7c"}) {
+    if (!parse_range(range, cfg.range[1], err)) return false;
+    GameTree g;
+    if (!g.build(cfg, err, false)) return false;
+    g.compute_flop_compat();
+    double sum = 0;
+    for (const auto& f : cfg.subset) sum += f.weight;
+    for (int p : {0, 1}) {
+      const int o = 1 - p;
+      std::vector<float> expected(g.flop_compat[p].size(), GameTree::kBlockedPair);
+      for (int h = 0; h < g.num_hands(p); ++h) {
+        const auto hero = combo_mask(g.hands[p][h]);
+        for (int j = 0; j < g.num_hands(o); ++j) {
+          const auto opp = combo_mask(g.hands[o][j]);
+          if (hero & opp) continue;
+          double total = 0, high = 0, low = 0, both = 0;
+          for (const auto& f : cfg.subset) {
+            const double w = f.weight / sum * (1.0 / g.perm_all.size());
+            for (uint8_t pm : g.perm_all) {
+              uint64_t mask = 0;
+              for (int c : f.cards) mask |= card_bit(PERM_CARD[pm][c]);
+              if (hero & mask) continue;
+              total += w;
+              if (mask & card_bit(g.hcard[o][0][j])) high += w;
+              if (mask & card_bit(g.hcard[o][1][j])) low += w;
+              if ((mask & opp) == opp) both += w;
+            }
+          }
+          expected[g.flop_index(p, h, j)] = float(total) - float(high) - float(low) + float(both);
+        }
+      }
+      if (!same_bytes(g.flop_compat[p], expected)) return false;
+    }
+  }
+  std::puts("[flop weights] both directions and the partial block match pair-by-pair counts");
+  return true;
+}
+
 // Check the hand counts either side of a vector and every possible short last block, including
 // hands with no positive regrets. Use the game's decoded values so 16-bit rounding is part of the input.
 static bool regret_matching_rows() {
@@ -3339,6 +3390,7 @@ int main(int argc, char** argv) {
   fails += !reach_digits_sums();
   fails += !allin_levels();
   fails += !tree_estimates();
+  fails += !flop_weights();
   fails += !preflop_runout_tables();
   fails += !checkdown_batches_match();
   fails += !betting_batches_match();

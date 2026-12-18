@@ -90,6 +90,84 @@ template <class E>
 }
 #endif
 
+#if PIO_ALLIN_DIGITS
+// The digit sums are exact. With at most 1,326 terms, even 128 * 128
+// in every position fits in a signed 32-bit sum.
+struct DigitSums {
+  int32x4_t low{}, mid{}, high{};
+  void add(int8x16_t a, int8x16_t b, int8x16_t c, int8x16_t counts) {
+    low = vdotq_s32(low, a, counts);
+    mid = vdotq_s32(mid, b, counts);
+    high = vdotq_s32(high, c, counts);
+  }
+  int64_t value() const {
+    return int64_t(vaddvq_s32(low)) + 256 * int64_t(vaddvq_s32(mid)) + 65536 * int64_t(vaddvq_s32(high));
+  }
+};
+
+constexpr int kDigitRows = 4;
+static_assert(16 % kDigitRows == 0);
+
+// These rows have the same full groups of hands. Load their three
+// reach digits once and use them for every row in the batch.
+[[gnu::noinline]] inline void digit_rows(const ReachDigits& q, const int8_t* row, float* s, int i,
+                                         const int* start, int count, bool include_tail) {
+  DigitSums sums[kDigitRows];
+  for (int k = 0; k < count; ++k) {
+    const int j = start[k];
+    const auto lo = vld1q_s8(q.d[0] + j), mid = vld1q_s8(q.d[1] + j), hi = vld1q_s8(q.d[2] + j);
+    for (int a = 0; a < kDigitRows; ++a) {
+      const int offset = a * i + a * (a - 1) / 2;
+      sums[a].add(lo, mid, hi, vld1q_s8(row + offset + j));
+    }
+  }
+  const uint8x16_t lane = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+  for (int a = 0; a < kDigitRows; ++a, row += i, ++i) {
+    const int tail = i % 16;
+    if (include_tail && tail) {
+      // Read the last 16 bytes entirely within this row. Zero the
+      // positions that the last full group already counted.
+      const int j = i - 16;
+      const auto keep = vreinterpretq_s8_u8(vcgeq_u8(lane, vdupq_n_u8(16 - tail)));
+      sums[a].add(vld1q_s8(q.d[0] + j), vld1q_s8(q.d[1] + j), vld1q_s8(q.d[2] + j),
+                  vandq_s8(vld1q_s8(row + j), keep));
+    }
+    s[i] += static_cast<float>(static_cast<double>(sums[a].value()) * q.unit);
+  }
+}
+
+inline void tri_words(const ReachDigits& q, const int8_t* row, const float* r, float* s, int n,
+                      const ReachBlocks& blocks) {
+  int i = 1;
+  auto single = [&] {
+    s[i] += static_cast<float>(static_cast<double>(tri_dot_digits(q, row, i)) * q.unit);
+    if (r[i] != 0.0f) tri_axpy(s, -r[i], row, i);
+  };
+  for (; i < n && i < 16; row += i, ++i) single();
+  int count = 0;
+  // Start at row 16. Advancing by a divisor of 16 means at most
+  // one more full group per batch, shared by every row in it.
+  while (i + kDigitRows <= n) {
+    if (blocks.start[count] + 16 <= i) ++count;
+    // When the next full group exists and is all zero, so is
+    // the part of it that each of these rows would use.
+    const int final = i - i % 16;
+    digit_rows(q, row, s, i, blocks.start, count, blocks.start[count] == final || final + 16 > n);
+    // A column touches only earlier hands. Compute the row sums
+    // first, then add the columns to each hand in the original order.
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+    static_assert(kDigitRows % 2 == 0);
+    for (int a = 0; a < kDigitRows; a += 2, row += 2 * i + 1, i += 2)
+      add_columns(s, r, row, i);
+#else
+    for (int a = 0; a < kDigitRows; ++a, row += i, ++i)
+      if (r[i] != 0.0f) tri_axpy(s, -r[i], row, i);
+#endif
+  }
+  for (; i < n; row += i, ++i) single();
+}
+#endif
+
 // n is the number of hands left by the board, at most NUM_COMBOS. The
 // caller supplies n reaches and an equally long zero-initialized output.
 template <class E>
@@ -98,11 +176,15 @@ void sum(const E* tri, const float* r, float* s, int n, bool digits) {
   if constexpr (sizeof(E) == 1) {
     // Byte tables can use whole-number reaches for the lower triangle.
     if (ReachDigits q; digits && q.set(r, n)) {
+#if PIO_ALLIN_DIGITS
+      tri_words(q, tri, r, s, n, ReachBlocks(r, n));
+#else
       const E* row = tri;
       for (int i = 1; i < n; row += i, ++i) {
         s[i] += static_cast<float>(static_cast<double>(tri_dot_digits(q, row, i)) * q.unit);
         if (r[i] != 0.0f) tri_axpy(s, -r[i], row, i);
       }
+#endif
       return;
     }
   }

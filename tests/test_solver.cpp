@@ -1861,14 +1861,22 @@ static bool compact_sums_match(bool digits) {
         if (gap != -2 && i / 16 != gap && (gap != -3 || i / 16 % 3 == 0))
           r[i] = std::ldexp(1.f, -(i * 13 % 31));
       triangle::sum(table.data(), r.data(), s.data(), n, digits);
+      ReachDigits q;
+      const bool whole = digits && q.set(r.data(), n);
       for (int i = 0; i < n; ++i) {
         float d = 0.f;
-        const int full = i - i % 16;
-        for (int j = full; j < i; ++j) d += r[j] * at(i, j);
-        for (int lane = 0; lane < 16; ++lane) {
-          float partial = 0.f;
-          for (int j = lane; j < full; j += 16) partial += r[j] * at(i, j);
-          d += partial;
+        if (whole) {
+          int64_t total = 0;
+          for (int j = 0; j < i; ++j) total += int64_t(q.whole(j)) * at(i, j);
+          d = static_cast<float>(static_cast<double>(total) * q.unit);
+        } else {
+          const int full = i - i % 16;
+          for (int j = full; j < i; ++j) d += r[j] * at(i, j);
+          for (int lane = 0; lane < 16; ++lane) {
+            float partial = 0.f;
+            for (int j = lane; j < full; j += 16) partial += r[j] * at(i, j);
+            d += partial;
+          }
         }
         for (int j = i + 1; j < n; ++j)
           if (r[j] != 0.f) d -= r[j] * at(j, i);
@@ -1886,6 +1894,12 @@ static bool compact_sums_match(bool digits) {
 static bool compact_float_sums() {
   if (!compact_sums_match<int16_t>(false) || !compact_sums_match<int8_t>(false)) return false;
   std::puts("[compact tables] sparse and dense sums match in hand order");
+  return true;
+}
+
+static bool compact_digit_sums() {
+  if (!compact_sums_match<int8_t>(true)) return false;
+  std::puts("[compact tables] byte tables match direct whole-number sums");
   return true;
 }
 
@@ -3173,6 +3187,7 @@ int main(int argc, char** argv) {
   fails += !flop_deal_adds_up();
   fails += !flop_subset_one_weight();
   fails += !compact_float_sums();
+  fails += !compact_digit_sums();
   fails += !reach_digits_sums();
   fails += !preflop_runout_tables();
   fails += !checkdown_batches_match();

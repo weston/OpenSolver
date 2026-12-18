@@ -516,7 +516,8 @@ class Solver {
   std::vector<float> cpu_root_reach_[2], cpu_root_values_;
   size_t cpu_root_stride_ = 0;
   uint64_t cpu_roots_for_ = 0;  // the device cpu_roots_ were listed against (its serial)
-  void flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, const float* rp, const float* ro, float* out);
+  void flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, const float* rp, const float* ro,
+                 float* out, float* br = nullptr);
   // Evaluate and BestResponse in one traversal (root_stats): ev = on-policy values, br = best
   // response values, both for player p against the opponent's average strategy.
   void walk_evbr(uint32_t ni, int p, const float* rp, const float* ro, float* ev, float* br,

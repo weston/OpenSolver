@@ -7,6 +7,10 @@
 
 #include "reach_digits.hpp"
 
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__) && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+#include <arm_neon.h>
+#endif
+
 namespace pio::triangle {
 
 // Index only full groups of 16. The last group of a row, if partial,
@@ -57,6 +61,41 @@ template <class E>
   }
   s[i] += b * static_cast<float>(next[i]);
 }
+
+#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+// A turn count is in [-44, 44]. Converting eight signed bytes through
+// binary16 is exact and keeps the reaches and products in float32.
+// Apply the earlier column first, just as in the scalar tail.
+template <bool pair>
+[[gnu::noinline]] inline void byte_columns(float* s, const int8_t* row, int n, float a, float b) {
+  const int8_t* next = row + n;
+  auto add = [](float32x4_t& lo, float32x4_t& hi, const int8_t* counts, float scale) {
+    const auto c = vcvtq_f16_s16(vmovl_s8(vld1_s8(counts)));
+    lo += scale * vcvt_f32_f16(vget_low_f16(c));
+    hi += scale * vcvt_high_f32_f16(c);
+  };
+  int j = 0;
+  for (; j + 8 <= n; j += 8) {
+    auto lo = vld1q_f32(s + j), hi = vld1q_f32(s + j + 4);
+    add(lo, hi, row + j, a);
+    if constexpr (pair) add(lo, hi, next + j, b);
+    vst1q_f32(s + j, lo);
+    vst1q_f32(s + j + 4, hi);
+  }
+  for (; j < n; ++j) {
+    s[j] += a * row[j];
+    if constexpr (pair) s[j] += b * next[j];
+  }
+  if constexpr (pair) s[n] += b * next[n];
+}
+
+inline void tri_axpy(float* s, float a, const int8_t* row, int n) {
+  byte_columns<false>(s, row, n, a, 0.0f);
+}
+inline void paired_columns(float* s, const int8_t* row, int n, float a, float b) {
+  byte_columns<true>(s, row, n, a, b);
+}
+#endif
 
 template <class E>
 void add_columns(float* s, const float* r, const E* row, int i) {

@@ -320,6 +320,71 @@ static bool flop_exit_values() {
   return true;
 }
 
+// Check either direction of a non-square table one hand at a time.
+// Include empty blocks, a short last block, and isolated live rows.
+static bool rectangular_tables() {
+  for (const char* board : {"AsKh4d", "AsKh4d5c"}) {
+    GameConfig cfg;
+    parse_cards(board, cfg.board);
+    // Set the final pot to twice the number of runouts. The payoff
+    // multiplier is then one, regardless of floating-point contraction.
+    const int runouts = cfg.board.size() == 3 ? 990 : 44;
+    cfg.pot[2] = 2 * runouts - 2;
+    cfg.eff_stack = 1;
+    cfg.lines.add = {{1, 1}};
+    std::string err;
+    if (!parse_range("TT+,AKs,AQo", cfg.range[0], err) ||
+        !parse_range("88+,A5s,98s,KJo,54s", cfg.range[1], err)) return false;
+    GameTree g;
+    if (!g.build(cfg, err)) return false;
+    const int n = g.num_hands(0), m = g.num_hands(1);
+    if (n == m || n <= 32 || m <= 32 || n % 4 == 0 || m % 16 == 0) return false;
+    Solver s(g);
+    bool checked = false;
+    for (const auto& node : g.nodes) {
+      if (node.kind != ANodeKind::Showdown || size_t(node.board_len) != cfg.board.size()) continue;
+      const auto& ar = g.allins[node.aux];
+      if (ar.e2.size() + ar.e2b.size() != size_t(n * m)) return false;
+      const auto& pay = g.term_pay(node);
+      for (int p : {0, 1}) {
+        const int hands = g.num_hands(p), opp = g.num_hands(1 - p);
+        if (pay.w[p] - pay.l[p] != 2 * runouts || pay.l[p] != -1.f || ar.valid != runouts) return false;
+        std::vector<float> r(opp), mass(hands), expected(hands), actual(hands);
+        // Powers of two give exact products. In the transposed
+        // case keep twice the runout count times mass exact too.
+        for (int pattern = 0; pattern < 5; ++pattern) {
+          for (int j = 0; j < opp; ++j) {
+            const bool live = pattern == 0 || (pattern == 1 && j / 16 != 1) ||
+                              (pattern == 2 && j % 3 == 1) || (pattern == 3 && j == opp - 1);
+            r[j] = live ? std::ldexp(1.f, -(j * 11 % (p ? 7 : 27))) : 0.f;
+          }
+          s.compat_mass(p, r.data(), mass.data());
+          s.showdown_value(node, p, r.data(), actual.data());
+          for (int h = 0; h < hands; ++h) {
+            float sum = 0.f, part[16]{};
+            for (int j = 0; j < opp; ++j) {
+              const int k = p ? j * m + h : h * m + j;
+              const float count = ar.e2.empty() ? ar.e2b[k] : ar.e2[k];
+              if (!p && j < opp - opp % 16) part[j % 16] += r[j] * count;
+              else sum += r[j] * count;
+            }
+            if (p) sum = 2.f * ar.valid * mass[h] - sum;
+            else {
+              for (float term : part) sum += term;
+            }
+            expected[h] = sum - mass[h];
+          }
+          if (!same_bytes(expected, actual)) return false;
+        }
+      }
+      checked = true;
+    }
+    if (!checked) return false;
+  }
+  std::puts("[rectangular tables] both orientations match hand sums on flop and turn");
+  return true;
+}
+
 // Reconstruct each board from chance children. A showdown uses a set
 // of cards, but compact rows need the turn and river in deal order.
 static bool board_records() {
@@ -3550,6 +3615,7 @@ int main(int argc, char** argv) {
   fails += !tree_estimates();
   fails += !flop_weights();
   fails += !board_records();
+  fails += !rectangular_tables();
   fails += !flop_exit_values();
   fails += !preflop_runout_tables();
   fails += !checkdown_batches_match();

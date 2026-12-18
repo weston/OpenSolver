@@ -1043,6 +1043,43 @@ void showdown_board_scalar(const ShowdownBoard& sb, float W, float L, float T, i
   }
 }
 
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+// As with the compact tables, GCC can round a product differently
+// in a batch. Keep its original loop below.
+namespace {
+// Each hand keeps its own sixteen partial sums. The short final group
+// precedes those sums in the reduction, as in a single-row product.
+template <int rows, class E>
+[[gnu::noinline]] void table_product(const E* table, const float* reach, int n, const int* start,
+                                    int count, float* out) {
+  float part[rows][16]{};
+  for (int g = 0; g < count; ++g) {
+    const int j = start[g];
+    for (int a = 0; a < rows; ++a) {
+      const E* row = table + a * n;
+      for (int i = 0; i < 16; ++i) part[a][i] += reach[j + i] * static_cast<float>(row[j + i]);
+    }
+  }
+  for (int a = 0; a < rows; ++a) {
+    const E* row = table + a * n;
+    float d = 0.f;
+    for (int j = n - n % 16; j < n; ++j) d += reach[j] * static_cast<float>(row[j]);
+    for (int i = 0; i < 16; ++i) d += part[a][i];
+    out[a] = d;
+  }
+}
+
+// Two live rows share the same output. Apply them in hand order.
+template <class E>
+[[gnu::noinline]] void two_rows(float* __restrict s, int n, const E* row, float a, const E* next, float b) {
+  for (int j = 0; j < n; ++j) {
+    s[j] += a * static_cast<float>(row[j]);
+    s[j] += b * static_cast<float>(next[j]);
+  }
+}
+}  // namespace
+#endif
+
 template <class E>
 void Solver::allin_table_value(const AllinRunouts& ar, const E* e2, float W, float L, int p, const float* ro,
                                float* out) const {
@@ -1054,6 +1091,17 @@ void Solver::allin_table_value(const AllinRunouts& ar, const E* e2, float W, flo
   float* cm = sc.a.alloc(Hp);
   compat_mass(p, ro, cm);
   if (p == 0) {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+    const triangle::ReachBlocks used(ro, H1);
+    int count = 0;
+    while (used.start[count] < H1) ++count;
+    int h = 0;
+    for (; h + 4 <= H0; h += 4)
+      table_product<4>(e2 + h * H1, ro, H1, used.start, count, out + h);
+    for (; h < H0; ++h)
+      table_product<1>(e2 + h * H1, ro, H1, used.start, count, out + h);
+    for (int j = 0; j < H0; ++j) out[j] = half * out[j] + L * cm[j];
+#else
     for (int h = 0; h < H0; ++h) {
       const E* row = e2 + static_cast<size_t>(h) * H1;
       float part[16] = {};
@@ -1065,14 +1113,29 @@ void Solver::allin_table_value(const AllinRunouts& ar, const E* e2, float W, flo
       for (int l = 0; l < 16; ++l) d += part[l];
       out[h] = half * d + L * cm[h];
     }
+#endif
   } else {
     float* acc = sc.a.alloc_zero(H1);
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+    int prev = -1;
+    for (int h = 0; h < H0; ++h) {
+      if (ro[h] == 0.f) continue;
+      if (prev < 0) {
+        prev = h;
+      } else {
+        two_rows(acc, H1, e2 + prev * H1, ro[prev], e2 + h * H1, ro[h]);
+        prev = -1;
+      }
+    }
+    if (prev >= 0) triangle::tri_axpy(acc, ro[prev], e2 + prev * H1, H1);
+#else
     for (int h = 0; h < H0; ++h) {
       const float r = ro[h];
       if (r == 0.0f) continue;  // most opponent hands have no reach at an all-in
       const E* row = e2 + static_cast<size_t>(h) * H1;
       for (int o = 0; o < H1; ++o) acc[o] += r * static_cast<float>(row[o]);
     }
+#endif
     for (int j = 0; j < H1; ++j) out[j] = half * (twoV * cm[j] - acc[j]) + L * cm[j];
   }
 }

@@ -361,7 +361,8 @@ class GameTree {
   // floats, which nothing writes, so it stays zero, as the node's own rows did once the solver stopped
   // updating them (#563): regrets_rw / strat_rw hand out zeros to overwrite, the commits and stores keep
   // nothing, and the loaders skip their records. On flop_srp_4 they were 55% of all rows (#567).
-  static bool shares_row(const GNode& n) { return n.num_children == 1; }
+  static bool shares_row(size_t actions) { return actions == 1; }
+  static bool shares_row(const GNode& n) { return shares_row(n.num_children); }
   // Per decision (GNode::aux): the low 32 bits of where its rows began when every decision had its own (the
   // running node_floats). The stochastic rounding of 16-bit strategy sums hashes it to pick its uniforms,
   // so sharing rows changed no rounding (#567). Empty when no decision shares a row: GNode::storage is the key.
@@ -477,6 +478,13 @@ class GameTree {
 
   // Build from config. Returns false + err.
   bool build(const GameConfig& c, std::string& err, bool allocate = true);
+  // Same bytes as a dry build with full-width rows, including strength
+  // groups and the requested outcome tables, without storing all the nodes.
+  struct Estimate {
+    uint64_t large, small;
+  };
+  static std::optional<Estimate> estimate(const GameConfig& c, std::string& err, bool predictive,
+                                          const PayoffModel& payoff, int plan = -1);
   // Memory needed (bytes) for the current node set; valid after build(..., false).
   uint64_t memory_bytes() const { return memory_bytes_for(compressed, false, compact_rows); }
   // with_preds: count the predictive array that set_predictive will allocate after the
@@ -563,7 +571,7 @@ class GameTree {
   // Preflop trees with flops: which runout sets get a table and which keep their boards, chosen as
   // whatever makes the tree smallest. A board is kept only if a river showdown or a set without a
   // table reads it; the others are never built. Called once the nodes exist.
-  void plan_allins();
+  void plan_allins(bool rank = true);
   // Stores the boards of every runout set that has none (ICM needs them; tests compare against them).
   void restore_allin_boards();
   // What that would add to the tree, at least (the boards' entries; see showdown_board_bytes): for
@@ -601,6 +609,9 @@ class GameTree {
 
  private:
   int allin_levels() const;
+  bool prepare(const GameConfig& c, std::string& err);
+  std::vector<uint16_t> showdown_hands() const;
+  uint64_t estimate_orders() const;
   void rank_showdown_boards(size_t first);
   void rank_showdown_board(ShowdownBoard& board, const std::vector<uint16_t>& combined) const;
   void store_allin_boards(AllinRunouts& ar);

@@ -102,6 +102,11 @@ class BoardOrder {
     hands_[size_++] = c;
   }
 
+  int group_count() const {
+    uint8_t rank[classes];
+    return ranks(rank, nullptr);
+  }
+
   // Write dense ranks starting at one. The table builders need no
   // ordering within a tie.
   template <class Write>

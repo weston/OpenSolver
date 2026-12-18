@@ -3599,6 +3599,32 @@ def check_metal_discovery(exe):
                                "show_strategy r:0:c:c:2c", "show_node r:0:c:c:2c"])
         check("ALREADY_RECALCED" in turn, "a missing turn can be solved before checking Metal")
 
+
+def check_metal_tables(exe):
+    # The ranges are wide enough to build Metal all-in tables. A second
+    # build needs the same table library, and neither build runs a solve.
+    commands = ["set_threads 4", "set_board Qs8d7s", "set_pot 0 0 60", "set_eff_stack 940",
+                "set_range OOP 22+,A2s+,K2s+,Q4s+,J6s+,T6s+,96s+,85s+,75s+,64s+,54s,A2o+,K8o+,Q9o+,J9o+,T9o",
+                "set_range IP 22+,A2s+,K5s+,Q8s+,J8s+,T7s+,97s+,86s+,76s,65s,A8o+,KTo+,QTo+,JTo",
+                "add_line 0 100 940", "add_line 20 100 940", "add_line 0 0 0 0 30", "add_line 0 0 0 0 70",
+                "add_line 0 0 0 0 100", "build_tree smart_rivers", "calc_ev OOP r:0"]
+
+    def build(algorithm):
+        script = ["set_algorithm " + algorithm] + commands + ["free_tree", "clear_lines"] + commands + ["exit"]
+        run = subprocess.run([exe], input="\n".join(script) + "\n", text=True, capture_output=True, timeout=240,
+                             env=dict(os.environ, WSOLVER_GPU_PROFILE="1"), check=True)
+        assert run.stdout.count("build_tree ok!") == 2 and "ERROR" not in run.stdout
+        rows = [line for line in run.stdout.splitlines() if len(line.split()) == 1326]
+        assert len(rows) == 4 and rows[:2] == rows[2:]
+        return rows, run.stderr
+
+    cpu, host = build("v4_large")
+    gpu, device = build("v4_gpu")
+    label = "GPU profile: Metal flop table library"
+    check(cpu == gpu and label not in host and device.count(label) == 1 and "GPU profile: Metal library " not in device,
+          "two Smart table builds share a Metal library and agree with the CPU without compiling a solve")
+
+
 def check_solve_device(exe):
     u = Upi(exe)
     try:
@@ -3629,6 +3655,7 @@ def check_solve_device(exe):
         gpu_default = "algorithm:v4_metal" in settings or "algorithm:v4_gpu" in settings
         if "algorithm:v4_metal" in settings:
             check_metal_discovery(exe)
+            check_metal_tables(exe)
             check_metal_resume_memory(exe)
         gpu = run() if gpu_default else run("v4_gpu")
         check(["SOLVER: device gpu"] in u.solver_msgs,

@@ -72,7 +72,7 @@ inline int64_t tri_dot_digits_plain(const ReachDigits& q, const int8_t* row, int
 }
 
 #if PIO_ALLIN_DIGITS
-// In a function of its own, as tri_dot is (solver.cpp).
+// In a function of its own, as tri_dot is (triangle_sums.hpp).
 [[gnu::noinline]] inline int64_t tri_dot_digits(const ReachDigits& q, const int8_t* row, int n) {
   int32x4_t a0 = vdupq_n_s32(0), a1 = a0, a2 = a0, b0 = a0, b1 = a0, b2 = a0;
   int j = 0;

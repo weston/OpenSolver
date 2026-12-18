@@ -4,6 +4,8 @@
 // column to the hands before it. Keep the column updates in increasing row order.
 #include <bit>
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 #include "reach_digits.hpp"
 
@@ -107,6 +109,18 @@ void add_columns(float* s, const float* r, const E* row, int i) {
     tri_axpy(s, -r[i + 1], row + i, i + 1);
 }
 
+// The last (partial) groups are added first, then the sixteen
+// independent sums. The two rows have lengths i and i + 1.
+template <class E>
+inline void finish_rows(const E* row, const float* r, float* s, int i, const float part[2][16]) {
+  for (int a = 0; a < 2; ++a, row += i, ++i) {
+    float d = 0.0f;
+    for (int j = i - i % 16; j < i; ++j) d += r[j] * static_cast<float>(row[j]);
+    for (int l = 0; l < 16; ++l) d += part[a][l];
+    s[i] += d;
+  }
+}
+
 // The full groups are the same for adjacent rows starting at an even
 // index. Each has its own 16 partial sums. Keep each tail first in the
 // reduction, followed by its partial sums from left to right.
@@ -120,13 +134,55 @@ template <class E>
       for (int l = 0; l < 16; ++l) part[a][l] += r[j + l] * static_cast<float>(e[j + l]);
     }
   }
-  for (int a = 0; a < 2; ++a, row += i, ++i) {
-    float d = 0.0f;
-    for (int j = i - i % 16; j < i; ++j) d += r[j] * static_cast<float>(row[j]);
-    for (int l = 0; l < 16; ++l) d += part[a][l];
-    s[i] += d;
-  }
+  finish_rows(row, r, s, i, part);
 }
+
+#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && __FLT16_MANT_DIG__ >= 11
+// On a dense flop use each widened count for both the dot product
+// and the column update. Columns affect earlier hands only. The last
+// element of the second column has to wait for the first row's sum.
+template <bool first, bool second>
+[[gnu::noinline]] inline void flop_pair(const _Float16* row, const float* r, float* __restrict s, int i) {
+  const _Float16* next = row + i;
+  const float a = -r[i], b = -r[i + 1];
+  auto load = [](const _Float16* p) {
+    float16x8_t c;
+    std::memcpy(&c, p, sizeof(c));
+    return c;
+  };
+  float32x4_t sums[2][4]{};
+  int j = 0;
+  for (; j + 16 <= i; j += 16) {
+    for (int l = 0; l < 4; l += 2) {
+      const int k = j + 4 * l;
+      const auto u = load(row + k), v = load(next + k);
+      auto add = [&](int off, float32x4_t left, float32x4_t right) {
+        const int q = k + 4 * off;
+        const auto reach = vld1q_f32(r + q);
+        sums[0][l + off] += reach * left;
+        sums[1][l + off] += reach * right;
+        auto value = vld1q_f32(s + q);
+        if constexpr (first) value += a * left;
+        if constexpr (second) value += b * right;
+        vst1q_f32(s + q, value);
+      };
+      add(0, vcvt_f32_f16(vget_low_f16(u)), vcvt_f32_f16(vget_low_f16(v)));
+      add(1, vcvt_high_f32_f16(u), vcvt_high_f32_f16(v));
+    }
+  }
+  for (; j < i; ++j) {
+    if constexpr (first) s[j] += a * row[j];
+    if constexpr (second) s[j] += b * next[j];
+  }
+  float part[2][16];
+  for (int l = 0; l < 4; ++l) {
+    vst1q_f32(part[0] + 4 * l, sums[0][l]);
+    vst1q_f32(part[1] + 4 * l, sums[1][l]);
+  }
+  finish_rows(row, r, s, i, part);
+  if constexpr (second) s[i] += b * next[i];
+}
+#endif
 #endif
 
 #if PIO_ALLIN_DIGITS
@@ -236,6 +292,23 @@ void sum(const E* tri, const float* r, float* s, int n, bool digits) {
   // Each pair can add at most one full group.
   for (i = 0; i + 2 <= n; row += 2 * i + 1, i += 2) {
     if (blocks.start[count] + 16 <= i) ++count;
+#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && __FLT16_MANT_DIG__ >= 11
+    if constexpr (std::is_same_v<E, _Float16>) {
+      // A separate dot product can skip the empty groups. Keep that
+      // advantage when fewer than half the hands are in live groups.
+      if (i >= 16 && count * 32 >= i) {
+        if (r[i] != 0.f) {
+          if (r[i + 1] != 0.f) flop_pair<true, true>(row, r, s, i);
+          else flop_pair<true, false>(row, r, s, i);
+          continue;
+        }
+        if (r[i + 1] != 0.f) {
+          flop_pair<false, true>(row, r, s, i);
+          continue;
+        }
+      }
+    }
+#endif
     // A column changes earlier hands only. Complete each row's dot
     // product before adding the contributions from subsequent rows.
     paired_rows(row, r, s, i, blocks.start, count);

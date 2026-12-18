@@ -229,6 +229,63 @@ static bool flop_weights() {
   return true;
 }
 
+// Reconstruct each board from chance children. A showdown uses a set
+// of cards, but compact rows need the turn and river in deal order.
+static bool board_records() {
+  for (const char* text : {"Qs4s2s", "Qs4h2s7d"}) {
+    GameConfig cfg;
+    std::string err;
+    parse_cards(text, cfg.board);
+    cfg.pot[2] = 100;
+    cfg.eff_stack = 400;
+    cfg.iso_flop = cfg.iso_turn = true;
+    if (!parse_range("QQ+,AQs+,KQs,76s", cfg.range[0], err) ||
+        !parse_range("AA,KK,AQs+,AKo,T9s", cfg.range[1], err)) return false;
+    cfg.lines.add = {{20, 400}, {0, 50, 400}, {20, 20, 100, 400}, {0, 0, 0, 120}};
+    if (cfg.board.size() == 3) cfg.lines.add.push_back({20, 20, 100, 100, 300});
+    GameTree g;
+    if (!g.build(cfg, err, false)) return false;
+    g.select_rows(true);
+    std::vector<int> board = cfg.board;
+    size_t visited = 0, rivers = 0, early = 0;
+    auto check = [&](auto&& self, const GNode& n) -> bool {
+      ++visited;
+      const uint64_t mask = board_mask(board);
+      if (n.board_len != board.size()) return false;
+      if (n.kind == ANodeKind::Decision) {
+        if (g.dec_board.at(n.aux) != mask) return false;
+        if (n.pad) {
+          const auto& row = g.keep_sets.at(n.pad - 1);
+          if (board.size() != 5 || GameTree::shares_row(n)) return false;
+          for (size_t k = cfg.board.size(); k < board.size(); ++k)
+            if (row.card[k - cfg.board.size()] != board[k]) return false;
+        }
+      } else if (n.kind == ANodeKind::Chance) {
+        const auto& deal = g.chances.at(n.aux);
+        if (deal.board_mask != mask || deal.cards.size() != n.num_children) return false;
+      } else if (n.kind == ANodeKind::Showdown) {
+        if (board.size() == 5) {
+          ++rivers;
+          return g.showdowns.at(n.aux).mask == mask;
+        }
+        ++early;
+        uint64_t seen = 0;
+        for (uint8_t c : g.allins.at(n.aux).cards) seen |= card_bit(c);
+        return seen == mask;
+      }
+      for (uint32_t j = 0; j < n.num_children; ++j) {
+        if (n.kind == ANodeKind::Chance) board.push_back(g.chances[n.aux].cards[j]);
+        if (!self(self, g.nodes.at(n.first_child + j))) return false;
+        if (n.kind == ANodeKind::Chance) board.pop_back();
+      }
+      return true;
+    };
+    if (!check(check, g.nodes.front()) || visited != g.nodes.size() || !rivers || !early) return false;
+  }
+  std::puts("[board records] decisions, deals and terminals match the root-to-node cards");
+  return true;
+}
+
 // Check the hand counts either side of a vector and every possible short last block, including
 // hands with no positive regrets. Use the game's decoded values so 16-bit rounding is part of the input.
 static bool regret_matching_rows() {
@@ -3391,6 +3448,7 @@ int main(int argc, char** argv) {
   fails += !allin_levels();
   fails += !tree_estimates();
   fails += !flop_weights();
+  fails += !board_records();
   fails += !preflop_runout_tables();
   fails += !checkdown_batches_match();
   fails += !betting_batches_match();

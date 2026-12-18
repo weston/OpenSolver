@@ -576,14 +576,16 @@ struct Filler {
     uint64_t bm = board_mask(board);
     ci.board_mask = bm;
     ci.num_possible = static_cast<uint8_t>(NUM_CARDS - board.size() - 4);
-    std::vector<int> group;
-    group.push_back(IDENTITY_PERM);
+    ci.cards.reserve(NUM_CARDS - board.size());
+    ci.iso.reserve(NUM_CARDS - board.size());
+    // The identity cannot lower a card or reach a distinct copy.
+    int group[NUM_SUIT_PERMS], count = 0;
     if (iso || (g.cfg.preflop && g.cfg.iso_flop && board.size() >= 3)) {
       for (int p = 1; p < NUM_SUIT_PERMS; ++p) {
         if (!g.perm_ok[p]) continue;
         uint64_t img = 0;
         for (int c : board) img |= card_bit(PERM_CARD[p][c]);
-        if (img == bm) group.push_back(p);
+        if (img == bm) group[count++] = p;
       }
     }
     for (int c = 0; c < NUM_CARDS; ++c) {
@@ -594,8 +596,8 @@ struct Filler {
       if (bm & card_bit(c)) continue;
       // canonical = smallest card in orbit
       int canon = c, via = IDENTITY_PERM;
-      for (int p : group) {
-        int img = PERM_CARD[p][c];
+      for (int i = 0; i < count; ++i) {
+        int img = PERM_CARD[group[i]][c];
         if (img < canon) canon = img;
       }
       if (canon == c) {
@@ -603,9 +605,9 @@ struct Filler {
         ci.cards.push_back(static_cast<uint8_t>(c));
         ci.iso.emplace_back();
       } else {
-        for (int p : group)
-          if (PERM_CARD[p][canon] == c) {
-            via = p;
+        for (int i = 0; i < count; ++i)
+          if (PERM_CARD[group[i]][canon] == c) {
+            via = group[i];
             break;
           }
         int s = ci.slot[canon];
@@ -687,7 +689,60 @@ struct Filler {
     return index_bytes(nodes, g.num_decisions, keys, chances);
   }
 
+  // A postflop betting line has the same tree on every canonical
+  // board of its street. Count those boards once to reserve the node
+  // and decision arrays. A chance node belongs to the preceding street.
+  void reserve(const std::vector<int>& board) {
+    if (g.cfg.preflop || g.cfg.collapse_checkdowns || board.size() == 5) return;
+    size_t copies[6]{};
+    copies[board.size()] = 1;
+    if (!iso || g.perm_all.size() == 1) {
+      for (size_t n = board.size(); n < 5; ++n) copies[n + 1] = copies[n] * (NUM_CARDS - n);
+    } else {
+      const auto next = next_cards(board);
+      copies[board.size() + 1] = next.cards.size();
+      if (board.size() == 3) {
+        auto turn = board;
+        turn.push_back(0);
+        for (auto c : next.cards) {
+          turn.back() = c;
+          copies[5] += next_cards(turn).cards.size();
+        }
+      }
+    }
+    size_t nodes = 0, decisions = 0, chances = 0;
+    for (auto an : g.anodes) {
+      const size_t count = copies[an->board_len - (an->kind == ANodeKind::Chance)];
+      nodes += count;
+      if (an->kind == ANodeKind::Decision) decisions += count;
+      if (an->kind == ANodeKind::Chance) chances += count;
+    }
+    g.nodes.reserve(nodes);
+    g.dec_board.reserve(decisions);
+    g.round_key.reserve(decisions);
+    g.keep_cand.reserve(decisions);
+    g.chances.reserve(chances);
+  }
+
+  // Betting and folding leave the board unchanged. Resolve the
+  // board's row set and terminal ordering once per deal, on demand.
+  struct BoardInfo {
+    uint64_t mask;
+    int keep = -1;
+    int terminal = -1;
+  };
+
   void fill(uint32_t idx, const ActionNode* an, std::vector<int>& board) {
+    BoardInfo current{board_mask(board)};
+    fill(idx, an, board, current);
+  }
+
+  void fill(uint32_t idx, const ActionNode* an, std::vector<int>& board, BoardInfo& current) {
+    auto showdown = [&] {
+      if (current.terminal < 0)
+        current.terminal = board.size() == 5 ? g.showdown_board_id(board) : g.allin_runouts_id(board);
+      return static_cast<uint32_t>(current.terminal);
+    };
     GNode n{};
     n.kind = an->kind;
     n.player = an->player;
@@ -701,14 +756,14 @@ struct Filler {
       n.kind = ANodeKind::Showdown;
       n.player = end->player;
       n.anode = static_cast<uint32_t>(end->id);
-      n.aux = static_cast<uint32_t>(board.size() == 5 ? g.showdown_board_id(board) : g.allin_runouts_id(board));
+      n.aux = showdown();
       g.nodes[idx] = n;
       return;
     }
     switch (an->kind) {
       case ANodeKind::Decision: {
         n.aux = static_cast<uint32_t>(g.num_decisions++);
-        g.dec_board.push_back(board_mask(board));
+        g.dec_board.push_back(current.mask);
         n.num_children = static_cast<uint16_t>(an->children.size());
         g.round_key.push_back(static_cast<uint32_t>(g.node_floats));
         g.node_floats += an->children.size() * g.hands[an->player].size();
@@ -725,7 +780,8 @@ struct Filler {
         } else {
           n.storage = g.storage_floats;
           g.storage_floats += an->children.size() * g.hands[an->player].size();
-          const uint16_t c = keep_set(board);
+          if (current.keep < 0) current.keep = keep_set(board);
+          const auto c = static_cast<uint16_t>(current.keep);
           g.keep_cand.push_back(c);
           g.storage_compact += an->children.size() * (c ? g.keep_sets[c - 1].kept[an->player]
                                                          : g.hands[an->player].size());
@@ -733,14 +789,15 @@ struct Filler {
         n.first_child = static_cast<uint32_t>(g.nodes.size());
         g.nodes.resize(g.nodes.size() + an->children.size());
         g.nodes[idx] = n;
-        for (size_t i = 0; i < an->children.size(); ++i) fill(n.first_child + static_cast<uint32_t>(i), an->children[i].get(), board);
+        for (size_t i = 0; i < an->children.size(); ++i)
+          fill(n.first_child + static_cast<uint32_t>(i), an->children[i].get(), board, current);
         return;
       }
       case ANodeKind::Chance: {
         if (an->preflop_exit) {
           if (an->children.empty()) {  // pure preflop tree: the exit is evaluated by equity
             n.kind = ANodeKind::Showdown;
-            n.aux = static_cast<uint32_t>(g.allin_runouts_id(board));
+            n.aux = showdown();
             g.nodes[idx] = n;
             return;
           }
@@ -777,20 +834,19 @@ struct Filler {
         n.aux = static_cast<uint32_t>(g.chances.size());
         n.num_children = static_cast<uint16_t>(k);
         n.first_child = static_cast<uint32_t>(g.nodes.size());
-        std::vector<uint8_t> cards = ci.cards;
         g.chances.push_back(std::move(ci));
         g.nodes.resize(g.nodes.size() + k);
         g.nodes[idx] = n;
         const ActionNode* child = an->children[0].get();
         for (size_t i = 0; i < k; ++i) {
-          board.push_back(cards[i]);
+          board.push_back(g.chances[n.aux].cards[i]);
           fill(n.first_child + static_cast<uint32_t>(i), child, board);
           board.pop_back();
         }
         return;
       }
       case ANodeKind::Showdown:
-        n.aux = static_cast<uint32_t>(board.size() == 5 ? g.showdown_board_id(board) : g.allin_runouts_id(board));
+        n.aux = showdown();
         g.nodes[idx] = n;
         return;
       case ANodeKind::Fold:
@@ -1018,6 +1074,7 @@ bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
   nodes.resize(1);
   std::vector<int> board = cfg.board;
   Filler f{*this, use_isomorphism(cfg), {}, {}, {}};
+  f.reserve(board);
   f.fill(0, aroot.get(), board);
   if (storage_floats == node_floats) std::vector<uint32_t>().swap(round_key);  // no shared row: n.storage is the key
   rank_showdown_boards(0);

@@ -11,6 +11,7 @@
 
 #include "../src/cards.hpp"
 #include "../src/eval.hpp"
+#include "../src/equity.hpp"
 #include "../src/fp16_sums.hpp"
 #include "../src/game.hpp"
 #include "../src/parallel.hpp"
@@ -2995,12 +2996,67 @@ static bool smart_river_spr() {
          bets({0, 0, 0, 0, 75, 300}).empty() && bets({0, 0}) == std::vector<int>({300});
 }
 
+// The wide range spans multiple blocks of runouts. Count wins and ties
+// directly for each legal pair. Binary weights keep every sum exact.
+static bool equity_by_hand() {
+  std::vector<int> board;
+  if (!parse_cards("Qh8c7d", board)) return false;
+  const uint64_t flop = board_mask(board);
+  std::array<float, NUM_COMBOS> hero{}, villain{};
+  for (int c = 0; c < NUM_COMBOS; c += 3) hero[c] = (1 + c % 5) / 8.f;
+  for (int c = 0; c < NUM_COMBOS; c += 163) villain[c] = (1 + c % 3) / 4.f;
+
+  EquityResult ref;
+  double score = 0, weight = 0;
+  int cards[7] = {board[0], board[1], board[2]};
+  for (int h = 0; h < NUM_COMBOS; ++h) {
+    if (!hero[h] || (combo_mask(h) & flop)) continue;
+    double points = 0, mass = 0;
+    for (int v = 0; v < NUM_COMBOS; ++v) {
+      if (!villain[v] || (combo_mask(v) & (flop | combo_mask(h)))) continue;
+      ref.matchups[h] += villain[v];
+      const uint64_t dead = flop | combo_mask(h) | combo_mask(v);
+      auto strength = [&](int c) {
+        cards[5] = COMBOS[c].hi;
+        cards[6] = COMBOS[c].lo;
+        return evaluate(cards, 7);
+      };
+      for (int x = 0; x < NUM_CARDS; ++x) {
+        if (dead & card_bit(x)) continue;
+        cards[3] = x;
+        for (int y = x + 1; y < NUM_CARDS; ++y) {
+          if (dead & card_bit(y)) continue;
+          cards[4] = y;
+          const auto a = strength(h);
+          const auto b = strength(v);
+          points += villain[v] * (a > b ? 1.0 : a == b ? 0.5 : 0.0);
+          mass += villain[v];
+        }
+      }
+    }
+    if (mass) ref.eq[h] = static_cast<float>(points / mass);
+    score += hero[h] * points;
+    weight += hero[h] * mass;
+  }
+  ref.total = score / weight;
+  auto matches = [&](const EquityResult& e) {
+    return e.eq == ref.eq && e.matchups == ref.matchups && e.total == ref.total;
+  };
+  int threads = pool().threads();
+  pool().set_threads(4);
+  bool ok = matches(range_equity(board, hero, villain)) && matches(range_equity(board, hero, villain, true));
+  pool().set_threads(threads);
+  std::printf("[weighted equity] serial and parallel vs all legal hands and runouts: %s\n", ok ? "ok" : "FAILED");
+  return ok;
+}
+
 int main(int argc, char** argv) {
   init_cards();
   bool big = argc > 1 && std::string(argv[1]) == "big";
   int fails = 0;
   fails += !regret_matching_rows();
   fails += !bfloat_regret_reports();
+  fails += !equity_by_hand();
   if (!equity_prior_startup()) {
     std::puts("[equity prior] FAILED");
     ++fails;

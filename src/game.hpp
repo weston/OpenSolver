@@ -600,6 +600,7 @@ class GameTree {
   std::optional<bool> gpu_tables = false;  // unset uses the solver default if any flop table can run on the GPU
 
  private:
+  int allin_levels() const;
   void rank_showdown_boards(size_t first);
   void rank_showdown_board(ShowdownBoard& board, const std::vector<uint16_t>& combined) const;
   void store_allin_boards(AllinRunouts& ar);

@@ -340,30 +340,32 @@ int GameTree::allin_runouts_id(const std::vector<int>& board) {
   return id;
 }
 
+namespace {
+// Subtract blocked hands once. A hand containing two board cards
+// was taken off twice, so put it back once.
+int unblocked(const GameTree& t, int p, const uint8_t* cards, int count) {
+  if (t.num_hands(p) == NUM_COMBOS) return (NUM_CARDS - count) * (NUM_CARDS - count - 1) / 2;
+  int left = t.num_hands(p);
+  for (int i = 0; i < count; ++i) {
+    left -= static_cast<int>(t.hands_with_card[p][cards[i]].size());
+    for (int j = 0; j < i; ++j) left += t.local[p][combo_index(cards[i], cards[j])] >= 0;
+  }
+  return left;
+}
+}  // namespace
+
 // What a stored board takes at least: an entry per hand it does not block (its strength groups, which
 // need the evaluator, are left out, so a tie in bytes goes to the boards' side by a little).
 uint64_t GameTree::showdown_board_bytes(uint64_t m) const {
-  uint64_t live = 0;
-  int cs[5], n = 0;
-  for (int c = 0; c < NUM_CARDS; ++c)
-    if (m & card_bit(c)) cs[n++] = c;
-  for (int p = 0; p < 2; ++p) {
-    int64_t blocked = 0;
-    for (int i = 0; i < n; ++i) {
-      blocked += static_cast<int64_t>(hands_with_card[p][cs[i]].size());
-      for (int j = i + 1; j < n; ++j) blocked -= local[p][combo_index(cs[i], cs[j])] >= 0;  // counted twice
-    }
-    live += hands[p].size() - static_cast<uint64_t>(blocked);
-  }
+  uint8_t cs[5];
+  int n = 0;
+  for (; m; m &= m - 1) cs[n++] = static_cast<uint8_t>(std::countr_zero(m));
+  const int live = unblocked(*this, 0, cs, n) + unblocked(*this, 1, cs, n);
   return live * sizeof(SdEntry) + sizeof(ShowdownBoard);
 }
 
 int GameTree::allin_live_hands(const AllinRunouts& ar) const {
-  uint64_t mask = 0;
-  for (uint8_t c : ar.cards) mask |= card_bit(c);
-  int n = 0;
-  for (uint16_t h : hands[0]) n += (combo_mask(h) & mask) == 0;
-  return n;
+  return unblocked(*this, 0, ar.cards.data(), static_cast<int>(ar.cards.size()));
 }
 
 uint64_t GameTree::allin_boards_missing_bytes() const {
@@ -382,16 +384,34 @@ uint64_t GameTree::allin_boards_missing_bytes() const {
   return bytes;
 }
 
-void GameTree::plan_allins() {
-  if (!cfg.preflop) return;
-  // Boards that only all-ins read (no river showdown of the tree has them), by the level that reads
-  // them: [0] flop sets, [1] turn sets. A flop set's runouts are also those of its flop's turn sets.
-  std::vector<uint64_t> need[2];
+int GameTree::allin_levels() const {
+  if (payoff_.icm.enabled) return 0;
+  if (allin_plan >= 0) return allin_plan & 3;
   uint64_t tab[2] = {0, 0};
   for (const AllinRunouts& ar : allins) {
     if (ar.exact) continue;
     const int lvl = ar.cards.size() == 4;
     tab[lvl] += allin_table_bytes(ar);
+  }
+  // If every table fits, no board used only by an all-in will be
+  // stored. There is no need to enumerate those boards to price them.
+  // No set has a table yet, so the tree's memory excludes both levels.
+  if (table_limit && memory_bytes_for(limit_compress, limit_preds) + tab[0] + tab[1] <= table_limit)
+    return 3;
+
+  // With full ranges and only flop all-ins, each set contributes 1,176
+  // runouts. A five-card board has only ten three-card subsets, so even
+  // sharing as much as possible costs at least 117 boards per set. Their
+  // 117 * 2 * 1,081 entries alone take over 1.5 MB per set. A compact
+  // table costs 1,384,152 bytes including the list of 1,176 hands.
+  if (!tab[1] && showdowns.empty() && same_hands && num_hands(0) == NUM_COMBOS) return 3;
+
+  // Boards that only all-ins read (no river showdown of the tree has them), by the level that reads
+  // them: [0] flop sets, [1] turn sets. A flop set's runouts are also those of its flop's turn sets.
+  std::vector<uint64_t> need[2];
+  for (const AllinRunouts& ar : allins) {
+    if (ar.exact) continue;
+    const int lvl = ar.cards.size() == 4;
     for_each_runout(ar, [&](const std::vector<int>& b) {
       const uint64_t m = board_mask(b);
       if (!showdown_index_.count(m)) need[lvl].push_back(m);
@@ -413,13 +433,14 @@ void GameTree::plan_allins() {
   // (they are also the faster way to value a set). ICM values every runout on its board.
   const uint64_t cost[4] = {only[0] + only[1] + both, tab[0] + only[1] + both, tab[1] + only[0] + both, tab[0] + tab[1]};
   int best = 0;
-  if (!payoff_.icm.enabled) {
-    for (int k = 1; k < 4; ++k)
-      if (cost[k] <= cost[best]) best = k;
-    // nothing of the runouts is in the count yet: no set has a table, no board of theirs is built
-    if (table_limit && memory_bytes_for(limit_compress, limit_preds) + cost[3] <= table_limit) best = 3;
-    if (allin_plan >= 0) best = allin_plan & 3;
-  }
+  for (int k = 1; k < 4; ++k)
+    if (cost[k] <= cost[best]) best = k;
+  return best;
+}
+
+void GameTree::plan_allins() {
+  if (!cfg.preflop) return;
+  const int best = allin_levels();
   const size_t first = showdowns.size();
   for (AllinRunouts& ar : allins) {
     if (ar.exact) continue;

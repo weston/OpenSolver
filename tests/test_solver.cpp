@@ -1996,7 +1996,7 @@ static bool preflop_runout_tables() {
     struct Tables {
       std::vector<uint16_t> e2, live;
       std::vector<uint8_t> e2b;
-      std::vector<int16_t> tri16;
+      std::vector<AllinRunouts::FlopCount> tri16;
       std::vector<int8_t> tri8;
       bool operator==(const Tables&) const = default;
     };
@@ -2150,6 +2150,12 @@ static bool compact_sums_match(bool digits) {
 }
 
 static bool compact_float_sums() {
+  for (int n = -990; n <= 990; ++n) {
+    const auto count = static_cast<AllinRunouts::FlopCount>(n);
+    if (static_cast<float>(count) != n) return false;
+  }
+  if (!compact_sums_match<AllinRunouts::FlopCount>(false)) return false;
+  std::puts("[flop counts] all 1,981 counts and their hand sums match exactly");
   if (!compact_sums_match<int16_t>(false) || !compact_sums_match<int8_t>(false)) return false;
   std::puts("[compact tables] sparse and dense sums match in hand order");
   return true;

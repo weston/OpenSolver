@@ -190,7 +190,16 @@ struct AllinRunouts {
   // the diagonal: tri[i * (i - 1) / 2 + j] = c[live[i]][live[j]] for j < i, 0 for a pair sharing a card.
   // |c| <= valid: tri8 for a turn set (44), tri16 for a flop set (990).
   std::vector<int8_t> tri8;
-  std::vector<int16_t> tri16;
+  // Every integer from -990 through 990 is exact in binary16.
+  // On Apple Silicon these counts widen directly to float in the
+  // inner loops. The table still takes two bytes per entry.
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__) && __FLT16_MANT_DIG__ >= 11
+  using FlopCount = _Float16;
+#else
+  using FlopCount = int16_t;
+#endif
+  static_assert(sizeof(FlopCount) == 2);
+  std::vector<FlopCount> tri16;
   std::vector<uint16_t> live;
   int valid = 0;
   // (A compact set whose cards leave fewer than two hands has no pair to keep, so it reads as not

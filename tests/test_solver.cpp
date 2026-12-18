@@ -130,6 +130,54 @@ static bool allin_levels() {
   return true;
 }
 
+// Compare bytes before estimate_tree rounds them to MB. The dry build
+// still fills every node and every hand list on every showdown board.
+static bool tree_estimates() {
+  auto match = [](const GameConfig& cfg, int plan, bool predictive) {
+    std::string err, why;
+    GameTree g;
+    g.allin_plan = plan;
+    if (!g.build(cfg, err, false)) return false;
+    const auto size = GameTree::estimate(cfg, why, predictive, {}, plan);
+    return size && size->large == g.memory_bytes_for(false, predictive) &&
+           size->small == g.memory_bytes_for(true, predictive);
+  };
+  GameConfig cfg;
+  std::string err;
+  if (!parse_range("QQ+,AQs+,KQs,76s", cfg.range[0], err) ||
+      !parse_range("AA,KK,AQs+,AKo,T9s", cfg.range[1], err)) return false;
+  cfg.eff_stack = 10000;
+  cfg.pot[2] = 100;
+  parse_cards("Qs4s2s", cfg.board);
+  cfg.lines.add = {{0, 0, 0, 120, 120, 300}, {20, 20, 100, 100, 300}, {20, 10000}};
+  for (bool iso : {false, true}) {
+    cfg.iso_flop = iso;
+    cfg.river_sizing = iso ? RiverSizing::Smart : RiverSizing::Full;
+    if (!match(cfg, -1, iso)) return false;
+  }
+
+  cfg.preflop = true;
+  cfg.board.clear();
+  cfg.pot[0] = 100, cfg.pot[1] = 50, cfg.pot[2] = 0;
+  cfg.lines.add = {{250, 250}, {10000, 10000}};
+  if (!match(cfg, -1, false)) return false;
+  Schematic sc;
+  sc.exit_line = {250, 250};
+  sc.pot[0] = sc.pot[1] = 250;
+  sc.eff_stack = cfg.eff_stack;
+  sc.lines.add = {{250, 500, 500, 1000}, {250, 250, 500, 10000}, {250, 10000}};
+  cfg.schematics.push_back(sc);
+  for (int c : {parse_card("2s"), parse_card("7h")})
+    cfg.subset.push_back({1.f, {parse_card("Qs"), parse_card("4h"), c}});
+  for (bool collapse : {false, true}) {
+    cfg.collapse_checkdowns = collapse;
+    for (int plan : {-1, 0, 3})
+      if (!match(cfg, plan, collapse)) return false;
+  }
+  std::puts("[tree estimates] both byte counts match fully expanded trees");
+  return true;
+}
+
 // Check the hand counts either side of a vector and every possible short last block, including
 // hands with no positive regrets. Use the game's decoded values so 16-bit rounding is part of the input.
 static bool regret_matching_rows() {
@@ -3290,6 +3338,7 @@ int main(int argc, char** argv) {
   fails += !compact_digit_sums();
   fails += !reach_digits_sums();
   fails += !allin_levels();
+  fails += !tree_estimates();
   fails += !preflop_runout_tables();
   fails += !checkdown_batches_match();
   fails += !betting_batches_match();

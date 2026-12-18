@@ -1206,8 +1206,6 @@ void Upi::apply_pcfr_settings() {
 
 std::string Upi::estimate_text(const Args& args) {
   if (cfg_.board.size() < 3) throw CmdError{"incorrect or missing argument"};
-  GameTree t;
-  t.set_payoff(payoff_);
   std::string err;
   GameConfig config = cfg_;
   for (const auto& arg : args) {
@@ -1215,8 +1213,9 @@ std::string Upi::estimate_text(const Args& args) {
     else if (auto sizing = river_sizing_option(arg); sizing != RiverSizing::Full) config.river_sizing = sizing;
   }
   if (config.geometric_turns && config.river_sizing == RiverSizing::Full) config.river_sizing = RiverSizing::Smart;
-  if (!t.build(config, err, false)) throw CmdError{err};
-  uint64_t b = t.memory_bytes_for(false, predictive_), bs = t.memory_bytes_for(true, predictive_);
+  const auto size = GameTree::estimate(config, err, predictive_, payoff_);
+  if (!size) throw CmdError{err};
+  const uint64_t b = size->large, bs = size->small;
   // Pio prints both algorithms; here v4_large = float32 storage, v4_small = 16-bit (small_strats).
   return "estimated tree size (v4_large): " + std::to_string(b >> 20) + " MB\nestimated tree size (v4_small): " +
          std::to_string(bs >> 20) + " MB";
@@ -1890,11 +1889,11 @@ void Upi::register_commands() {
     if (c.subset.empty()) c.schematics.clear();
     // The smallest tree (what it needs: set_outcome_tables auto adds tables only to a tree with memory
     // to spare), or the one with tables everywhere when that is asked for.
-    GameTree t;
-    t.allin_plan = outcome_tables_ == "fast" ? 3 : -1;
     std::string err;
-    if (!t.build(c, err, false)) throw CmdError{err};
-    return "estimated tree size: " + std::to_string(t.memory_bytes_for(true, predictive_) >> 20) + " MB";
+    const int plan = outcome_tables_ == "fast" ? 3 : -1;
+    const auto size = GameTree::estimate(c, err, predictive_, {}, plan);
+    if (!size) throw CmdError{err};
+    return "estimated tree size: " + std::to_string(size->small >> 20) + " MB";
   };
   register_preflop_commands();
 

@@ -101,12 +101,28 @@ int GameTree::showdown_board_id(const std::vector<int>& board) {
   return id;
 }
 
-void GameTree::rank_showdown_boards(size_t first) {
-  if (first == showdowns.size()) return;
+namespace {
+std::array<int, 5> showdown_cards(uint64_t mask) {
+  std::array<int, 5> cards;
+  for (int& card : cards) {
+    card = std::countr_zero(mask);
+    mask &= mask - 1;
+  }
+  return cards;
+}
+}  // namespace
+
+std::vector<uint16_t> GameTree::showdown_hands() const {
   std::vector<uint16_t> combined;
   combined.reserve(std::min<size_t>(NUM_COMBOS, hands[0].size() + hands[1].size()));
   for (int c = 0; c < NUM_COMBOS; ++c)
     if (local[0][c] >= 0 || local[1][c] >= 0) combined.push_back(static_cast<uint16_t>(c));
+  return combined;
+}
+
+void GameTree::rank_showdown_boards(size_t first) {
+  if (first == showdowns.size()) return;
+  const auto combined = showdown_hands();
   pool().parallel_for(static_cast<int>(showdowns.size() - first), [&](int offset) {
     rank_showdown_board(showdowns[first + offset], combined);
   });
@@ -119,13 +135,7 @@ void GameTree::rank_showdown_board(ShowdownBoard& sb, const std::vector<uint16_t
   blocked[0].clear();
   blocked[1].clear();
   const uint64_t mask = sb.mask;
-  uint64_t remaining = mask;
-  int cs[5];
-  for (int i = 0; i < 5; ++i) {
-    cs[i] = std::countr_zero(remaining);
-    remaining &= remaining - 1;
-  }
-  BoardOrder order(cs);
+  BoardOrder order(showdown_cards(mask).data());
   for (uint16_t c : combined) {
     if (combo_mask(c) & mask) {
       for (int p = 0; p < 2; ++p)
@@ -438,7 +448,7 @@ int GameTree::allin_levels() const {
   return best;
 }
 
-void GameTree::plan_allins() {
+void GameTree::plan_allins(bool rank) {
   if (!cfg.preflop) return;
   const int best = allin_levels();
   const size_t first = showdowns.size();
@@ -447,10 +457,19 @@ void GameTree::plan_allins() {
     ar.table = (best >> (ar.cards.size() == 4)) & 1;
     if (!ar.table) store_allin_boards(ar);
   }
-  rank_showdown_boards(first);
+  if (rank) rank_showdown_boards(first);
 }
 
 namespace {
+
+uint64_t index_bytes(uint64_t nodes, uint64_t masks, uint64_t keys, uint64_t chances) {
+  return nodes * sizeof(GNode) + masks * sizeof(uint64_t) + keys * sizeof(uint32_t) +
+         chances * (sizeof(ChanceInfo) + 64);
+}
+
+bool use_isomorphism(const GameConfig& cfg) {
+  return (cfg.board.size() == 3 && cfg.iso_flop) || (cfg.board.size() == 4 && cfg.iso_turn);
+}
 
 struct Filler {
   GameTree& g;
@@ -519,6 +538,128 @@ struct Filler {
     return forced_end[id];
   }
 
+  const ActionNode* checkdown(const ActionNode* an, size_t depth) {
+    if (!g.cfg.collapse_checkdowns || depth < 3) return nullptr;
+    if (an->kind != ANodeKind::Decision && an->kind != ANodeKind::Chance) return nullptr;
+    return forced_showdown(an);
+  }
+
+  ChanceInfo next_cards(const std::vector<int>& board) const {
+    ChanceInfo ci{};
+    uint64_t bm = board_mask(board);
+    ci.board_mask = bm;
+    ci.num_possible = static_cast<uint8_t>(NUM_CARDS - board.size() - 4);
+    std::vector<int> group;
+    group.push_back(IDENTITY_PERM);
+    if (iso || (g.cfg.preflop && g.cfg.iso_flop && board.size() >= 3)) {
+      for (int p = 1; p < NUM_SUIT_PERMS; ++p) {
+        if (!g.perm_ok[p]) continue;
+        uint64_t img = 0;
+        for (int c : board) img |= card_bit(PERM_CARD[p][c]);
+        if (img == bm) group.push_back(p);
+      }
+    }
+    for (int c = 0; c < NUM_CARDS; ++c) {
+      ci.slot[c] = -1;
+      ci.perm[c] = IDENTITY_PERM;
+    }
+    for (int c = 0; c < NUM_CARDS; ++c) {
+      if (bm & card_bit(c)) continue;
+      // canonical = smallest card in orbit
+      int canon = c, via = IDENTITY_PERM;
+      for (int p : group) {
+        int img = PERM_CARD[p][c];
+        if (img < canon) canon = img;
+      }
+      if (canon == c) {
+        ci.slot[c] = static_cast<int8_t>(ci.cards.size());
+        ci.cards.push_back(static_cast<uint8_t>(c));
+        ci.iso.emplace_back();
+      } else {
+        for (int p : group)
+          if (PERM_CARD[p][canon] == c) {
+            via = p;
+            break;
+          }
+        int s = ci.slot[canon];
+        ci.slot[c] = static_cast<int8_t>(s);
+        ci.perm[c] = static_cast<uint8_t>(via);
+        ci.iso[s].push_back({static_cast<uint8_t>(c), static_cast<uint8_t>(via)});
+      }
+    }
+    return ci;
+  }
+
+  // Each line reaching a given street sees the same canonical boards.
+  // Count its betting nodes once, then multiply by the number of boards.
+  // Strategy rows span the root hand lists. Blockers affect the
+  // showdown records, which we count separately for each distinct board.
+  uint64_t count_records() {
+    struct Street {
+      uint64_t boards = 0, nodes = 0, decisions = 0, chances = 0;
+      uint64_t floats = 0, shared[2] = {};
+      bool showdown = false;
+    } street[6]{};
+    auto actions = [&](auto&& self, const ActionNode* an, int depth) -> void {
+      Street& s = street[depth];
+      ++s.nodes;
+      if (checkdown(an, depth)) {
+        s.showdown = true;
+        return;
+      }
+      if (an->kind == ANodeKind::Decision) {
+        ++s.decisions;
+        const auto n = an->children.size();
+        s.floats += n * g.hands[an->player].size();
+        if (GameTree::shares_row(n)) ++s.shared[an->player];
+      } else if (an->kind == ANodeKind::Chance) {
+        if (an->children.empty()) return;  // pure preflop exit
+        ++s.chances;
+        depth = an->preflop_exit ? 3 : depth + 1;
+      } else if (an->kind == ANodeKind::Showdown)
+        s.showdown = true;
+      for (const auto& child : an->children) self(self, child.get(), depth);
+    };
+    auto boards = [&](auto&& self, std::vector<int>& board) -> void {
+      Street& s = street[board.size()];
+      ++s.boards;
+      if (s.showdown) {
+        if (board.size() == 5) g.showdown_board_id(board);
+        else if (!board.empty()) g.allin_runouts_id(board);
+      }
+      if (!s.chances) return;
+      if (board.empty()) {
+        for (const auto& f : g.cfg.subset) {
+          std::vector<int> flop{f.cards[0], f.cards[1], f.cards[2]};
+          self(self, flop);
+        }
+      } else {
+        for (uint8_t c : next_cards(board).cards) {
+          board.push_back(c);
+          self(self, board);
+          board.pop_back();
+        }
+      }
+    };
+    auto board = g.cfg.board;
+    actions(actions, g.aroot.get(), static_cast<int>(board.size()));
+    boards(boards, board);
+    uint64_t nodes = 0, chances = 0, shared[2]{};
+    for (const auto& s : street) {
+      nodes += s.nodes * s.boards;
+      chances += s.chances * s.boards;
+      g.num_decisions += s.decisions * s.boards;
+      g.node_floats += s.floats * s.boards;
+      for (int p = 0; p < 2; ++p) shared[p] += s.shared[p] * s.boards;
+    }
+    // Like fill, keep one row per player for one-action decisions.
+    g.storage_floats = g.node_floats;
+    for (int p = 0; p < 2; ++p)
+      if (shared[p]) g.storage_floats -= (shared[p] - 1) * g.hands[p].size();
+    const uint64_t keys = g.storage_floats == g.node_floats ? 0 : g.num_decisions;
+    return index_bytes(nodes, g.num_decisions, keys, chances);
+  }
+
   void fill(uint32_t idx, const ActionNode* an, std::vector<int>& board) {
     GNode n{};
     n.kind = an->kind;
@@ -528,17 +669,14 @@ struct Filler {
     // A check-down (#484): from here to the showdown nobody decides anything, so the node is that
     // showdown on every runout of this board, which is what an all-in here is. One node instead of a
     // subtree of one-action decisions, each of which stores a regret and a strategy row per hand.
-    if (g.cfg.collapse_checkdowns && board.size() >= 3 &&
-        (an->kind == ANodeKind::Decision || an->kind == ANodeKind::Chance)) {
-      if (const ActionNode* end = forced_showdown(an)) {
-        ++g.checkdowns;
-        n.kind = ANodeKind::Showdown;
-        n.player = end->player;
-        n.anode = static_cast<uint32_t>(end->id);
-        n.aux = static_cast<uint32_t>(board.size() == 5 ? g.showdown_board_id(board) : g.allin_runouts_id(board));
-        g.nodes[idx] = n;
-        return;
-      }
+    if (const ActionNode* end = checkdown(an, board.size())) {
+      ++g.checkdowns;
+      n.kind = ANodeKind::Showdown;
+      n.player = end->player;
+      n.anode = static_cast<uint32_t>(end->id);
+      n.aux = static_cast<uint32_t>(board.size() == 5 ? g.showdown_board_id(board) : g.allin_runouts_id(board));
+      g.nodes[idx] = n;
+      return;
     }
     switch (an->kind) {
       case ANodeKind::Decision: {
@@ -607,48 +745,7 @@ struct Filler {
           }
           return;
         }
-        ChanceInfo ci{};
-        uint64_t bm = board_mask(board);
-        ci.board_mask = bm;
-        ci.num_possible = static_cast<uint8_t>(NUM_CARDS - board.size() - 4);
-        std::vector<int> group;
-        group.push_back(IDENTITY_PERM);
-        if (iso || (g.cfg.preflop && g.cfg.iso_flop && board.size() >= 3)) {
-          for (int p = 1; p < NUM_SUIT_PERMS; ++p) {
-            if (!g.perm_ok[p]) continue;
-            uint64_t img = 0;
-            for (int c : board) img |= card_bit(PERM_CARD[p][c]);
-            if (img == bm) group.push_back(p);
-          }
-        }
-        for (int c = 0; c < NUM_CARDS; ++c) {
-          ci.slot[c] = -1;
-          ci.perm[c] = IDENTITY_PERM;
-        }
-        for (int c = 0; c < NUM_CARDS; ++c) {
-          if (bm & card_bit(c)) continue;
-          // canonical = smallest card in orbit
-          int canon = c, via = IDENTITY_PERM;
-          for (int p : group) {
-            int img = PERM_CARD[p][c];
-            if (img < canon) canon = img;
-          }
-          if (canon == c) {
-            ci.slot[c] = static_cast<int8_t>(ci.cards.size());
-            ci.cards.push_back(static_cast<uint8_t>(c));
-            ci.iso.emplace_back();
-          } else {
-            for (int p : group)
-              if (PERM_CARD[p][canon] == c) {
-                via = p;
-                break;
-              }
-            int s = ci.slot[canon];
-            ci.slot[c] = static_cast<int8_t>(s);
-            ci.perm[c] = static_cast<uint8_t>(via);
-            ci.iso[s].push_back({static_cast<uint8_t>(c), static_cast<uint8_t>(via)});
-          }
-        }
+        ChanceInfo ci = next_cards(board);
         size_t k = ci.cards.size();
         n.aux = static_cast<uint32_t>(g.chances.size());
         n.num_children = static_cast<uint16_t>(k);
@@ -676,9 +773,58 @@ struct Filler {
   }
 };
 
+// Entry and group storage beyond the ShowdownBoard object itself.
+// Each strength has a pair of end indices from each player's perspective.
+uint64_t order_bytes(uint64_t entries, uint64_t groups) {
+  return entries * sizeof(SdEntry) + groups * 4;
+}
 }  // namespace
 
-bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
+uint64_t GameTree::estimate_orders() const {
+  if (showdowns.empty()) return 0;
+  const auto combined = showdown_hands();
+  // Several boards per job to amortize the scheduling cost.
+  constexpr size_t chunk = 16;
+  std::vector<uint64_t> bytes((showdowns.size() + chunk - 1) / chunk);
+  pool().parallel_for(static_cast<int>(bytes.size()), [&](int job) {
+    const size_t first = static_cast<size_t>(job) * chunk;
+    const size_t end = std::min(first + chunk, showdowns.size());
+    uint64_t total = 0;
+    for (size_t i = first; i < end; ++i) {
+      const uint64_t mask = showdowns[i].mask;
+      BoardOrder order(showdown_cards(mask).data());
+      for (uint16_t c : combined) {
+        if (combo_mask(c) & mask) continue;
+        order.add(c);
+      }
+      total += showdown_board_bytes(mask) - sizeof(ShowdownBoard);
+      total += order_bytes(0, 2 * order.group_count());
+    }
+    bytes[job] = total;
+  });
+  uint64_t sum = 0;
+  for (uint64_t b : bytes) sum += b;
+  return sum;
+}
+
+std::optional<GameTree::Estimate> GameTree::estimate(const GameConfig& c, std::string& err, bool predictive,
+                                                      const PayoffModel& payoff, int plan) {
+  GameTree t;
+  t.set_payoff(payoff);
+  t.allin_plan = plan;
+  // Estimates always use a zero table limit. Which boards we keep
+  // is therefore independent of the space taken by their hand lists.
+  if (!t.prepare(c, err)) return std::nullopt;
+  Filler f{t, use_isomorphism(t.cfg), {}, {}, {}};
+  const auto records = f.count_records();
+  t.plan_allins(false);
+  // memory_bytes_for sees the row sizes, table plan and empty board
+  // objects. Supply the missing node records and board contents here.
+  const auto extra = records + t.estimate_orders();
+  return Estimate{t.memory_bytes_for(false, predictive) + extra, t.memory_bytes_for(true, predictive) + extra};
+}
+
+bool GameTree::prepare(const GameConfig& c, std::string& err) {
   cfg = c;
   nodes.clear();
   chances.clear();
@@ -836,11 +982,15 @@ bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
   index_action_tree(aroot.get(), anodes);
   fill_term_pay();
 
-  bool iso = (bl == 3 && cfg.iso_flop) || (bl == 4 && cfg.iso_turn);
+  return true;
+}
+
+bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
+  if (!prepare(c, err)) return false;
   nodes.reserve(1024);
   nodes.resize(1);
   std::vector<int> board = cfg.board;
-  Filler f{*this, iso, {}, {}, {}};
+  Filler f{*this, use_isomorphism(cfg), {}, {}, {}};
   f.fill(0, aroot.get(), board);
   if (storage_floats == node_floats) std::vector<uint32_t>().swap(round_key);  // no shared row: n.storage is the key
   rank_showdown_boards(0);
@@ -1049,11 +1199,9 @@ uint64_t GameTree::memory_bytes_for(bool compress, bool with_preds, bool compact
   // Predictive CFR's `preds` is never compressed and is allocated after the build, so the
   // pre-allocation check has to be told about it (#98).
   if (with_preds || !preds.empty()) b += storage_floats * sizeof(float);
-  b += nodes.size() * sizeof(GNode) + dec_board.size() * sizeof(uint64_t) + round_key.size() * sizeof(uint32_t);
-  b += chances.size() * (sizeof(ChanceInfo) + 64);
+  b += index_bytes(nodes.size(), dec_board.size(), round_key.size(), chances.size());
   for (auto& s : showdowns)
-    b += (s.ent[0].size() + s.ent[1].size()) * sizeof(SdEntry) + (s.groups[0].size() + s.groups[1].size()) * 4 +
-         sizeof(ShowdownBoard);
+    b += order_bytes(s.ent[0].size() + s.ent[1].size(), s.groups[0].size() + s.groups[1].size()) + sizeof(ShowdownBoard);
   for (auto& a : allins)
     if (a.table) b += allin_table_bytes(a);  // built by allocate_storage, counted before as after
   return b;

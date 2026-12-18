@@ -2823,15 +2823,12 @@ void Solver::flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, c
   const float gn = 1.0f / static_cast<float>(G.size());
   // In double: on all flops this is a sum of 42,120 values, and a float sum of them moved a flop exit's
   // value by 9e-5 of the dead money at the most where it was measured, three exits of one spot (#505).
-  std::vector<double> acc(static_cast<size_t>(Hp), 0.0);
-  for (int k = 0; k < K; ++k) {
-    const float* rk = res + static_cast<size_t>(k) * Hp;
-    const double w = static_cast<double>(ci.fweight[k]) * gn;
-    for (uint8_t pm : G) {
-      const uint16_t* ph = g_.perm_hand[p][PERM_INV[pm]].data();
-      for (int h = 0; h < Hp; ++h) acc[h] += w * rk[ph[h]];
-    }
-  }
+  constexpr int width = GameTree::kFlopBlock;
+  constexpr int chunk = 2 * width;
+  const int blocks = (Hp + chunk - 1) / chunk;
+  const uint16_t* map[NUM_SUIT_PERMS];
+  int perms = 0;
+  for (uint8_t pm : G) map[perms++] = g_.perm_hand[p][PERM_INV[pm]].data();
   // The dead money (an ante) that one weight a pair leaves undealt: half of it to each player. Under ICM
   // that is what winning half of it is worth to the player, as a terminal's chips are (the game is not
   // constant-sum there on all flops either; where a chip is worth a chip it is the game without ICM).
@@ -2840,31 +2837,47 @@ void Solver::flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, c
   double half_dead = one_weight ? 0.5 * g_.an(n).children.front()->dead : 0.0;
   if (const IcmModel& icm = g_.payoff().icm; icm.enabled && half_dead != 0.0)
     half_dead = icm.value(p, icm.stacks[p] + half_dead) - icm.value(p, icm.stacks[p]);
-  if (one_weight) {
-    for (int h = 0; h < Hp; ++h) out[h] = static_cast<float>(acc[h] * sp[h]);
-    if (half_dead == 0.0) return;
-  } else {
-    for (int h = 0; h < Hp; ++h) out[h] = static_cast<float>(acc[h]);
-  }
-  // Without the switch, divide by the opponent-reach-weighted mean of N.
-  // With it, split the undealt part of the schematic's dead money.
-  constexpr int width = GameTree::kFlopBlock;
-  const int blocks = (Hp + width - 1) / width;
-  auto apply = [&](int block) {
-    const auto sums = one_weight
-        ? g_.flop_totals(p, block, ro, [&](int j) { return double(ro[j]) * so[j]; })
-        : g_.flop_totals(p, block, ro, [&](int j) { return ro[j]; });
-    const int first = block * width, count = std::min(width, Hp - first);
-    for (int i = 0; i < count; ++i) {
-      const int h = first + i;
-      const double dealt = sums.dealt[i], total = sums.total[i];
-      if (one_weight)
-        out[h] += static_cast<float>(half_dead * (total - dealt * sp[h]));
-      else if (out[h] != 0.f)
-        out[h] = dealt > 0 ? static_cast<float>(out[h] * total / dealt) : 0.0f;
+  // Each block visits the same deals and suit permutations in the same
+  // order. Only the hands are split between workers.
+  auto apply = [&](int task) {
+    const int first = task * chunk, count = std::min(chunk, Hp - first);
+    double acc[chunk] = {};
+    for (int k = 0; k < K; ++k) {
+      const float* rk = res + static_cast<size_t>(k) * Hp;
+      const double w = static_cast<double>(ci.fweight[k]) * gn;
+      for (int m = 0; m < perms; ++m) {
+        const uint16_t* ph = map[m] + first;
+        if (count == chunk) {
+          for (int i = 0; i < chunk; ++i) acc[i] += w * rk[ph[i]];
+        } else {
+          for (int i = 0; i < count; ++i) acc[i] += w * rk[ph[i]];
+        }
+      }
+    }
+    for (int i = 0; i < count; ++i)
+      out[first + i] = static_cast<float>(one_weight ? acc[i] * sp[first + i] : acc[i]);
+    if (one_weight && half_dead == 0.0) return;
+
+    for (int begin = first; begin < first + count; begin += width) {
+      const int block = begin / width, length = std::min(width, Hp - begin);
+      // Without the switch, divide by the opponent-reach-weighted mean of N.
+      // With it, split the undealt part of the schematic's dead money.
+      const auto sums = one_weight
+          ? g_.flop_totals(p, block, ro, [&](int j) { return double(ro[j]) * so[j]; })
+          : g_.flop_totals(p, block, ro, [&](int j) { return ro[j]; });
+      for (int i = 0; i < length; ++i) {
+        const int h = begin + i;
+        const double dealt = sums.dealt[i], total = sums.total[i];
+        if (one_weight)
+          out[h] += static_cast<float>(half_dead * (total - dealt * sp[h]));
+        else if (out[h] != 0.f)
+          out[h] = dealt > 0 ? static_cast<float>(out[h] * total / dealt) : 0.0f;
+      }
     }
   };
-  if (parallel && blocks > 1)
+  // A small deal with no normalization is cheaper than another pool round.
+  const bool normalize = !one_weight || half_dead != 0.0;
+  if (parallel && blocks > 1 && (normalize || K * G.size() * Hp >= 512 * 1024))
     pool().parallel_for(blocks, apply);
   else
     for (int block = 0; block < blocks; ++block) apply(block);

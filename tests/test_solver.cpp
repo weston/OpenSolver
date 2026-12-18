@@ -229,6 +229,97 @@ static bool flop_weights() {
   return true;
 }
 
+// Evaluate the children separately, then follow a single hand through
+// each flop and suit permutation in order. Include a short final block.
+static bool flop_exit_values() {
+  GameConfig cfg;
+  cfg.preflop = cfg.collapse_checkdowns = true;
+  cfg.pot[0] = 100, cfg.pot[1] = 50, cfg.pot[2] = 60;
+  cfg.eff_stack = 800;
+  cfg.lines.add = {{250, 250}};
+  cfg.lines.remove = {{100}};
+  Schematic sc;
+  sc.exit_line = {250, 250};
+  sc.pot[0] = sc.pot[1] = 250;
+  sc.pot[2] = cfg.pot[2];
+  sc.eff_stack = 800;
+  sc.lines.add = {{250, 250}, {800, 800}};
+  cfg.schematics.push_back(sc);
+  cfg.subset = {{.07f, {parse_card("Qs"), parse_card("4h"), parse_card("2s")}},
+                {.21f, {parse_card("Jh"), parse_card("8s"), parse_card("4d")}},
+                {.72f, {parse_card("7s"), parse_card("7h"), parse_card("3d")}}};
+  std::string err;
+  if (!parse_range("TT+,AQs+,76s,AKo", cfg.range[0], err)) return false;
+  for (int mode : {0, 1, 2}) {
+    const bool asymmetric = mode == 1;
+    const char* range = asymmetric ? "QQ+,AKo,AhKh,2s2h,6d5c" : "99+,AJs+,QJs:0.3,76s";
+    if (!parse_range(range, cfg.range[1], err)) return false;
+    cfg.zero_sum_subset = mode != 0;
+    cfg.pot[2] = cfg.schematics[0].pot[2] = mode == 2 ? 0 : 60;
+    GameTree g;
+    if (!g.build(cfg, err)) return false;
+    Solver s(g);
+    int exits = 0;
+    for (uint32_t ni = 0; ni < g.nodes.size(); ++ni) {
+      const GNode& n = g.nodes[ni];
+      if (n.kind != ANodeKind::Chance || !g.chances[n.aux].flop_deal) continue;
+      ++exits;
+      const auto& ci = g.chances[n.aux];
+      for (int p : {0, 1}) {
+        const int o = 1 - p, hp = g.num_hands(p);
+        auto ro = g.init_reach[o];
+        for (size_t j = 0; j < ro.size(); j += 5) ro[j] = 0.f;
+        std::vector<std::vector<float>> child(n.num_children, std::vector<float>(hp));
+        for (int k = 0; k < n.num_children; ++k) {
+          auto a = g.init_reach[p], b = ro;
+          if (cfg.zero_sum_subset)
+            for (size_t j = 0; j < b.size(); ++j) b[j] *= g.flop_scale[o][j];
+          for (int c : ci.flops[k]) {
+            for (int h : g.hands_with_card[p][c]) a[h] = 0.f;
+            for (int j : g.hands_with_card[o][c]) b[j] = 0.f;
+          }
+          s.walk(Walk::Evaluate, n.first_child + k, p, a.data(), b.data(), child[k].data());
+          for (int c : ci.flops[k])
+            for (int h : g.hands_with_card[p][c]) child[k][h] = 0.f;
+        }
+        std::vector<float> expected(hp), actual(hp);
+        for (int h = 0; h < hp; ++h) {
+          double sum = 0;
+          for (int k = 0; k < n.num_children; ++k) {
+            const double w = double(ci.fweight[k]) * (1.f / g.perm_all.size());
+            for (int pm : g.perm_all) sum += w * child[k][g.perm_hand[p][PERM_INV[pm]][h]];
+          }
+          double total = 0, dealt = 0;
+          for (int j = 0; j < g.num_hands(o); ++j) {
+            const float weight = g.flop_compat[p][g.flop_index(p, h, j)];
+            if (weight == GameTree::kBlockedPair) continue;
+            total += ro[j];
+            if (cfg.zero_sum_subset) dealt += double(ro[j]) * g.flop_scale[o][j] * weight;
+            else dealt += ro[j] * weight;
+          }
+          if (cfg.zero_sum_subset) {
+            const auto scale = g.flop_scale[p][h];
+            expected[h] = static_cast<float>(sum * scale);
+            expected[h] += static_cast<float>(0.5 * cfg.schematics[0].pot[2] * (total - dealt * scale));
+            continue;
+          }
+          expected[h] = static_cast<float>(sum);
+          if (expected[h] != 0.f)
+            expected[h] = dealt > 0 ? static_cast<float>(expected[h] * total / dealt) : 0.f;
+        }
+        for (bool parallel : {false, true}) {
+          s.parallel = parallel;
+          s.walk(Walk::Evaluate, ni, p, g.init_reach[p].data(), ro.data(), actual.data());
+          if (!same_bytes(actual, expected)) return false;
+        }
+      }
+    }
+    if (exits != 1) return false;
+  }
+  std::puts("[flop exits] both players match serial hand sums in deal order");
+  return true;
+}
+
 // Reconstruct each board from chance children. A showdown uses a set
 // of cards, but compact rows need the turn and river in deal order.
 static bool board_records() {
@@ -3459,6 +3550,7 @@ int main(int argc, char** argv) {
   fails += !tree_estimates();
   fails += !flop_weights();
   fails += !board_records();
+  fails += !flop_exit_values();
   fails += !preflop_runout_tables();
   fails += !checkdown_batches_match();
   fails += !betting_batches_match();

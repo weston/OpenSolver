@@ -15,6 +15,7 @@
 #include "../src/fp16_sums.hpp"
 #include "../src/game.hpp"
 #include "../src/parallel.hpp"
+#include "../src/pfh2h.hpp"
 #include "../src/range.hpp"
 #include "../src/reach_digits.hpp"
 #include "../src/solver.hpp"
@@ -29,6 +30,63 @@ template <class V>
 static bool same_bytes(const V& a, const V& b) {
   return a.size() == b.size() &&
          (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0);
+}
+
+// With one chip per possible board in each stack and no dead money,
+// a disjoint pair pays exactly its wins minus its losses. Use binary
+// fractions so both ways of averaging give the same float bits.
+static bool preflop_showdowns() {
+  for (int mode : {0, 1, 2, 3}) {
+    GameConfig cfg;
+    cfg.preflop = true;
+    cfg.pot[0] = 100, cfg.pot[1] = 50;
+    cfg.eff_stack = PF_BOARDS_PER_PAIR;
+    cfg.lines.add = {{cfg.eff_stack, cfg.eff_stack}};
+    cfg.range[0].fill(1.f);
+    cfg.range[1].fill(1.f);
+    if (mode != 0) {
+      for (int h = 0; h < NUM_COMBOS; ++h)
+        if (mode == 3 ? h % 3 == 0 : h % 5 != 0) cfg.range[1][h] = 0.f;
+    }
+    cfg.union_hands = mode == 2;
+    GameTree g;
+    std::string err;
+    if (!g.build(cfg, err, false)) return false;
+    Solver s(g);
+    const PfTable& table = pf_table();
+    int checked = 0;
+    for (const GNode& node : g.nodes) {
+      if (node.kind != ANodeKind::Showdown || node.board_len != 0 || !g.allins[node.aux].exact) continue;
+      if (g.term_pay(node).w[0] != cfg.eff_stack) continue;
+      ++checked;
+      for (int p : {0, 1}) {
+        const int o = 1 - p;
+        for (int stride : {1, 23, 0}) {
+          std::vector<float> reach(g.num_hands(o)), expected(g.num_hands(p)), actual(expected.size(), -1.f);
+          for (int j = 0; j < g.num_hands(o); ++j)
+            if (stride && j % stride == 0 && g.init_reach[o][j] != 0.f)
+              reach[j] = float(1 + (j * 71) % 251) / 256.f;
+          for (int h = 0; h < g.num_hands(p); ++h) {
+            const int a = g.hands[p][h];
+            double value = 0;
+            for (int j = 0; j < g.num_hands(o); ++j) {
+              const int b = g.hands[o][j];
+              if (combo_mask(a) & combo_mask(b)) continue;
+              const int i = a * NUM_COMBOS + b;
+              const int losses = PF_BOARDS_PER_PAIR - table.win[i] - table.tie[i];
+              value += reach[j] * (double(table.win[i]) - losses);
+            }
+            expected[h] = static_cast<float>(value);
+          }
+          s.showdown_value(node, p, reach.data(), actual.data());
+          if (!same_bytes(expected, actual)) return false;
+        }
+      }
+    }
+    if (!checked) return false;
+  }
+  std::puts("[preflop showdowns] both players match wins minus losses for full, unequal and union ranges");
+  return true;
 }
 
 // Accumulate every opponent hand and its two blockers in hand order.
@@ -3602,6 +3660,7 @@ int main(int argc, char** argv) {
   bool big = argc > 1 && std::string(argv[1]) == "big";
   int fails = 0;
   fails += !compatible_hands();
+  fails += !preflop_showdowns();
   fails += !regret_matching_rows();
   fails += !bfloat_regret_reports();
   fails += !equity_by_hand();

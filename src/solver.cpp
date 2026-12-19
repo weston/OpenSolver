@@ -1188,27 +1188,74 @@ void Solver::showdown_value(const GNode& n, int p, const float* ro, float* out) 
     const uint16_t* ohands = g_.hands[o].data();
     const double a = static_cast<double>(W - L) / PF_BOARDS_PER_PAIR;
     const double b = static_cast<double>(T - L) / PF_BOARDS_PER_PAIR;
-    auto body = [&](int h) {
-      uint64_t m = combo_mask(phands[h]);
-      const uint32_t* wrow = t.win.data() + static_cast<size_t>(phands[h]) * NUM_COMBOS;
-      const uint32_t* trow = t.tie.data() + static_cast<size_t>(phands[h]) * NUM_COMBOS;
-      double acc = 0.0, compat = 0.0;
-      for (int j = 0; j < Ho; ++j) {
-        float r = ro[j];
-        if (r == 0.0f) continue;
-        uint32_t oc = ohands[j];
-        if (combo_mask(oc) & m) continue;  // card removal
-        compat += r;
-        acc += r * (a * wrow[oc] + b * trow[oc]);
-      }
-      out[h] = static_cast<float>(acc + compat * L);
+    static const auto masks = [] {
+      std::array<uint64_t, NUM_COMBOS> result;
+      for (int c = 0; c < NUM_COMBOS; ++c) result[c] = combo_mask(c);
+      return result;
+    }();
+
+    // Compact nonzero reaches once in opponent order. Keep this product
+    // serial within the leaf. The bets and deals above it can run together.
+    struct Opponent {
+      uint64_t mask;
+      uint32_t hand;
+      float reach;
     };
-    // Always serial. The work here is Hp * Ho, bounded by NUM_COMBOS^2 (~1.76M FMAs), which
-    // is below the crossover where a parallel_for dispatch pays for itself: measured on a
-    // 20-core machine, parallelising this cost 42% on a preflop betting tree (2.99 s vs
-    // 1.73 s for 2000 iterations) and nothing on a full preflop tree with flop subsets
-    // (5.72 s vs 5.67 s). Outer parallelism over chance children is unaffected (#110).
-    for (int h = 0; h < Hp; ++h) body(h);
+    std::vector<Opponent> live;
+    live.reserve(Ho);
+    for (int j = 0; j < Ho; ++j) {
+      if (ro[j] == 0.0f) continue;
+      live.push_back({masks[ohands[j]], ohands[j], ro[j]});
+    }
+
+    // Read a whole row per opponent when most hands are needed, or
+    // when few enough rows are live. Opponent wins are our losses.
+    // Recover our wins in integers before doing the same arithmetic.
+    if (Hp >= 3 * NUM_COMBOS / 4 || (Hp >= NUM_COMBOS / 2 && live.size() < NUM_COMBOS / 8)) {
+      std::vector<double> totals(2 * NUM_COMBOS);
+      double* acc = totals.data();
+      double* compat = acc + NUM_COMBOS;
+      for (const Opponent& x : live) {
+        const uint32_t* losses = t.win.data() + x.hand * NUM_COMBOS;
+        const uint32_t* ties = t.tie.data() + x.hand * NUM_COMBOS;
+        for (int h = 0; h < NUM_COMBOS; ++h) {
+          const double r = (masks[h] & x.mask) ? 0.0 : x.reach;
+          const uint32_t win = PF_BOARDS_PER_PAIR - losses[h] - ties[h];
+          compat[h] += r;
+          acc[h] += r * (a * win + b * ties[h]);
+        }
+      }
+      for (int h = 0; h < Hp; ++h) {
+        const int id = phands[h];
+        out[h] = static_cast<float>(acc[id] + compat[id] * L);
+      }
+      return;
+    }
+
+    // For a short range, read only its own rows. Several hands can
+    // share the same list of opponents and keep independent sums.
+    auto rows = [&]<int width>(int h) {
+      uint64_t blocked[width];
+      const uint32_t *win[width], *tie[width];
+      for (int i = 0; i < width; ++i) {
+        const int hand = phands[h + i];
+        blocked[i] = masks[hand];
+        win[i] = t.win.data() + hand * NUM_COMBOS;
+        tie[i] = t.tie.data() + hand * NUM_COMBOS;
+      }
+      double acc[width]{}, compat[width]{};
+      for (const Opponent& x : live) {
+        for (int i = 0; i < width; ++i) {
+          const double r = (x.mask & blocked[i]) ? 0.0 : x.reach;
+          compat[i] += r;
+          acc[i] += r * (a * win[i][x.hand] + b * tie[i][x.hand]);
+        }
+      }
+      for (int i = 0; i < width; ++i) out[h + i] = static_cast<float>(acc[i] + compat[i] * L);
+    };
+    int h = 0;
+    for (; h + 4 <= Hp; h += 4) rows.template operator()<4>(h);
+    for (; h < Hp; ++h) rows.template operator()<1>(h);
     return;
   }
   // (`allin_tables` off is for tests, which compare the two ways; a set without boards has only its table.)

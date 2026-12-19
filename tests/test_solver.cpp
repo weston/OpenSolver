@@ -342,6 +342,41 @@ static bool flop_exit_values() {
       }
     }
   }
+  // Check the updates as well as the reports. With a turn bet, a
+  // flop task contains another deal that can use the worker pool.
+  cfg.lines.add.push_back({500, 500});
+  auto second = cfg.schematics[0];
+  second.exit_line = {500, 500};
+  second.pot[0] = second.pot[1] = 500;
+  second.lines.add = {{500, 500}, {800, 800}};
+  cfg.schematics.push_back(second);
+  auto compare = [&](bool turns) {
+    if (turns) cfg.schematics[0].lines.add.push_back({250, 250, 500, 500});
+    GameTree a, b;
+    a.compressed = b.compressed = turns;
+    if (!a.build(cfg, err) || !b.build(cfg, err)) return false;
+    if (turns ? a.chances.size() <= 2 : a.chances.size() != 2) return false;
+    Solver serial(a), workers(b);
+    serial.parallel = false;
+    workers.parallel = true;
+    for (int t = 1; t <= 12; ++t) {
+      serial.iterate(t);
+      workers.iterate(t);
+      if (!same_bytes(a.regrets, b.regrets) || !same_bytes(a.strat, b.strat) ||
+          !same_bytes(a.regrets_q, b.regrets_q) || !same_bytes(a.strat_q, b.strat_q) ||
+          !same_bytes(a.rscale, b.rscale) || !same_bytes(a.sscale, b.sscale)) return false;
+    }
+    const auto x = serial.root_stats(), y = workers.root_stats();
+    for (int p : {0, 1})
+      if (x.ev[p] != y.ev[p] || x.mes[p] != y.mes[p]) return false;
+    return true;
+  };
+  const int threads = pool().threads();
+  pool().set_threads(6);  // Two exits times three flops.
+  const bool same = compare(false) && compare(true);
+  pool().set_threads(threads);
+  if (!same) return false;
+  std::puts("[preflop actions] serial and parallel rows and reports match at flop and turn depth");
   std::puts("[flop reports] EV and best response match independent walks");
   std::puts("[flop exits] both players match serial hand sums in deal order");
   return true;

@@ -195,9 +195,6 @@ struct DigitSums {
     mid = vdotq_s32(mid, b, counts);
     high = vdotq_s32(high, c, counts);
   }
-  int64_t value() const {
-    return int64_t(vaddvq_s32(low)) + 256 * int64_t(vaddvq_s32(mid)) + 65536 * int64_t(vaddvq_s32(high));
-  }
 };
 
 constexpr int kDigitRows = 4;
@@ -207,6 +204,8 @@ static_assert(16 % kDigitRows == 0);
 // reach digits once and use them for every row in the batch.
 [[gnu::noinline]] inline void digit_rows(const ReachDigits& q, const int8_t* row, float* s, int i,
                                          const int* start, int count, bool include_tail) {
+  float* const first = s + i;
+  static_assert(kDigitRows == 4);
   DigitSums sums[kDigitRows];
   for (int k = 0; k < count; ++k) {
     const int j = start[k];
@@ -227,8 +226,28 @@ static_assert(16 % kDigitRows == 0);
       sums[a].add(vld1q_s8(q.d[0] + j), vld1q_s8(q.d[1] + j), vld1q_s8(q.d[2] + j),
                   vandq_s8(vld1q_s8(row + j), keep));
     }
-    s[i] += static_cast<float>(static_cast<double>(sums[a].value()) * q.unit);
   }
+  // Finish four independent row totals together. The high
+  // digit needs a 64-bit shift before adding it to the others.
+  auto reduce = [](int32x4_t a, int32x4_t b, int32x4_t c, int32x4_t d) {
+    return vpaddq_s32(vpaddq_s32(a, b), vpaddq_s32(c, d));
+  };
+  // Each dot product adds at most four terms per lane, even
+  // for the partial group. The low two digits fit in 32 bits
+  // together in a lane. Widen before adding lanes.
+  constexpr int terms = 4 * ((NUM_COMBOS + 15) / 16);
+  static_assert(int64_t(terms) * 128 * 128 * 257 < INT32_MAX);
+  auto lower = [](const DigitSums& sum) {
+    return vpaddlq_s32(sum.low + vshlq_n_s32(sum.mid, 8));
+  };
+  const auto hi = reduce(sums[0].high, sums[1].high, sums[2].high, sums[3].high);
+  auto value = [&q](int64x2_t x, int64x2_t y, int32x2_t z) {
+    const auto whole = vpaddq_s64(x, y) + vshll_n_s32(z, 16);
+    return vcvt_f32_f64(vcvtq_f64_s64(whole) * q.unit);
+  };
+  auto a = value(lower(sums[0]), lower(sums[1]), vget_low_s32(hi));
+  auto b = value(lower(sums[2]), lower(sums[3]), vget_high_s32(hi));
+  vst1q_f32(first, vld1q_f32(first) + vcombine_f32(a, b));
 }
 
 inline void tri_words(const ReachDigits& q, const int8_t* row, const float* r, float* s, int n,

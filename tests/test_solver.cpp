@@ -2465,6 +2465,44 @@ static bool compact_digit_sums() {
   return true;
 }
 
+// A maximum of kReachUnits makes one unit exactly one reach. Check
+// single and double carries and the halfway values on both sides.
+static bool reach_unit_boundaries() {
+  ReachDigits q;
+  const float cases[] = {0.f, -0.f, 0.5f, 126.5f, 127.f, 127.5f, 128.f, 129.f, 255.f, 256.f,
+                         0x7f7f, 0x7f80, 0x7fff, 0x8000, 0xff80, 0xffff, 0x10000, kReachUnits};
+  if (!q.set(cases, int(std::size(cases))) || q.unit != 1.0) return false;
+  for (int i = 0; i < int(std::size(cases)); ++i)
+    if (q.whole(i) != static_cast<int32_t>(double(cases[i]) + 0.5)) return false;
+
+  // The middle case needs the sum check and still fits. The last
+  // one has a finite maximum but the sum overflows.
+  std::array<float, NUM_COMBOS> r;
+  for (float x : {0x1p116f, 0x1p117f, 0x1p118f}) {
+    r.fill(x);
+    if (q.set(r.data(), NUM_COMBOS) != (x < 0x1p118f)) return false;
+  }
+  // Four final rows with different signs and a partial group. Their
+  // columns have zero reach, so only the row products contribute.
+  // The outer two products require more than 32 signed bits.
+  constexpr int first = 36, n = first + 4;
+  const int8_t counts[] = {-44, -2, 3, 44};
+  std::array<int8_t, n * (n - 1) / 2> table{};
+  float reach[n]{}, sums[n]{};
+  int64_t total = 0;
+  for (int i = 0; i < first; ++i) {
+    const int value = i % 2 == 0 ? kReachUnits : 0x8080;
+    reach[i] = static_cast<float>(value);
+    total += value;
+  }
+  for (int i = first; i < n; ++i) std::fill_n(table.data() + i * (i - 1) / 2, i, counts[i - first]);
+  triangle::sum(table.data(), reach, sums, n, true);
+  for (int i = first; i < n; ++i)
+    if (sums[i] != static_cast<float>(total * counts[i - first])) return false;
+  std::puts("[reach units] byte carries, rounding, finite sums and four wide row products agree");
+  return true;
+}
+
 // #507: the sums of a byte table on reaches as whole numbers (reach_digits.hpp). What the header says of
 // itself is checked to the letter: a reach is its whole number to half a unit, the largest is all the
 // units, the sum of a row is the sum of the whole numbers exactly (the dot-product instruction and the
@@ -3753,6 +3791,7 @@ int main(int argc, char** argv) {
   fails += !compact_float_sums();
   fails += !compact_digit_sums();
   fails += !reach_digits_sums();
+  fails += !reach_unit_boundaries();
   fails += !allin_levels();
   fails += !tree_estimates();
   fails += !flop_weights();

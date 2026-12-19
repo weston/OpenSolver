@@ -13,6 +13,7 @@
 // The float sum it stands in for rounds every product to 2^-24 of itself and every partial sum to 2^-24
 // of the sum so far.
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -39,21 +40,33 @@ struct ReachDigits {
   // positive, one is negative or not a number, or their float sum has no end. The caller then sums in
   // float.
   bool set(const float* r, int n) {
-    float mx = 0.0f, mn = 0.0f, all = 0.0f;
-    for (int i = 0; i < n; ++i) mx = std::max(mx, r[i]), mn = std::min(mn, r[i]), all += r[i];
-    if (!(mx > 0.0f) || mn < 0.0f || !std::isfinite(all)) return false;
+    // For nonnegative floats the bits have the same order as the values.
+    // Up to 2^11 reaches of at most 2^116 cannot overflow the float sum.
+    static_assert(NUM_COMBOS <= 2048);
+    uint32_t bits = 0;
+    for (int i = 0; i < n; ++i) bits = std::max(bits, std::bit_cast<uint32_t>(r[i]));
+    float mx = std::bit_cast<float>(bits);
+    if (bits > std::bit_cast<uint32_t>(0x1p116f)) {
+      // This includes negative zero, negative values, infinities and NaNs.
+      // Keep the original sum and its rounding for very large reaches.
+      mx = 0.0f;
+      float mn = 0.0f, all = 0.0f;
+      for (int i = 0; i < n; ++i) mx = std::max(mx, r[i]), mn = std::min(mn, r[i]), all += r[i];
+      if (mn < 0.0f || !std::isfinite(all)) return false;
+    }
+    if (!(mx > 0.0f)) return false;
     const double up = static_cast<double>(kReachUnits) / mx;
     unit = static_cast<double>(mx) / kReachUnits;
-    int32_t q[NUM_COMBOS];
-    for (int i = 0; i < n; ++i) q[i] = static_cast<int32_t>(r[i] * up + 0.5);
-    for (int k = 0; k < 3; ++k) {
-      for (int i = 0; i < n; ++i) {
-        const int8_t digit = static_cast<int8_t>(static_cast<uint8_t>(q[i] & 0xff));
-        d[k][i] = digit;
-        q[i] = (q[i] - digit) >> 8;
-      }
-      std::memset(d[k] + n, 0, 16);
+    // A low byte in [128,255] becomes negative and carries one
+    // into the next byte. Adding 128 before each shift accounts
+    // for that carry, including the carry from the middle byte.
+    for (int i = 0; i < n; ++i) {
+      const int32_t q = static_cast<int32_t>(r[i] * up + 0.5);
+      d[0][i] = static_cast<int8_t>(q);
+      d[1][i] = static_cast<int8_t>((q + 0x80) >> 8);
+      d[2][i] = static_cast<int8_t>((q + 0x8080) >> 16);
     }
+    for (auto& row : d) std::memset(row + n, 0, 16);
     return true;
   }
   int32_t whole(int i) const { return d[0][i] + 256 * d[1][i] + 65536 * d[2][i]; }

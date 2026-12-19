@@ -1394,7 +1394,7 @@ void Upi::register_node_commands() {
     if (tree_->fast_loaded) throw CmdError{"Can't do that on partially loaded tree - please call load_all_nodes"};
     TreePause np(pause_requests_, tree_mu_, pause_cv_, pause_mu_);
     cached_root_stats_.reset();
-    tree_alg_ = configured_algorithm();
+    tree_alg_ = algorithm_;
     // As Pio (#427, paired probes): the regrets and the iteration count start over, the strategy sums stay.
     // So the displayed strategies are the solved ones until the next solve (probe3's calc_line_freq after it
     // is Pio's solved 0.00319), its first iteration gives the old sums zero weight (DCFR at t = 1), and N

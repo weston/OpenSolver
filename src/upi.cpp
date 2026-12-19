@@ -1171,7 +1171,7 @@ std::string Upi::build_from(GameConfig c, bool mem_ignore, bool pessimistic, con
   apply_pcfr_settings();
   solver_->pruning = pruning_;
   solver_->prune_period = prune_period_;
-  tree_alg_ = configured_algorithm();
+  tree_alg_ = algorithm_;
   iterations_ = 0;
   discount_restart_ = 0;
   solve_seconds_ = 0;

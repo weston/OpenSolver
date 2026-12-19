@@ -254,9 +254,10 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
     changes the rounding, so a timed one made a solve's results depend on timing (test_upi.py's
     union_hands check compares two solves exactly).
     `configured_algorithm()` first checks the default device when needed. On a Mac with Metal it
-    reports `v4_metal` for that default in `show_settings` (the viewer's GPU preference) and for
-    build-time choices (`gpu_tables`). An explicit CPU choice can avoid discovery altogether. A saved tree's
-    default device for outcome tables is checked only if the GPU can build at least one of those tables. A chosen `v4_hybrid` keeps
+    reports `v4_metal` for that default in `show_settings` (the viewer's GPU preference). At build or rebuild,
+    `tree_alg_` captures the selection as given. The default needs no device lookup for the tree's flags or
+    strategy edits. A build or load checks the default device for outcome tables only if the GPU can build
+    at least one of those tables. A chosen `v4_hybrid` keeps
     `kHybridShare` there too (`start_solver`'s `timed` is for discrete GPUs only): timed, a 16 GB M4 rebuilt HUNL
     SRP Medium's 16-bit share smaller at iteration 20, it was refused, and the rest ran on the CPU.
   - **The fit of a 16-bit share** (`MetalSubtrees`' `half_need`) counts only the tree's row pages not resident

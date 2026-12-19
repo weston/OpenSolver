@@ -3567,6 +3567,24 @@ def check_metal_resume_memory(exe):
           f"an overflowing checkpoint resumes exactly on CPU ({fallback})")
 
 
+def check_tree_algorithm(exe):
+    u = Upi(exe)
+    try:
+        for cmd in ("set_board Kh9h4h2c7d", "set_pot 0 0 100", "set_eff_stack 100",
+                    "set_range OOP AA,QQ", "set_range IP KK,JJ", "add_line 0 50", "build_tree"):
+            assert "ok!" in u.cmd(cmd), cmd
+        flag = "V4_SMALL_ALG"
+        for name, updated in (("v4_large", "V4_LARGE_ALG"), ("pio_cfr", "PIO_CFR"),
+                              ("original_pio", "PIO_ALG"), ("auto", "V4_SMALL_ALG")):
+            assert "ok!" in u.cmd("set_algorithm " + name)
+            check("flags: " + flag + " " in u.cmd("show_node r:0"), f"selecting {name} keeps the built tree flag")
+            assert "ok!" in u.cmd("rebuild_tree")
+            check("flags: " + updated + " " in u.cmd("show_node r:0"), f"rebuilding picks up {name}")
+            flag = updated
+    finally:
+        u.close()
+
+
 def check_metal_discovery(exe):
     def before_listing(lines):
         env = dict(os.environ, WSOLVER_GPU_PROFILE="1")
@@ -3579,6 +3597,12 @@ def check_metal_discovery(exe):
         return reply
 
     with tempfile.TemporaryDirectory() as tmp:
+        built = before_listing(["set_board Kh9h4h2c7d", "set_range OOP AA,QQ", "set_range IP KK,JJ",
+                                "set_pot 0 0 100", "set_eff_stack 100", "add_line 0 50", "build_tree",
+                                "show_node r:0", "rebuild_tree", "show_node r:0", "set_algorithm v4_large",
+                                "go 1 steps", "wait_for_solver", "show_iters"])
+        check(built.count("flags: V4_SMALL_ALG ") == 2 and built.endswith("\n1\n"),
+              "default build, rebuild and a later CPU solve finish before checking Metal")
         saved = os.path.join(tmp, "river.cfr")
         cpu = before_listing(["is_ready", "set_algorithm auto", "show_settings", "set_board Kh9h4h2c7d",
                               "set_range OOP AA,QQ", "set_range IP KK,JJ", "set_pot 0 0 100", "set_eff_stack 100",
@@ -4143,6 +4167,7 @@ def main(exe, big=False):
     check_equity_ranges(exe)
     check_equity_threads(exe)
     check_equity_repeats(exe)
+    check_tree_algorithm(exe)
     check_solve_device(exe)
     check_wide_ranges_gpu(exe)
     check_flop_update_order(exe)

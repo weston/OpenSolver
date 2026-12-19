@@ -1165,6 +1165,109 @@ void Solver::allin_tri_value(const AllinRunouts& ar, const E* tri, float W, floa
   }
 }
 
+// Keep the preflop table product out of the postflop showdown path.
+[[gnu::noinline]]
+static void exact_preflop_value(const GameTree& g, int p, const float* ro, float* out,
+                                float W, float L, float T) {
+  // Preflop all-in / pure preflop exit: exact equity via the hand-vs-hand table. For hand h,
+  // value(h) = sum_o ro[o] * (W*win(h,o) + T*tie(h,o) + L*lose(h,o)) / C(48,5) over disjoint o;
+  // with unit payoff u = L + (W - L)*win/N + (T - L)*tie/N this is a matrix-vector product.
+  const PfTable& t = pf_table();
+  const int o = 1 - p;
+  const int Hp = g.num_hands(p);
+  const int Ho = g.num_hands(o);
+  const uint16_t* phands = g.hands[p].data();
+  const uint16_t* ohands = g.hands[o].data();
+  const double a = static_cast<double>(W - L) / PF_BOARDS_PER_PAIR;
+  const double b = static_cast<double>(T - L) / PF_BOARDS_PER_PAIR;
+  int h = 0;
+  if (Hp >= 4 && Ho >= 4) {
+    static const auto masks = [] {
+      std::array<uint64_t, NUM_COMBOS> result;
+      for (int c = 0; c < NUM_COMBOS; ++c) result[c] = combo_mask(c);
+      return result;
+    }();
+
+    // Compact nonzero reaches once in opponent order. The bets and
+    // deals above this leaf can run in parallel.
+    struct Opponent {
+      uint64_t mask;
+      uint32_t hand;
+      float reach;
+    };
+    std::vector<Opponent> live;
+    live.reserve(Ho);
+    for (int j = 0; j < Ho; ++j) {
+      if (ro[j] == 0.0f) continue;
+      live.push_back({masks[ohands[j]], ohands[j], ro[j]});
+    }
+
+    // Read a whole row per opponent when most hands are needed, or
+    // when few enough rows are live. Opponent wins are our losses.
+    // Recover our wins in integers before doing the same arithmetic.
+    if (Hp >= 3 * NUM_COMBOS / 4 || (Hp >= NUM_COMBOS / 2 && live.size() < NUM_COMBOS / 8)) {
+      std::vector<double> totals(2 * NUM_COMBOS);
+      double* acc = totals.data();
+      double* compat = acc + NUM_COMBOS;
+      for (const Opponent& x : live) {
+        const uint32_t* losses = t.win.data() + x.hand * NUM_COMBOS;
+        const uint32_t* ties = t.tie.data() + x.hand * NUM_COMBOS;
+        for (int k = 0; k < NUM_COMBOS; ++k) {
+          const double r = (masks[k] & x.mask) ? 0.0 : x.reach;
+          const uint32_t win = PF_BOARDS_PER_PAIR - losses[k] - ties[k];
+          compat[k] += r;
+          acc[k] += r * (a * win + b * ties[k]);
+        }
+      }
+      for (int k = 0; k < Hp; ++k) {
+        const int id = phands[k];
+        out[k] = static_cast<float>(acc[id] + compat[id] * L);
+      }
+      return;
+    }
+
+    // For a short range, read only its own rows. Several hands can
+    // share the same list of opponents and keep independent sums.
+    constexpr int width = 4;
+    for (; h + width <= Hp; h += width) {
+      uint64_t blocked[width];
+      const uint32_t *win[width], *tie[width];
+      for (int i = 0; i < width; ++i) {
+        const int hand = phands[h + i];
+        blocked[i] = masks[hand];
+        win[i] = t.win.data() + hand * NUM_COMBOS;
+        tie[i] = t.tie.data() + hand * NUM_COMBOS;
+      }
+      double acc[width]{}, compat[width]{};
+      for (const Opponent& x : live) {
+        for (int i = 0; i < width; ++i) {
+          const double r = (x.mask & blocked[i]) ? 0.0 : x.reach;
+          compat[i] += r;
+          acc[i] += r * (a * win[i][x.hand] + b * tie[i][x.hand]);
+        }
+      }
+      for (int i = 0; i < width; ++i) out[h + i] = static_cast<float>(acc[i] + compat[i] * L);
+    }
+  }
+
+  // Small ranges and the last few rows need no temporary list.
+  for (; h < Hp; ++h) {
+    const uint64_t m = combo_mask(phands[h]);
+    const uint32_t* wrow = t.win.data() + static_cast<size_t>(phands[h]) * NUM_COMBOS;
+    const uint32_t* trow = t.tie.data() + static_cast<size_t>(phands[h]) * NUM_COMBOS;
+    double acc = 0.0, compat = 0.0;
+    for (int j = 0; j < Ho; ++j) {
+      const float r = ro[j];
+      if (r == 0.0f) continue;
+      const uint32_t oc = ohands[j];
+      if (combo_mask(oc) & m) continue;  // card removal
+      compat += r;
+      acc += r * (a * wrow[oc] + b * trow[oc]);
+    }
+    out[h] = static_cast<float>(acc + compat * L);
+  }
+}
+
 void Solver::showdown_value(const GNode& n, int p, const float* ro, float* out) const {
   const GameTree::TermPay& tp = g_.term_pay(n);
   const float W = tp.w[p], L = tp.l[p], T = tp.t[p];
@@ -1177,38 +1280,7 @@ void Solver::showdown_value(const GNode& n, int p, const float* ro, float* out) 
   // All-in before the river: average the showdown over every runout.
   const AllinRunouts& ar = g_.allins[n.aux];
   if (ar.exact) {
-    // Preflop all-in / pure preflop exit: exact equity via the hand-vs-hand table. For hand h,
-    // value(h) = sum_o ro[o] * (W*win(h,o) + T*tie(h,o) + L*lose(h,o)) / C(48,5) over disjoint o;
-    // with unit payoff u = L + (W - L)*win/N + (T - L)*tie/N this is a matrix-vector product.
-    const PfTable& t = pf_table();
-    const int o = 1 - p;
-    const int Hp = g_.num_hands(p);
-    const int Ho = g_.num_hands(o);
-    const uint16_t* phands = g_.hands[p].data();
-    const uint16_t* ohands = g_.hands[o].data();
-    const double a = static_cast<double>(W - L) / PF_BOARDS_PER_PAIR;
-    const double b = static_cast<double>(T - L) / PF_BOARDS_PER_PAIR;
-    auto body = [&](int h) {
-      uint64_t m = combo_mask(phands[h]);
-      const uint32_t* wrow = t.win.data() + static_cast<size_t>(phands[h]) * NUM_COMBOS;
-      const uint32_t* trow = t.tie.data() + static_cast<size_t>(phands[h]) * NUM_COMBOS;
-      double acc = 0.0, compat = 0.0;
-      for (int j = 0; j < Ho; ++j) {
-        float r = ro[j];
-        if (r == 0.0f) continue;
-        uint32_t oc = ohands[j];
-        if (combo_mask(oc) & m) continue;  // card removal
-        compat += r;
-        acc += r * (a * wrow[oc] + b * trow[oc]);
-      }
-      out[h] = static_cast<float>(acc + compat * L);
-    };
-    // Always serial. The work here is Hp * Ho, bounded by NUM_COMBOS^2 (~1.76M FMAs), which
-    // is below the crossover where a parallel_for dispatch pays for itself: measured on a
-    // 20-core machine, parallelising this cost 42% on a preflop betting tree (2.99 s vs
-    // 1.73 s for 2000 iterations) and nothing on a full preflop tree with flop subsets
-    // (5.72 s vs 5.67 s). Outer parallelism over chance children is unaffected (#110).
-    for (int h = 0; h < Hp; ++h) body(h);
+    exact_preflop_value(g_, p, ro, out, W, L, T);
     return;
   }
   // (`allin_tables` off is for tests, which compare the two ways; a set without boards has only its table.)
@@ -2650,6 +2722,15 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
 template <typename F>
 void Solver::run_actions(const GNode& n, int A, F& act, bool prepared) {
   bool publish = !prepared && parallel && A > 1 && n.board_len < 5 && pool().threads() > 1;
+  // Betting-only trees can share the exact products of sibling
+  // bets. A fold adds no such work. Allow for the cost per hand of
+  // gathering reaches and writing results as well as the pair count.
+  if (publish && n.board_len == 0 && g_.chances.empty()) {
+    const bool fold = g_.nodes[n.first_child + A - 1].kind == ANodeKind::Fold;
+    const int extra = A - (fold ? 2 : 1);
+    const uint64_t work = (g_.num_hands(0) + 4) * (g_.num_hands(1) + 4);
+    publish = work * extra > 2048u * std::min(pool().threads() - 1, 32);
+  }
   // Sibling actions expose several preflop exits at once, but the
   // pool counts just one exit's flops towards its parallel width.
   // If the flops already fill the pool, keep their short bets in the

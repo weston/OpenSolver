@@ -2915,6 +2915,51 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
   }
 }
 
+namespace {
+
+struct FlopOpponent {
+  unsigned index;
+  float reach;
+};
+
+// A legal pair with no possible flop in the subset contributes
+// its reach to the total. Only a shared card excludes it from both
+// sums. Keep the product in float before adding it in double.
+[[gnu::noinline]]
+GameTree::FlopTotals ordinary_flops(const GameTree& game, int p, int block,
+                                    const std::vector<FlopOpponent>& active) {
+  constexpr int width = GameTree::kFlopBlock;
+  GameTree::FlopTotals sums;
+  const float* start = game.flop_compat[p].data() + size_t(block) * game.num_hands(1 - p) * width;
+  for (const auto& item : active) {
+    const float* row = start + size_t(item.index) * width;
+    const float r = item.reach;
+#if PIO_SHOWDOWN_NEON
+    static_assert(width % 4 == 0);
+    for (int i = 0; i < width; i += 4) {
+      const auto weights = vld1q_f32(row + i);
+      const auto blocked = vceqq_f32(weights, vdupq_n_f32(GameTree::kBlockedPair));
+      const auto legal = vbslq_f32(blocked, vdupq_n_f32(0.f), vdupq_n_f32(r));
+      auto increment = [](double* sum, float32x4_t amount) {
+        vst1q_f64(sum, vld1q_f64(sum) + vcvt_f64_f32(vget_low_f32(amount)));
+        vst1q_f64(sum + 2, vld1q_f64(sum + 2) + vcvt_high_f64_f32(amount));
+      };
+      increment(sums.total + i, legal);
+      increment(sums.dealt + i, legal * weights);
+    }
+#else
+    for (int i = 0; i < width; ++i) {
+      const float compatible = row[i] == GameTree::kBlockedPair ? 0.f : r;
+      sums.total[i] += compatible;
+      sums.dealt[i] += compatible * row[i];
+    }
+#endif
+  }
+  return sums;
+}
+
+}  // namespace
+
 // Preflop exit: deal one of the subset flops. Each subset flop stands for its whole suit-isomorphism
 // class, so its values are averaged over every suit permutation valid for the ranges; this keeps the
 // preflop game suit-symmetric (and postflop isomorphism valid).
@@ -2998,6 +3043,27 @@ void Solver::flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, c
   double half_dead = one_weight ? 0.5 * g_.an(n).children.front()->dead : 0.0;
   if (const IcmModel& icm = g_.payoff().icm; icm.enabled && half_dead != 0.0)
     half_dead = icm.value(p, icm.stacks[p] + half_dead) - icm.value(p, icm.stacks[p]);
+  // Without scaling the same reach contributes to both sums.
+  // Skip empty hands once per deal. Each hand block sees the other
+  // hands in the original order. Mask the reach once for both sums
+  // unless a nonfinite weight needs the original multiply by zero.
+  std::vector<FlopOpponent> active;
+  bool finite = true;
+  if (!one_weight) {
+    active.reserve(Ho);
+    for (int j = 0; j < Ho; ++j) {
+      const float r = ro[j];
+      if (r != 0.f) active.push_back({unsigned(j), r});
+      if (!std::isfinite(r)) {
+        finite = false;
+        break;
+      }
+    }
+  }
+  auto ordinary = [&](int block) {
+    if (!finite) return g_.flop_totals(p, block, ro, [&](int j) { return ro[j]; });
+    return ordinary_flops(g_, p, block, active);
+  };
   // Each block visits the same deals and suit permutations in the same
   // order. Only the hands are split between workers.
   auto apply = [&](int task) {
@@ -3029,7 +3095,7 @@ void Solver::flop_deal(const GNode& n, const ChanceInfo& ci, Walk mode, int p, c
       // With it, split the undealt part of the schematic's dead money.
       const auto sums = one_weight
           ? g_.flop_totals(p, block, ro, [&](int j) { return double(ro[j]) * so[j]; })
-          : g_.flop_totals(p, block, ro, [&](int j) { return ro[j]; });
+          : ordinary(block);
       for (int i = 0; i < length; ++i) {
         const int h = begin + i;
         const double dealt = sums.dealt[i], total = sums.total[i];

@@ -314,12 +314,13 @@ static bool flop_exit_values() {
                 {.72f, {parse_card("7s"), parse_card("7h"), parse_card("3d")}}};
   std::string err;
   if (!parse_range("TT+,AQs+,76s,AKo", cfg.range[0], err)) return false;
-  for (int mode : {0, 1, 2}) {
-    const bool asymmetric = mode == 1;
+  enum Deal { Mixed, LastOnly, Empty, Asymmetric, Scaled, WithoutAnte };
+  for (Deal deal : {Mixed, LastOnly, Empty, Asymmetric, Scaled, WithoutAnte}) {
+    const bool asymmetric = deal == Asymmetric || deal == Scaled;
     const char* range = asymmetric ? "QQ+,AKo,AhKh,2s2h,6d5c" : "99+,AJs+,QJs:0.3,76s";
     if (!parse_range(range, cfg.range[1], err)) return false;
-    cfg.zero_sum_subset = mode != 0;
-    cfg.pot[2] = cfg.schematics[0].pot[2] = mode == 2 ? 0 : 60;
+    cfg.zero_sum_subset = deal == Scaled || deal == WithoutAnte;
+    cfg.pot[2] = cfg.schematics[0].pot[2] = deal == WithoutAnte ? 0 : 60;
     GameTree g;
     if (!g.build(cfg, err)) return false;
     Solver s(g);
@@ -332,7 +333,12 @@ static bool flop_exit_values() {
       for (int p : {0, 1}) {
         const int o = 1 - p, hp = g.num_hands(p);
         auto ro = g.init_reach[o];
-        for (size_t j = 0; j < ro.size(); j += 5) ro[j] = 0.f;
+        if (deal == Empty || deal == LastOnly) {
+          std::fill(ro.begin(), ro.end(), 0.f);
+          if (deal == LastOnly) ro.back() = .375f;
+        } else {
+          for (size_t j = 0; j < ro.size(); j += 5) ro[j] = 0.f;
+        }
         std::vector<std::vector<float>> child(n.num_children, std::vector<float>(hp));
         for (int k = 0; k < n.num_children; ++k) {
           auto a = g.init_reach[p], b = ro;

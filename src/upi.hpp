@@ -337,9 +337,9 @@ class Upi {
   double step_ = 1.0;
   std::string algorithm_;  // empty means use the device default. set_algorithm auto stores "auto".
   bool solve_gpu_ = false;  // the running solve's algorithm is the GPU's
-  // Capture the selection at build or rebuild. Both device defaults give
-  // V4_SMALL_ALG and the same strategy edits, so the selection can stay empty.
-  std::string tree_alg_;
+  // Build and rebuild store the selection as given, including an empty default.
+  // Both device defaults give V4_SMALL_ALG and the same strategy edits.
+  std::string tree_alg_ = "auto";
   std::string small_strats_ = "auto";
   std::string outcome_tables_ = "auto";  // set_outcome_tables
   // Hands a tree about to be built what set_outcome_tables says (GameTree::table_limit): `avail` the

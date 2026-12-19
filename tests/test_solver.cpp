@@ -36,7 +36,7 @@ static bool same_bytes(const V& a, const V& b) {
 // a disjoint pair pays exactly its wins minus its losses. Use binary
 // fractions so both ways of averaging give the same float bits.
 static bool preflop_showdowns() {
-  for (int mode : {0, 1, 2, 3}) {
+  for (int mode : {0, 1, 2, 3, 4, 5, 6}) {
     GameConfig cfg;
     cfg.preflop = true;
     cfg.pot[0] = 100, cfg.pot[1] = 50;
@@ -44,7 +44,13 @@ static bool preflop_showdowns() {
     cfg.lines.add = {{cfg.eff_stack, cfg.eff_stack}};
     cfg.range[0].fill(1.f);
     cfg.range[1].fill(1.f);
-    if (mode != 0) {
+    if (mode >= 4) {
+      // A fixed hand against the full range, a small product, and an incomplete group of four.
+      const int first = mode == 4 ? 1 : mode == 5 ? 6 : 7;
+      const int second = mode == 4 ? NUM_COMBOS : mode == 5 ? 6 : 11;
+      std::fill(cfg.range[0].begin() + first, cfg.range[0].end(), 0.f);
+      std::fill(cfg.range[1].begin() + second, cfg.range[1].end(), 0.f);
+    } else if (mode != 0) {
       for (int h = 0; h < NUM_COMBOS; ++h)
         if (mode == 3 ? h % 3 == 0 : h % 5 != 0) cfg.range[1][h] = 0.f;
     }
@@ -85,7 +91,7 @@ static bool preflop_showdowns() {
     }
     if (!checked) return false;
   }
-  std::puts("[preflop showdowns] both players match wins minus losses for full, unequal and union ranges");
+  std::puts("[preflop showdowns] both players match wins minus losses for full, unequal, union and small ranges");
   return true;
 }
 
@@ -413,7 +419,11 @@ static bool flop_exit_values() {
     GameTree a, b;
     a.compressed = b.compressed = turns;
     if (!a.build(cfg, err) || !b.build(cfg, err)) return false;
-    if (turns ? a.chances.size() <= 2 : a.chances.size() != 2) return false;
+    if (cfg.schematics.empty()) {
+      if (!a.chances.empty()) return false;
+    } else if (turns ? a.chances.size() <= 2 : a.chances.size() != 2) {
+      return false;
+    }
     Solver serial(a), workers(b);
     serial.parallel = false;
     workers.parallel = true;
@@ -431,10 +441,17 @@ static bool flop_exit_values() {
   };
   const int threads = pool().threads();
   pool().set_threads(6);  // Two exits times three flops.
-  const bool same = compare(false) && compare(true);
+  bool same = compare(false) && compare(true);
+  // With no deals the leaves are exact preflop products. Check a
+  // short betting tree both with narrow ranges and with one full range.
+  cfg.schematics.clear();
+  cfg.subset.clear();
+  same = same && compare(false);
+  cfg.range[0].fill(1.f);
+  same = same && compare(false);
   pool().set_threads(threads);
   if (!same) return false;
-  std::puts("[preflop actions] serial and parallel rows and reports match at flop and turn depth");
+  std::puts("[preflop actions] serial and parallel rows and reports match before the flop and at flop and turn depth");
   std::puts("[flop reports] EV and best response match independent walks");
   std::puts("[flop exits] both players match serial hand sums in deal order");
   return true;

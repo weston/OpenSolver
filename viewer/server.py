@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -484,11 +485,27 @@ def parse_progress_point(block):
     return point
 
 
+# Study requests often share range and matchup rows. Key on the full reply so a
+# change in strategy is visible immediately. Keep the cached row immutable.
+@lru_cache(maxsize=32)
+def _float_row(line):
+    values = []
+    for tok in line.split():
+        # The two most common literals in 1326-value rows. Leave "-0" to parse_num.
+        if tok == "0":
+            values.append(0.0)
+        elif tok == "nan":
+            values.append(None)
+        else:
+            values.append(parse_num(tok))
+    return tuple(values)
+
+
 def parse_floats(line, expect=None):
-    vals = [parse_num(t) for t in line.split()]
+    vals = _float_row(line)
     if expect is not None and len(vals) != expect:
         raise SolverError(f"expected {expect} floats, got {len(vals)}")
-    return vals
+    return list(vals)
 
 
 def parse_node_block(text):

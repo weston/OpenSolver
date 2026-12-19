@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -39,6 +40,28 @@ CFG = {
     "river_bet": "65", "river_raise": "50", "river_allin": True,
     "allin_threshold": 50, "add_allin_limit": 300, "iso": True,
 }
+
+
+class FloatRowTest(unittest.TestCase):
+    def test_rounding_and_special_values(self):
+        # Compare the JSON too, since 0.0 and -0.0 compare equal in Python.
+        values = vsrv.parse_floats("0 -0 1.23456789 5.43210239e-19 nan NaN inf -inf ", 8)
+        expected = [0.0, -0.0, 1.23457, 5.4321e-19, None, None, None, None]
+        self.assertEqual(json.dumps(values, allow_nan=False), json.dumps(expected))
+        with self.assertRaises(ValueError):
+            vsrv.parse_floats("0 invalid")
+
+    def test_repeated_row_gives_each_caller_a_list(self):
+        line = "0 0.87654321 nan "
+        first = vsrv.parse_floats(line)
+        first[1] = 0.5
+        first.append(1.0)
+        with patch.object(vsrv, "parse_num", wraps=vsrv.parse_num) as parse:
+            self.assertEqual(vsrv.parse_floats(line, 3), [0.0, 0.876543, None])
+            with self.assertRaisesRegex(vsrv.SolverError, "expected 4 floats, got 3"):
+                vsrv.parse_floats(line, 4)
+            parse.assert_not_called()
+        self.assertEqual(vsrv.parse_floats("0 0.875 nan ", 3), [0.0, 0.875, None])
 
 
 class ViewerTest(unittest.TestCase):

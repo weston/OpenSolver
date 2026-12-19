@@ -885,15 +885,22 @@ class ExitWithParentTest(unittest.TestCase):
                     self.assertTrue(self.alive(viewer))
                     parent.kill()   # no chance to stop anything, as in a crash
                     parent.wait()
-                deadline = time.time() + 20
-                while time.time() < deadline and any(self.alive(p) for p in pids):
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline and any(self.alive(p) for p in pids):
                     time.sleep(0.1)
                 self.assertEqual([p for p in pids if self.alive(p)], [], "the viewer and its solvers are gone")
                 with self.assertRaises(OSError):   # and so is the port
                     urllib.request.urlopen(base + "/api/status", timeout=5)
-                if group != "shared-group":   # nothing else of the viewer's group either
-                    ps = subprocess.run(["ps", "-axo", "pid=,pgid="], capture_output=True, text=True).stdout
-                    self.assertEqual([ln for ln in ps.splitlines() if ln.split()[1:] == [str(viewer)]], [])
+                if group != "shared-group":
+                    # In the gone-at-once case we only knew the viewer's PID. Its solvers
+                    # can exit a little later, so give them the rest of the same deadline.
+                    while True:
+                        ps = subprocess.run(["ps", "-axo", "pid=,pgid="], capture_output=True, text=True, check=True)
+                        remaining = [ln for ln in ps.stdout.splitlines() if ln.split()[1:] == [str(viewer)]]
+                        if not remaining or time.monotonic() >= deadline:
+                            break
+                        time.sleep(0.1)
+                    self.assertEqual(remaining, [])
             finally:
                 parent.kill()
                 parent.stdout.close()

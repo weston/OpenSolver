@@ -2649,7 +2649,15 @@ void Solver::walk_t(uint32_t ni, int p, const float* rp, const float* ro, float*
 // small subtrees, as do decisions above prepared deals. Dispatch costs more than it saves there.
 template <typename F>
 void Solver::run_actions(const GNode& n, int A, F& act, bool prepared) {
-  if (!prepared && parallel && A > 1 && n.board_len < 5 && pool().threads() > 1) {
+  bool publish = !prepared && parallel && A > 1 && n.board_len < 5 && pool().threads() > 1;
+  // Sibling actions expose several preflop exits at once, but the
+  // pool counts just one exit's flops towards its parallel width.
+  // If the flops already fill the pool, keep their short bets in the
+  // flop task. Share actions as usual when there are later deals.
+  if (publish && n.board_len == 3 && g_.cfg.preflop && g_.chances.size() > 1 &&
+      g_.chances.size() * g_.cfg.subset.size() >= static_cast<size_t>(pool().threads()))
+    publish = std::any_of(g_.chances.begin(), g_.chances.end(), [](const ChanceInfo& c) { return !c.flop_deal; });
+  if (publish) {
     std::function<void(int)> fn = act;
     pool().parallel_for(A, fn, /*widen=*/false);
   } else {

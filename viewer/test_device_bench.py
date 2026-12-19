@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -192,6 +193,72 @@ class SideAlgorithmTest(unittest.TestCase):
         # flop trees go to both devices, as auto_decide sends them (their split follows the speeds)
         self.assertEqual(vsrv.side_algorithm(_FakeMain("auto"), _FakeSide(), "Qs8d7s", True), "v4_hybrid")
         self.assertEqual(vsrv.side_algorithm(_FakeMain("auto"), _FakeSide(hybrid=False), "Qs8d7s", True), "auto")
+
+
+class TimingTest(unittest.TestCase):
+    """Drive the benchmark's UPI commands on hosts with or without a GPU."""
+
+    def solve(self, algorithm, *, steps=None, device=None, stopped=True, report=True, busy=False, error=False):
+        main = Mock()
+        main.state.return_value = {"solving": busy}
+        benchmark = vbench.DeviceBenchmark(main, None, SOLVER)
+        side = Mock(dead=False, progress=["running time: 1.250"] if report else [])
+        side.state_lock = threading.Lock()
+        side.progress_cv = threading.Condition(side.state_lock)
+        self.commands = []
+        side.cmds.side_effect = self.commands.extend
+
+        def send(line, timeout=600):
+            self.commands.append(line)
+            if line == "wait_for_solver" and error:
+                side.solver_status = "stopped (error: failed to start)"
+            if line.startswith("go"):
+                self.assertEqual(line, f"go {steps} steps" if steps else "go")
+                side.device_message = device
+                side.solver_status = "stopped (required accuracy reached)" if stopped else "started"
+                if not stopped:
+                    clock.monotonic.return_value += vbench.MAX_SECONDS
+
+        side.cmd.side_effect = send
+        with patch.object(vbench, "time") as clock:
+            clock.monotonic.return_value = 10
+            return benchmark._solve(side, [], algorithm, 0.01, steps=steps)
+
+    def test_accuracy_solve(self):
+        for algorithm in ("auto", "v4_gpu", "v4_hybrid"):
+            with self.subTest(algorithm=algorithm):
+                self.assertEqual(self.solve(algorithm), (1.25, None))
+                self.assertIn("set_accuracy 0.01 fraction", self.commands)
+                self.assertIn("set_info_freq auto", self.commands)
+                self.assertEqual(self.commands[-2:], ["go", "wait_for_solver"])
+        self.solve("v4_gpu", steps=1)
+        self.assertEqual(self.commands[-2:], ["go 1 steps", "wait_for_solver"])
+
+    def test_missing_report_after_completion(self):
+        with self.assertRaisesRegex(vsrv.SolverError, "no report"):
+            self.solve("auto", report=False)
+
+    def test_failed_solve_with_a_stale_report(self):
+        for stopped in (True, False):
+            with self.assertRaisesRegex(vsrv.SolverError, "failed to start"):
+                self.solve("auto", stopped=stopped, error=True)
+
+    def test_cap_counts_the_whole_limit(self):
+        for algorithm, device in (("auto", None), ("v4_gpu", None), ("v4_hybrid", "device hybrid")):
+            for report in (False, True):
+                with self.subTest(algorithm=algorithm, report=report):
+                    result = self.solve(algorithm, stopped=False, device=device, report=report)
+                    self.assertEqual(result, (vbench.MAX_SECONDS, None))
+                    self.assertEqual(self.commands[-2:], ["stop", "wait_for_solver"])
+
+    def test_fallback_and_yield_take_priority_over_timeout(self):
+        note = "device cpu (tree too large)"
+        self.assertEqual(self.solve("v4_gpu", device=note, stopped=False, report=False), (None, "tree too large"))
+        self.assertEqual(self.commands[-2:], ["stop", "wait_for_solver"])
+        self.assertEqual(self.solve("v4_hybrid", device=note, report=False), (None, "tree too large"))
+        with self.assertRaises(vbench.Yielded):
+            self.solve("auto", stopped=False, busy=True)
+        self.assertEqual(self.commands[-2:], ["stop", "wait_for_solver"])
 
 
 class BenchmarkTest(unittest.TestCase):

@@ -10,10 +10,10 @@ has been solving for a few seconds, and steps aside the moment a solve starts, t
 
 The benchmark runs in a solver process of its own, so the tree being browsed is left alone. Each tree
 is built afresh for each device (the GPU algorithm changes the storage the build picks), with Smart
-tree building on Medium, and solved to the same target: the solver's own time to reach it is
-compared. (A fixed number of iterations would not do: the CPU prunes, so its iterations get cheaper
-as a solve goes on, and the GPU's do not.) The GPU goes first, and a tree too large for its memory,
-which the GPU algorithm then solves on the CPU, is noted and not timed. Before the first timed GPU
+tree building on Medium. Each device solves to the same target with the Build tab's automatic reports.
+The benchmark compares the solver's reported time to target. Measuring a fixed number of iterations
+would miss the speedup from CPU pruning later in a solve. The GPU goes first. If it falls back to the
+CPU, the benchmark records the reason and skips that time. Before the first timed GPU
 solve a short one compiles the kernels, which a long-running viewer does only once. Each tree's size
 is the solver's own estimate of its 32-bit storage, the same figure the Auto device reads before a
 build. The profile is saved, so it outlives the viewer.
@@ -333,44 +333,53 @@ class DeviceBenchmark:
         return dict(config, **changes)
 
     def _solve(self, bench, setup, algorithm, target, steps=None):
-        """Build the tree for one device and solve it to `target` (or `steps` iterations): the solve's
-        own seconds (its last report's running time, at most MAX_SECONDS), and None or, when the GPU
-        algorithm fell back to the CPU (a tree too large for the GPU's memory), the solver's reason,
-        that solve being stopped at once."""
+        """Build a fresh tree and return the solve's reported seconds and a fallback reason.
+        A run stopped at the limit counts as MAX_SECONDS. If the GPU falls back to
+        the CPU, stop the solve and return the reason with no time."""
         bench.cmd("set_algorithm " + algorithm)
         bench.cmds(setup)   # clear_lines and the lines again: a fresh tree each time
         bench.cmd(vsrv.tree_build_command("build_tree", SMART), timeout=600)
-        bench.cmds([f"set_accuracy {target:g} fraction", "set_info_freq 5"])
+        bench.cmds([f"set_accuracy {target:g} fraction", "set_info_freq auto"])
         with bench.state_lock:
             bench.device_message = None
             bench.solver_status = ""
-        bench.cmd(f"go {steps} steps" if steps else f"go {MAX_SECONDS} seconds")
-        if algorithm != "auto":
-            with bench.progress_cv:
-                bench.progress_cv.wait_for(lambda: bench.device_message or bench.solver_status.startswith("stopped")
-                                           or bench.dead, timeout=600)
-                message = bench.device_message or ""
-            if message.startswith("device cpu"):
-                bench.cmd("stop")
-                bench.cmd("wait_for_solver", timeout=600)
-                reason = message[len("device cpu"):].strip(" ()")
-                return None, reason or "the GPU could not take this tree"
-        # wait for it to stop, stepping aside at once if the main tree (or another) starts solving
+        # A timed go disables sampled averaging on Smart trees. Keep the cap here
+        # so measured runs use the same accuracy solve as the Build tab.
+        deadline = None if steps else time.monotonic() + MAX_SECONDS
+        bench.cmd(f"go {steps} steps" if steps else "go")
+
+        def cpu_fallback():
+            return algorithm != "auto" and (bench.device_message or "").startswith("device cpu")
+
+        # Watch for a fallback and a foreground solve even while the device starts.
+        yielding = False
         while True:
             with bench.progress_cv:
-                bench.progress_cv.wait_for(lambda: bench.solver_status.startswith("stopped") or bench.dead,
-                                           timeout=0.25)
-                stopped, dead = bench.solver_status.startswith("stopped"), bench.dead
-            if dead:
-                raise vsrv.SolverError("the benchmark's solver stopped working")
-            if stopped:
+                wait = 0.25 if deadline is None else max(0, min(0.25, deadline - time.monotonic()))
+                bench.progress_cv.wait_for(lambda: bench.dead or bench.solver_status.startswith("stopped")
+                                           or cpu_fallback(), timeout=wait)
+                if bench.dead:
+                    raise vsrv.SolverError("the benchmark's solver stopped working")
+                stopped = bench.solver_status.startswith("stopped")
+                if stopped or cpu_fallback():
+                    break
+            yielding = self._busy()
+            if yielding or (deadline is not None and time.monotonic() >= deadline):
                 break
-            if self._busy():
-                bench.cmd("stop")
-                bench.cmd("wait_for_solver", timeout=600)
-                raise Yielded()
+        if not stopped:
+            bench.cmd("stop")
         bench.cmd("wait_for_solver", timeout=600)
+        if yielding:
+            raise Yielded()
         with bench.state_lock:
+            if cpu_fallback():
+                reason = bench.device_message[len("device cpu"):].strip(" ()")
+                return None, reason or "the GPU could not take this tree"
+            if bench.solver_status.startswith("stopped (error:"):
+                raise vsrv.SolverError(bench.solver_status)
+            if not stopped:
+                # After a stop the last report can be stale or missing.
+                return MAX_SECONDS, None
             block = list(bench.progress)
         seconds = next((float(line.split(":", 1)[1]) for line in block if line.startswith("running time:")), None)
         if seconds is None:

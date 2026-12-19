@@ -2293,13 +2293,16 @@ static bool compact_sums_match(bool digits) {
       table[k] = static_cast<E>(static_cast<int>((k * 57 + 23) % (2 * limit + 1)) - limit);
     auto at = [&](int i, int j) { return table[i * (i - 1) / 2 + j]; };
     // Dense, all zero, one empty group at each position, and repeated empty groups.
-    // The last pattern selects both columns, only the earlier,
-    // only the later and neither, within each group of eight hands.
-    for (int gap : {-1, -2, 0, 1, 2, 3, 4, -3, -4}) {
+    // Select both columns, only the earlier, only the later and neither
+    // in a group of eight. Also vary the fraction of live blocks around
+    // one half, with a single live column at a block boundary.
+    for (int gap : {-1, -2, 0, 1, 2, 3, 4, -3, -4, -5, -6}) {
       std::vector<float> r(n), s(n), ref(n);
       for (int i = 0; i < n; ++i)
         if (gap != -2 && i / 16 != gap && (gap != -3 || i / 16 % 3 == 0) &&
-            (gap != -4 || i % 8 < 3 || i % 8 == 5))
+            (gap != -4 || i % 8 < 3 || i % 8 == 5) &&
+            (gap != -5 || (i / 16 % 4 == 0 && i % 16 != 0) || i / 16 % 4 == 3) &&
+            (gap != -6 || (i / 16 % 4 == 0 && i % 16 != 1) || i / 16 % 4 == 3))
           r[i] = std::ldexp(1.f, -(i * 13 % 31));
       triangle::sum(table.data(), r.data(), s.data(), n, digits);
       ReachDigits q;
@@ -2327,7 +2330,7 @@ static bool compact_sums_match(bool digits) {
     }
     return true;
   };
-  for (int n = 0; n <= 80; ++n)
+  for (int n = 0; n <= 96; ++n)
     if (!check(n)) return false;
   return check(1128) && check(1176) && check(NUM_COMBOS);
 }
@@ -2338,6 +2341,7 @@ static bool compact_float_sums() {
     if (static_cast<float>(count) != n) return false;
   }
   if (!compact_sums_match<AllinRunouts::FlopCount>(false)) return false;
+  std::puts("[flop columns] both directions match at sparse block boundaries");
   std::puts("[flop counts] all 1,981 counts and their hand sums match exactly");
   if (!compact_sums_match<int16_t>(false) || !compact_sums_match<int8_t>(false)) return false;
   std::puts("[compact tables] sparse and dense sums match in hand order");

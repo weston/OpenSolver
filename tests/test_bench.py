@@ -58,6 +58,30 @@ def main():
     progress, final = bench.parse_results(stopped)
     check(not progress and math.isnan(final), "no value leaves the final result unknown")
 
+    print("[bench accuracy stops]")
+    def times(out, *goals):
+        progress, _ = bench.parse_results(out)
+        return bench.target_times(out, progress, goals, 100)
+
+    met = "SOLVER: stopped (required accuracy reached)\n"
+    later = "SOLVER:\nrunning time: 0.700\nExploitable for: 1.240\nEND\n"
+    check(times(report + later + met + result, 0.0125, 0.02) == {"0.02": 0.5, "0.0125": 0.7},
+          "a rounded tie before the accuracy stop only counts for the looser milestone")
+    check(times(report + met, 0.012499, 0.012498) == {"0.012499": 0.5, "0.012498": 0.5},
+          "the last check can meet both targets even when the printed score rounds up")
+    for cap in (stopped, "SOLVER: stopped (timeout reached)\n", "SOLVER: stopped (out of memory)\n",
+                "SOLVER: stopped (error: aborted)\n"):
+        check(times(report + cap + result, 0.02, 0.0125) == {"0.02": 0.5, "0.0125": None},
+              f"a rounded tie alone leaves the tightest target unmet ({cap.splitlines()[0]})")
+    check(times(met + result, 0.0125) == {"0.0125": None},
+          "the accuracy stop needs a timed report")
+    check(times(report + later + result, 0.0125) == {"0.0125": 0.5} and
+          times(report + later + "SOLVER: stopped (done)\n", 0.0125) == {"0.0125": 0.5},
+          "a missing or unrecognised stop reason keeps the first printed crossing")
+    zero = "running time: 0.000\nExploitable for: 0.000\n"
+    check(times(zero + stopped, 0.0) == {"0.0": 0.0} and times(zero + met, 0.01) == {"0.01": 0.0},
+          "zero elapsed time is valid and an accuracy of zero disables the stop test")
+
     print("[bench runs]")
     # the river reaches 0.2% of the pot: a plain go stops by itself, the answers after it are read
     done = bench.run_one(exe, "river", 2, (0.01, 0.002), 5, 300)

@@ -138,9 +138,10 @@ viewer's HUNL spots built as it builds them by default (Medium: `smart_rivers pr
 sqrt_flop_opening`), the tree and solve its users get.
 
 Reading the numbers:
-- Times are to the first report at or below the target, so `set_info_freq` (default 5) bounds how far
-  past it a run can go. Exploitability is only computed when the solver reports, and that costs a
-  best-response pass, so comparisons are only valid at the same `--info-freq`.
+- The tightest positive target uses the time of the report that stops the solver at full precision
+  (#895). Other targets use the first qualifying printed score, rounded to three decimals.
+  Exploitability is only computed when the solver reports, and that costs a best-response pass.
+  Compare runs at the same `--info-freq` (default 5).
 - Peak RSS is sampled from `ps`, which can under-report on trees that finish in well under a second.
 - Absolute times are machine-relative; only before/after on the same machine means anything.
 - `bench/results.md` has an empty Pio column for the maintainer to fill from a licensed PioSOLVER on

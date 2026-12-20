@@ -3,9 +3,9 @@
 
 The metric is time-to-accuracy, not iterations per second: a faster iteration that
 converges more slowly is not an improvement. Each tree is solved once per thread mode with
-the accuracy target set to the tightest value, and the periodic SOLVER blocks are parsed to
-find when every target was first crossed. One run therefore yields all three targets, which
-is both faster and more consistent than re-solving per target.
+the accuracy target set to the tightest value. The solver checks that target at full precision.
+For other targets we use the first qualifying score printed in the periodic SOLVER blocks.
+One run therefore yields all three targets.
 
 Usage:
     python3 bench/run.py                        # all trees, 1 thread and all threads
@@ -223,6 +223,26 @@ def parse_results(out: str) -> tuple[list[tuple[float, float]], float]:
     return progress, progress[-1][1] if progress else float("nan")
 
 
+def target_times(out: str, progress: list[tuple[float, float]], targets: tuple[float, ...],
+                 pot: float) -> dict[str, float | None]:
+    """Use the solver's stop decision for the target it actually checks (#895)."""
+    tightest = min(targets)
+    stop = re.search(r"^SOLVER: stopped \((.+)\)$", out, re.M)
+    reason = stop[1] if stop and tightest > 0 else ""
+    reached = {}
+    for t in sorted(targets, reverse=True):
+        hit = next((sec for sec, e in progress if e <= t * pot), None)
+        # Scores print to three decimals. They can appear to qualify early or
+        # round above even a looser target on the last report.
+        if reason == "required accuracy reached" and (t == tightest or hit is None):
+            hit = progress[-1][0] if progress else None
+        elif t == tightest and (reason in ("requested", "timeout reached", "out of memory")
+                                or reason.startswith("error:")):
+            hit = None
+        reached[str(t)] = hit
+    return reached
+
+
 def starting_pot(script: str) -> float:
     """Pot at the root build, including --pre-build overrides but excluding later schematic trees."""
     pot = [0.0, 0.0, 0.0]
@@ -263,13 +283,6 @@ def run_one(exe: str, name: str, threads: int, targets: tuple[float, ...],
     m = re.findall(r"^(\d+)$", out, re.M)
     iters = int(m[-1]) if m else 0
 
-    # First report at or below each target.
-    pot = starting_pot(script)
-    reached: dict[str, float | None] = {}
-    for t in sorted(targets, reverse=True):
-        hit = next((sec for sec, e in progress if e <= t * pot), None)
-        reached[f"{t}"] = hit
-
     return {
         "tree": name,
         "threads": threads,
@@ -278,7 +291,7 @@ def run_one(exe: str, name: str, threads: int, targets: tuple[float, ...],
         "device_reports": re.findall(r"^SOLVER: device (.+)$", out, re.M),
         "final_exploitability": final,
         "peak_rss_mb": round(rss.get("peak_rss", 0) / 2**20, 1),
-        "reached": reached,
+        "reached": target_times(out, progress, targets, starting_pot(script)),
         "extra": list(extra),
         "pre": list(pre),
         "error": next((l for l in out.splitlines() if l.startswith("ERROR")), None),
@@ -294,8 +307,9 @@ def markdown(rows: list[dict], targets: tuple[float, ...], meta: dict) -> str:
            f"- compiler: {meta['compiler']}",
            f"- solver: {meta['version']}",
            f"- targets are exploitability as a fraction of the starting pot",
-           f"- times are seconds to the first report at or below the target; "
-           f"`set_info_freq {meta['info_freq']}` bounds the overshoot",
+           "- times are seconds to the report that meets the target. The solver checks the tightest "
+           "positive target at full precision. Other milestones use the first qualifying printed score.",
+           f"- `set_info_freq {meta['info_freq']}` controls the number of iterations between reports",
            f"- the Pio column is for the maintainer to fill from a licensed PioSOLVER on the "
            f"same trees (black-box, via `tests/pio_compare`)",
            f"- \"not reached\" means the run hit the `--max-seconds {meta.get('max_seconds', '')}` "
@@ -389,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 best = r["reached"].get(f"{min(targets)}")
                 print(f" {r['wall_seconds']}s wall, {r['iterations']} iters, "
-                      f"tightest target {'%.2fs' % best if best else 'not reached'}")
+                      f"tightest target {'%.2fs' % best if best is not None else 'not reached'}")
 
     table = markdown(rows, targets, meta)
     if args.out:

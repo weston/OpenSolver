@@ -42,23 +42,41 @@ def pick(weights, rng):
     return max(i for i, w in enumerate(weights) if w > 0)
 
 
+@lru_cache(maxsize=2)
+def _hole_cards(order):
+    """Only the cards are fixed across deals. The board and both ranges can change."""
+    return tuple(tuple(cards(combo)) for combo in order)
+
+
+@lru_cache(maxsize=2)
+def _hand_classes(order):
+    return tuple(vsrv.combo_class(combo) for combo in order)
+
+
+def _unblocked(combos, weights, blocked):
+    return [w if w and a not in blocked and b not in blocked else 0 for (a, b), w in zip(combos, weights)]
+
+
 def hand_weights(order, own, other, board):
     blocked = set(board)
-    combos = [set(cards(c)) for c in order]
-    other = [w if w and not combo & blocked else 0 for combo, w in zip(combos, other)]
+    combos = _hole_cards(tuple(order))
+    other = _unblocked(combos, other, blocked)
     total = sum(other)
-    by_card = {c: 0.0 for c in DECK}
-    for combo, weight in zip(combos, other):
-        for c in combo:
-            by_card[c] += weight
-    return [w * max(0, total - sum(by_card[c] for c in combo) + other[i]) if w and not combo & blocked else 0
-            for i, (combo, w) in enumerate(zip(combos, own))]
+    by_card = dict.fromkeys(DECK, 0.0)
+    for (a, b), weight in zip(combos, other):
+        if weight:
+            by_card[a] += weight
+            by_card[b] += weight
+    return [w * max(0, total - (by_card[a] + by_card[b]) + other[i])
+            if w and a not in blocked and b not in blocked else 0
+            for i, ((a, b), w) in enumerate(zip(combos, own))]
 
 
 def deal_hands(order, ranges, board, rng):
     oop = pick(hand_weights(order, ranges[0], ranges[1], board), rng)
-    blocked = set(board) | set(cards(order[oop]))
-    ip = pick([w if w and not set(cards(combo)) & blocked else 0 for combo, w in zip(order, ranges[1])], rng)
+    combos = _hole_cards(tuple(order))
+    blocked = set(board).union(combos[oop])
+    ip = pick(_unblocked(combos, ranges[1], blocked), rng)
     return [oop, ip]
 
 
@@ -66,7 +84,8 @@ def practice_hands(solver, node, order, hero, count, rng, weights):
     if count == 1:
         return [hero]
     board = set(cards(node["board"]))
-    properties = [(vsrv.combo_class(c),) for c in order]
+    hand_classes = _hand_classes(tuple(order))
+    properties = hand_classes
     if len(board) >= 3:
         rows = solver.cmd("show_categories " + "".join(cards(node["board"]))).splitlines()
         properties = list(zip(*(row.split() for row in rows[:2])))
@@ -74,12 +93,12 @@ def practice_hands(solver, node, order, hero, count, rng, weights):
             raise vsrv.SolverError("invalid hand categories")
     selected = [hero]
     while len(selected) < count:
-        classes = {vsrv.combo_class(order[i]) for i in selected}
+        classes = {hand_classes[i] for i in selected}
         used_properties = {properties[i] for i in selected}
         candidates = [i for i, w in enumerate(weights) if w > 0 and i not in selected]
         if not candidates:
             break
-        new_classes = [i for i in candidates if vsrv.combo_class(order[i]) not in classes]
+        new_classes = [i for i in candidates if hand_classes[i] not in classes]
         varied = [i for i in new_classes if properties[i] not in used_properties]
         candidates = varied or new_classes or candidates
         selected.append(candidates[pick([weights[i] for i in candidates], rng)])

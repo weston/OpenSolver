@@ -1050,7 +1050,9 @@ class DrillTest(unittest.TestCase):
         self.assertEqual(drill.jobs.run_job(self.queue, job, SOLVER, 1, log=lambda _: None), "done")
         with open(job["out"], "rb") as f:
             before = f.read()
-        preview = self.request("preview", {"source": "saved", "batch": "saved", "node": "r:0:c:c:?"})
+        with patch.object(vsrv, "Solver", wraps=vsrv.Solver) as reader:
+            preview = self.request("preview", {"source": "saved", "batch": "saved", "node": "r:0:c:c:?"})
+        reader.assert_called_once_with(SOLVER, discover_devices=False)
         self.assertTrue(all(c["id"].startswith("r:0:c:c:?:") for c in preview["choices"]))
         state = self.begin(source="saved", batch="saved", mode="node", node="r:0:c:c:?")
         self.assertEqual(len(drill.cards(state["hand"]["node"]["board"])), 5)
@@ -1084,7 +1086,9 @@ class DrillTest(unittest.TestCase):
         simulations = self.request("reviews", {"session": session})["simulations"]
         self.assertEqual((simulations[0]["oop"], simulations[0]["ip"]), (5, 5))
         for seat in ("OOP", "IP"):
-            self.request("open-locks", {"session": session, "simulation": job["out"], "seat": seat})
+            with patch.object(vsrv, "Solver", wraps=vsrv.Solver) as reader:
+                self.request("open-locks", {"session": session, "simulation": job["out"], "seat": seat})
+            reader.assert_called_once_with(SOLVER, discover_devices=False)
             self.assertEqual(self.solver.state()["drill_variant"]["hero"], seat)
             self.assertFalse(self.solver.loaded_file)
             node = expected[seat][0]["node"]

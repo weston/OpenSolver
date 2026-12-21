@@ -814,7 +814,7 @@ class DrillService:
                  if j["status"] == "done" and os.path.isfile(j["out"])] if self.saved_queue else []
         if not saves:
             raise vsrv.SolverError("this batch has no finished simulations")
-        solver = vsrv.Solver(self.solver_exe)
+        solver = vsrv.Solver(self.solver_exe, discover_devices=False)
         try:
             solver.cmd(f'load_tree "{vsrv.safe_path(saves[0]["out"])}"', timeout=3600)
             stack = float(solver.cmd("show_effective_stack").strip())

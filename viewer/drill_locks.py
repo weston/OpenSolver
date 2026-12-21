@@ -17,7 +17,7 @@ def open_locked_simulation(main, sessions, solver_exe, body):
     temp = tempfile.TemporaryDirectory(prefix="wsolver-drill-locks-")
     path = os.path.join(temp.name, "locked.cfr")
     try:
-        solver = vsrv.Solver(solver_exe)
+        solver = vsrv.Solver(solver_exe, discover_devices=False)
         try:
             solver.cmd(f'load_tree "{vsrv.safe_path(simulation)}" full', timeout=3600)
             solver.tree_present = True

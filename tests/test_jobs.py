@@ -9,7 +9,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -236,6 +237,21 @@ def unit():
               f"4 processes adding at once: distinct ids ({len(js)} jobs; {[o[-200:] for o in outs if o]})")
 
 
+@contextmanager
+def solver_commands():
+    """Record the commands sent by all jobs or readers started in this block."""
+    import server as vserver
+    commands = []
+
+    class RecordingSolver(vserver.Solver):
+        def send_raw(self, line):
+            commands.append(line.partition(" ")[0])
+            return super().send_raw(line)
+
+    with patch.object(vserver, "Solver", RecordingSolver):
+        yield commands
+
+
 def integration(solver):
     print("[run]")
     with tempfile.TemporaryDirectory() as td:
@@ -250,8 +266,11 @@ def integration(solver):
                 rc = jobs.main(["--queue", qdir] + list(a))
             return rc, buf.getvalue()
 
-        rc, out = cli("add", "srp", tree, "--flops", "Kh9h4h,As7d2c,Qs8c3d", "--max-iters", "30",
-                      "--solver", solver)
+        with solver_commands() as commands:
+            rc, out = cli("add", "srp", tree, "--flops", "Kh9h4h,As7d2c,Qs8c3d", "--max-iters", "30",
+                          "--solver", solver)
+        check("estimate_schematic_tree" in commands and "list_algorithms" not in commands,
+              "batch validation skips device discovery")
         check(rc == 0 and "queued 3 jobs" in out and "ignoring 3 run command" in out and "tree OK on Kh9h4h" in out,
               out.strip())
         badtree = os.path.join(td, "bad.txt")
@@ -260,7 +279,9 @@ def integration(solver):
         rc, out = cli("add", "nope", badtree, "--flops", "Kh9h4h", "--solver", solver)
         check(rc == 2 and not os.path.exists(os.path.join(qdir, "batches", "nope.json")),
               "add rejects a tree that does not build")
-        rc, out = cli("run", "00002", "--solver", solver, "--threads", "2")
+        with solver_commands() as commands:
+            rc, out = cli("run", "00002", "--solver", solver, "--threads", "2")
+        check("list_algorithms" in commands and "go" in commands, "actual solves still discover devices")
         check(rc == 0 and "1 done" in out, "run one job by id")
         q = jobs.Queue(qdir)
         st = [j["status"] for j in q.jobs()]
@@ -350,7 +371,9 @@ def integration(solver):
         j = q.job("00001")
         before = j["result"].pop("root")
         q.save(j)
-        rep2 = jobs.report(q, "srp", solver)
+        with solver_commands() as commands:
+            rep2 = jobs.report(q, "srp", solver)
+        check("load_tree" in commands and "list_algorithms" not in commands, "root summaries skip device discovery")
         got = q.job("00001")["result"].get("root")
         check(got and got["actions"] == before["actions"] and
               max(abs(a - b) for a, b in zip(got["freqs"], before["freqs"])) < 1e-3,
@@ -406,7 +429,10 @@ def integration(solver):
               "line parsing: node ids, spaces/commas, a card means every card")
         root = jobs.report(q, "srp", solver)
         check(raises(jobs.line_report, q, "srp", "b50", None), "a line report needs the solver (it reads the saves)")
-        lr = jobs.line_report(q, "srp", "r:0:b50", solver)
+        with solver_commands() as commands:
+            lr = jobs.line_report(q, "srp", "r:0:b50", solver)
+        check(commands.count("load_tree") == 3 and "list_algorithms" not in commands,
+              "each line report reader skips device discovery")
         check(lr["player"] == "IP" and lr["facing"] == 50 and lr["labels"] == ["raise 100 (25%)", "call", "fold"], f"facing a bet: fold, call, raise ({lr['labels']})")
         check(len(lr["rows"]) == 3 and all(abs(sum(x["freqs"]) - 1) < 1e-4 and x["cards"] is None for x in lr["rows"]),
               "one row per flop, frequencies sum to 1")
@@ -499,7 +525,10 @@ def integration(solver):
               f"--hands writes PioViewer's handsEV layout ({rc}, {hl[:3]})")
         print("[report: per-combo Full files (#346)]")
         pre = os.path.join(td, "rep")
-        rc, out = cli("report", "srp", "--full", pre, "--solver", solver)
+        with solver_commands() as commands:
+            rc, out = cli("report", "srp", "--full", pre, "--solver", solver)
+        check(commands.count("load_tree") == 3 and "list_algorithms" not in commands,
+              "each full export reader skips device discovery")
         with open(pre + "_OOP_Full.csv") as f:
             fo = list(csv.reader(f))
         with open(pre + "_IP_Full.csv") as f:

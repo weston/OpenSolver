@@ -846,7 +846,7 @@ def report(q: Queue, name: str, solver_exe: str | None = None) -> dict:
             import server as vserver
             s = None
             try:
-                s = vserver.Solver(solver_exe)
+                s = vserver.Solver(solver_exe, discover_devices=False)
                 s.cmd(f'load_tree "{j["out"]}"', timeout=3600)
                 r["root"] = root_summary(s)
             except (vserver.SolverError, OSError, ValueError, IndexError) as e:
@@ -955,7 +955,7 @@ def line_report(q: Queue, name: str, line: str, solver_exe: str | None, progress
             try:
                 if not os.path.isfile(j["out"]):
                     raise OSError(f"save not found: {j['out']}")
-                s = vserver.Solver(solver_exe)
+                s = vserver.Solver(solver_exe, discover_devices=False)
                 s.cmd(f'load_tree "{j["out"]}"', timeout=3600)
                 res = line_result(s, steps)
                 cache = True
@@ -1097,7 +1097,7 @@ def write_full(q: Queue, name: str, line: str, solver_exe: str, prefix: str, pro
                 progress(i, len(js), j["board"])
             s = None
             try:
-                s = vserver.Solver(solver_exe)
+                s = vserver.Solver(solver_exe, discover_devices=False)
                 s.cmd(f'load_tree "{j["out"]}"', timeout=3600)
                 order = vserver.hand_order(s)
                 buf = {"OOP": [], "IP": []}  # this job's rows: written only once all its nodes are read
@@ -1232,7 +1232,7 @@ def check_tree(solver_exe: str, setup: list[str], board: str, smart_tree: bool |
     estimate_schematic_tree expands every line, so a bad tree fails here at `add` instead of failing
     every job of the batch."""
     import server as vserver
-    s = vserver.Solver(solver_exe)
+    s = vserver.Solver(solver_exe, discover_devices=False)
     try:
         s.cmds(setup)
         s.cmd(f"set_board {board}")

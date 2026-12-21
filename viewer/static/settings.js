@@ -34,7 +34,7 @@ export function updateDevice(st) {
   benchButtons();
 }
 
-const megabytes = (mb) => (mb == null ? "—" : mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : Math.round(mb) + " MB");
+const megabytes = (mb) => (mb == null ? "—" : mb < 1 ? "<1 MB" : mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : Math.round(mb) + " MB");
 
 // What Auto picked for the tree built last, and why (#569).
 function autoChoice(st) {
@@ -55,9 +55,15 @@ function autoChoice(st) {
     }
     else if (c && st.tree) {
       const size = c.megabytes != null ? ` (${megabytes(c.megabytes)})` : "";
-      const by = c.speedup != null && c.device === "gpu" ? `, about ${c.speedup.toFixed(2)}× faster`
-        : c.speedup != null && c.speedup < 1 ? `, about ${(1 / c.speedup).toFixed(2)}× faster` : "";
-      text = `For this tree${size} Auto chose the ${deviceName(c.device)}${by}: ${c.why}.`;
+      const river = c.megabytes === 0 && benchShown.results?.find((r) => r.megabytes === 0);
+      text = `For this tree${size} Auto chose the ${deviceName(c.device)}`;
+      if (river && river.cpu != null && river.gpu != null) {
+        text += `. On the benchmark river the CPU took ${seconds(river.cpu)} and the GPU took ${seconds(river.gpu)}.`;
+      } else {
+        const by = c.speedup != null && c.device === "gpu" ? `, about ${c.speedup.toFixed(2)}× faster`
+          : c.speedup > 0 && c.speedup < 1 ? `, about ${(1 / c.speedup).toFixed(2)}× faster` : "";
+        text += `${by}: ${c.why}.`;
+      }
       if (c.device === "gpu" && st.active_device === "cpu") text += " It does not fit the GPU's memory, so it solves on the CPU.";
       // a flop tree the GPU cannot take alone solves on both (the solver's device message says why)
       if (c.device === "gpu" && st.active_device === "hybrid") text += " It does not fit the GPU alone, so the CPU takes part of it.";
@@ -87,10 +93,15 @@ function fastest(r, hybrid) {
   if (ds.some((d) => time[d] == null)) return "…";
   ds.sort((a, b) => time[a] - time[b]);
   const [best, next] = ds;
-  if (time[next] < 1.05 * time[best]) return "about even";
-  return `${best === "hybrid" ? "Both" : deviceName(best)} ${(time[next] / time[best]).toFixed(2)}×`;
+  if (time[next] <= 1.05 * time[best]) return "about even";
+  const label = best === "hybrid" ? "Both" : deviceName(best);
+  return time[best] === 0 ? label : `${label} ${(time[next] / time[best]).toFixed(2)}×`;
 }
-const seconds = (s) => (s == null ? "—" : s >= 90 ? "90 s or more" : s >= 10 ? s.toFixed(1) + " s" : s.toFixed(2) + " s");
+function seconds(s) {
+  if (s == null) return "—";
+  if (s < 1) return s < 0.001 ? "<1 ms" : Math.round(s * 1000) + " ms";
+  return s >= 90 ? "90 s or more" : s >= 10 ? s.toFixed(1) + " s" : s.toFixed(2) + " s";
+}
 
 function benchButtons() {
   $("bench-start").disabled = benchRunning || mainSolving;

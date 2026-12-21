@@ -19,7 +19,7 @@ is the solver's own estimate of its 32-bit storage, the same figure the Auto dev
 build. The profile is saved, so it outlives the viewer.
 
 Where the solver can solve a flop tree on the CPU and GPU together (v4_hybrid, #582), each flop tree is
-timed that way too, between the GPU and the CPU; they would solve the turn tree on the CPU alone, so
+timed that way too, between the GPU and the CPU. Turn and river trees use the CPU alone then, so
 the CPU's time stands for theirs there. Auto then picks the fastest of the three for each flop tree.
 A profile from before they were timed sends every flop tree to them, as Auto did then.
 
@@ -41,14 +41,15 @@ import server as vsrv
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIGS = os.path.join(HERE, "defaults", "configs")
 
-# (label, saved Build config, changes to it, target as a fraction of the starting pot), smallest first:
-# about 46 MB, 450 MB, 2.6 GB and 7.3 GB of 32-bit storage with Smart tree building on Medium.
+# (label, saved Build config, changes to it, target as a fraction of the starting pot).
+# Keep the turn first for GPU warmup. The river measures trees below the first whole MB.
 TREES = (
     ("Turn, 3-bet pot", "HUNL 3BP", {"turn_card": True}, 0.01),
     ("Flop, 4-bet pot", "HUNL 4BP", {}, 0.01),
     ("Flop, 3-bet pot", "HUNL 3BP", {}, 0.01),
     ("Flop, single-raised pot", "HUNL SRP",
      {"turn_bet": "75", "turn_bet_ip": "75", "turn_raise": "2e", "turn_raise_ip": "2e"}, 0.02),
+    ("River, 3-bet pot", "HUNL 3BP", {"board": "AhKd3c7s2d"}, 0.003),
 )
 SMART = True          # Medium: the viewer's default
 MAX_SECONDS = 90      # per solve: one that takes longer on a device counts as this long there
@@ -74,8 +75,7 @@ def is_flop(config):
 
 
 def device_seconds(row, device):
-    """A tree's seconds on a device; the CPU and GPU together solve a turn tree, or one the GPU part could
-    not take, on the CPU (row["hybrid_note"]), so the CPU's time is theirs."""
+    """The CPU's time also counts for hybrid on turns, rivers and trees the GPU part could not take."""
     if device == "hybrid" and row.get("hybrid") is None and row.get("hybrid_note"):
         return row.get("cpu")
     return row.get(device)
@@ -97,8 +97,10 @@ def recommend(results, current):
     totals = {d: sum(device_seconds(r, d) for r in done) for d in devices}
     ranked = sorted(devices, key=lambda d: totals[d])
     best = totals[ranked[0]]
+    if best == 0:  # below the timer's resolution across all comparable trees
+        return None
     tied = [d for d in ranked if totals[d] <= CLOSE_RATIO * best]
-    out = {d: round(totals[d], 2) if d in totals else None for d in ("cpu", "gpu", "hybrid")}
+    out = {d: round(totals[d], 3) if d in totals else None for d in ("cpu", "gpu", "hybrid")}
     if len(tied) > 1:
         # about the same: keep the device in use, or the CPU (no setup, every tree) under Auto
         device = current if current in tied else "cpu" if "cpu" in tied else ranked[0]
@@ -129,7 +131,8 @@ def predict(results, megabytes, limit_mb=None, hybrid=False):
     speedup is how many times faster than the CPU the device picked should be (for the CPU: the next
     fastest device's, below 1).
 
-    The GPU's speed-up is interpolated by size (_interpolate). A tree at least as large as one the GPU
+    The river measurement applies only to estimates of 0 MB (under 1 MB). For larger trees and
+    older profiles, interpolate by size (_interpolate). A tree at least as large as one the GPU
     could not take goes to the CPU, as does any tree larger than `limit_mb` (the largest the GPU takes,
     from the solver's show_gpu) and any tree when nothing was timed on both. Ties (within 5%) go to the
     CPU, which needs no setup and takes every tree.
@@ -164,6 +167,20 @@ def _predict_gpu(results, megabytes, limit_mb):
     if limit_mb and megabytes and megabytes > limit_mb:
         return {"device": "cpu", "speedup": None,
                 "why": f"it is too large for the GPU's memory (up to {limit_mb / 1000:.1f} GB)"}
+    # The solver rounds down to whole MB. Keep the river out of the log scale,
+    # including its fallback if the GPU could not solve it.
+    if megabytes == 0:
+        for r in results:
+            if r.get("megabytes") != 0:
+                continue
+            if r.get("gpu_note"):
+                return {"device": "cpu", "speedup": None, "why": "the GPU could not solve the benchmark river"}
+            cpu, gpu = r.get("cpu"), r.get("gpu")
+            if cpu is not None and gpu is not None:
+                if cpu == 0 or gpu == 0:
+                    device = "cpu" if cpu <= gpu else "gpu"
+                    return {"device": device, "speedup": None, "why": f"the {device.upper()} took under 1 ms here"}
+                return _gpu_choice(cpu / gpu)
     timed = sorted((r for r in results if r.get("cpu") and r.get("gpu") and r.get("megabytes")),
                    key=lambda r: r["megabytes"])
     unfit = [r["megabytes"] for r in results if r.get("gpu_note") and r.get("megabytes")]
@@ -171,7 +188,10 @@ def _predict_gpu(results, megabytes, limit_mb):
         return {"device": "cpu", "speedup": None, "why": "the CPU and GPU have not been measured here yet"}
     if unfit and megabytes >= min(unfit):
         return {"device": "cpu", "speedup": None, "why": "it is too large for the GPU's memory"}
-    speedup = _interpolate(timed, megabytes, "gpu")
+    return _gpu_choice(_interpolate(timed, megabytes, "gpu"))
+
+
+def _gpu_choice(speedup):
     if speedup > CLOSE_RATIO:
         return {"device": "gpu", "speedup": round(speedup, 2), "why": "the GPU is faster on trees this size here"}
     if speedup < 1 / CLOSE_RATIO:

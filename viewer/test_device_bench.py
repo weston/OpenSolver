@@ -298,6 +298,173 @@ class TimingTest(unittest.TestCase):
         self.assertEqual(self.commands[-2:], ["stop", "wait_for_solver"])
 
 
+class InterruptionTest(unittest.TestCase):
+    """A real benchmark worker with a controllable build, also on CPU-only hosts."""
+
+    def setUp(self):
+        self.main = Mock(devices=["cpu", "gpu"], hybrid=False, device="auto", gpu_name="Test",
+                         gpu_algorithm="v4_gpu", starts=0, solving=False, progress_cv=threading.Condition())
+        self.main.state.return_value = {"solving": False}
+        self.building = threading.Event()
+        self.stopped = threading.Event()
+        self.side = Mock()
+        self.side.proc.kill.side_effect = self.stopped.set
+        self.closing = []
+        self.side.proc.wait.side_effect = lambda **kw: self.closing.append(self.b.state()["running"])
+        self.side.cmd.side_effect = self.command
+        self.b = vbench.DeviceBenchmark(self.main, lambda exe: self.side, SOLVER, SMALL_TREES)
+        self.b.on_profile = Mock()
+        self.b._save = Mock()
+        self.addCleanup(self.stopped.set)
+
+    def command(self, line, **kw):
+        if line.startswith("estimate_schematic_tree"):
+            return "estimated tree size (v4_large): 17 MB"
+        if line.startswith("build_tree"):
+            self.building.set()
+            if not self.stopped.wait(5):
+                raise AssertionError("the blocked build did not stop")
+            raise vsrv.SolverError("solver exited")
+
+    def run_to_build(self, automatic):
+        self.b.start(automatic=automatic)
+        self.assertTrue(self.building.wait(5))
+
+    def short_solve(self):
+        # Main's started and stopped messages both arrive before the monitor can take its lock.
+        with self.main.progress_cv:
+            self.main.starts += 1
+            self.main.progress_cv.notify_all()
+
+    def finish(self):
+        self.b.thread.join(5)
+        self.assertFalse(self.b.thread.is_alive())
+        self.assertIsNone(self.b.bench)
+        self.side.proc.wait.assert_called_once()
+        self.assertEqual(self.closing, [True])
+        self.side.proc.stdin.close.assert_called_once()
+        self.side.proc.stdout.close.assert_called_once()
+        return self.b.state()
+
+    def test_short_solve_during_a_build_retries_automatic(self):
+        self.run_to_build(True)
+        self.short_solve()
+        st = self.finish()
+        self.assertTrue(st["waiting"])
+        self.assertIsNone(st["error"])
+        self.assertFalse(st["profiled"])
+        self.assertEqual(st["results"], [])
+        self.b._save.assert_not_called()
+        self.b.on_profile.assert_not_called()
+
+        # The next idle run must be able to publish, even with the same benchmark object.
+        self.closing.clear()
+        self.side.reset_mock()
+        self.b._measure = lambda bench: []
+        self.b.start(automatic=True)
+        st = self.finish()
+        self.assertFalse(st["waiting"])
+        self.assertTrue(st["profiled"])
+        self.b._save.assert_called_once()
+        self.b.on_profile.assert_called_once_with()
+
+    def test_long_build_stops_waiting_when_the_foreground_finishes(self):
+        self.run_to_build(True)
+        with self.b.mu:
+            self.b._build_start -= vbench.POLL_SECONDS
+        seen = []
+
+        def end_solve(predicate, timeout):
+            # Evaluate the condition on either side of the last foreground event, without a timer.
+            seen.append((timeout, predicate()))
+            self.main.solving = False
+            seen.append(predicate())
+            return seen[-1]
+
+        cv = self.main.progress_cv
+        with patch.object(cv, "wait_for", end_solve):
+            with cv:
+                self.main.solving = True
+                self.main.starts += 1
+                cv.notify_all()
+            st = self.finish()
+        self.assertEqual(seen, [(vbench.POLL_SECONDS, False), True])
+        self.assertTrue(st["waiting"])
+        self.b._save.assert_not_called()
+
+    def test_other_solve_during_a_manual_build_keeps_the_old_profile(self):
+        busy = threading.Event()
+        self.b.others.append(busy.is_set)
+        previous = {"results": [], "gpu_name": "Test", "finished": 1}
+        self.b.profile = previous
+        self.run_to_build(False)
+        busy.set()  # no notification on the main solver
+        st = self.finish()
+        self.assertIn("a solve started", st["error"])
+        self.assertFalse(st["waiting"])
+        self.assertIs(self.b.profile, previous)
+        self.b._save.assert_not_called()
+
+    def test_last_result_races_with_a_short_solve(self):
+        def final_result(bench):
+            self.short_solve()
+            return []
+
+        self.b._measure = final_result
+        self.b.start(automatic=True)
+        st = self.finish()
+        self.assertTrue(st["waiting"])
+        self.b._save.assert_not_called()
+        self.b.on_profile.assert_not_called()
+
+    def test_queued_solve_at_the_last_result(self):
+        busy = threading.Event()
+        self.b.others.append(busy.is_set)
+
+        def final_result(bench):
+            busy.set()  # a queued job does not notify main.progress_cv
+            return []
+
+        self.b._measure = final_result
+        self.b.start(automatic=True)
+        st = self.finish()
+        self.assertTrue(st["waiting"])
+        self.assertFalse(st["profiled"])
+        self.b._save.assert_not_called()
+        self.b.on_profile.assert_not_called()
+
+    def test_build_returning_after_interruption_never_launches_a_solve(self):
+        def finish_soon(line, **kw):
+            if not line.startswith("build_tree"):
+                return self.command(line, **kw)
+            self.short_solve()
+            if not self.b._interrupted.wait(5):
+                raise AssertionError("the short solve was missed")
+            return "build_tree ok!"
+
+        self.side.cmd.side_effect = finish_soon
+        self.b.start(automatic=True)
+        st = self.finish()
+        self.assertTrue(st["waiting"])
+        self.assertFalse(any(call.args[0].startswith("go") for call in self.side.cmd.call_args_list))
+
+    def test_cancel_during_build_is_not_an_automatic_retry(self):
+        self.run_to_build(True)
+        self.b.cancel()
+        st = self.finish()
+        self.assertEqual(st["error"], "cancelled")
+        self.assertFalse(st["waiting"])
+        self.b._save.assert_not_called()
+
+    def test_benchmark_error_still_reported_and_worker_closed(self):
+        self.side.cmd.side_effect = vsrv.SolverError("could not estimate")
+        self.b.start(automatic=True)
+        st = self.finish()
+        self.assertEqual(st["error"], "could not estimate")
+        self.assertFalse(st["waiting"])
+        self.b._save.assert_not_called()
+
+
 class BenchmarkTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -305,10 +472,7 @@ class BenchmarkTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        try:
-            cls.main.proc.kill()
-        except Exception:
-            pass
+        vbench.jobs.close_solver(cls.main)
 
     def bench(self, trees=SMALL_TREES, profile_path=None):
         return vbench.DeviceBenchmark(self.main, vsrv.Solver, SOLVER, trees, profile_path)

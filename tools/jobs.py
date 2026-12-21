@@ -48,7 +48,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -828,10 +828,47 @@ def group_rows(rows: list, by: str, n_actions: int) -> list:
     return out
 
 
+class _ReportReader:
+    """One solver per report, started only if a save needs reading (#901)."""
+
+    def __init__(self, exe: str | None):
+        self.exe = exe
+        self.solver = None
+
+    def close(self):
+        if self.solver is not None:
+            close_solver(self.solver)
+            self.solver = None
+
+    @contextmanager
+    def open(self, path: str):
+        import server as vserver
+        if self.solver is not None and (self.solver.dead or self.solver.proc.poll() is not None):
+            self.close()
+        if self.solver is None:
+            self.solver = vserver.Solver(self.exe, discover_devices=False)
+        try:
+            self.solver.cmd(f'load_tree "{path}"', timeout=3600)
+            yield self.solver
+        except BaseException:
+            self.close()  # a failed read can leave a partial tree or an outstanding response
+            raise
+        # Drop the tree and its file before the next progress callback or load.
+        try:
+            self.solver.cmd("free_tree")
+        except (vserver.SolverError, OSError, ValueError):
+            self.close()  # keep the completed result even if the reader cannot be reused
+
+
 def report(q: Queue, name: str, solver_exe: str | None = None) -> dict:
     """Per-flop root strategy, EVs and exploitability of a batch, plus the weighted average.
 
     Done jobs from before root summaries were recorded are read from their saves (needs solver_exe)."""
+    with closing(_ReportReader(solver_exe)) as reader:
+        return _root_report(q, name, reader)
+
+
+def _root_report(q: Queue, name: str, reader: _ReportReader) -> dict:
     b = q.batch(name)
     pot = start_pot(b["setup"])
     rows, actions, player = [], None, None
@@ -842,18 +879,13 @@ def report(q: Queue, name: str, solver_exe: str | None = None) -> dict:
         # read once: a summary ({} when the root has nothing to show) or the reason it failed is kept
         # summaries from before #323 have no matchup mass (their freqs were reach-weighted): re-read
         stale = "root" not in r or (r["root"] and "mass" not in r["root"])
-        if stale and "root_error" not in r and solver_exe and os.path.isfile(j["out"]):
+        if stale and "root_error" not in r and reader.exe and os.path.isfile(j["out"]):
             import server as vserver
-            s = None
             try:
-                s = vserver.Solver(solver_exe, discover_devices=False)
-                s.cmd(f'load_tree "{j["out"]}"', timeout=3600)
-                r["root"] = root_summary(s)
+                with reader.open(j["out"]) as s:
+                    r["root"] = root_summary(s)
             except (vserver.SolverError, OSError, ValueError, IndexError) as e:
                 r["root_error"] = str(e)[:500]
-            finally:
-                if s is not None:
-                    close_solver(s)
             # the load can take minutes: write it only to the same finished job (not one removed or
             # retried meanwhile), and as the job is now
             fin = j.get("finished")
@@ -925,10 +957,15 @@ def line_report(q: Queue, name: str, line: str, solver_exe: str | None, progress
     `skip` ({job id: message}) leaves those uncached jobs unread, as rows with that error; `failures`
     (a dict) collects {job id: message} for the saves that couldn't be read (#352: the viewer's
     background task reads, the request that follows doesn't)."""
-    import server as vserver
     steps = parse_line(line)
     if not steps and not root:
         return report(q, name, solver_exe)
+    with closing(_ReportReader(solver_exe)) as reader:
+        return _line_report(q, name, steps, reader, progress, skip, failures)
+
+
+def _line_report(q: Queue, name: str, steps: list[str], reader: _ReportReader, progress, skip, failures) -> dict:
+    import server as vserver
     key = ":".join(steps)
     b = q.batch(name)
     head = None
@@ -945,19 +982,17 @@ def line_report(q: Queue, name: str, line: str, solver_exe: str | None, progress
         if res is None and skip is not None and j["id"] in skip:
             res = {"error": skip[j["id"]]}
         elif res is None:
-            if not solver_exe:
+            if not reader.exe:
                 raise JobError("a report at a line reads the saves: give --solver")
             if progress:
                 progress(read, to_read, j["board"])
             read += 1
-            s = None
             cache = False  # only results, and lines that don't fit the tree: a failed read may work later
             try:
                 if not os.path.isfile(j["out"]):
                     raise OSError(f"save not found: {j['out']}")
-                s = vserver.Solver(solver_exe, discover_devices=False)
-                s.cmd(f'load_tree "{j["out"]}"', timeout=3600)
-                res = line_result(s, steps)
+                with reader.open(j["out"]) as s:
+                    res = line_result(s, steps)
                 cache = True
             except LineError as e:  # the line doesn't fit this tree
                 res = {"error": str(e)[:500]}
@@ -966,9 +1001,6 @@ def line_report(q: Queue, name: str, line: str, solver_exe: str | None, progress
                 res = {"error": str(e)[:500]}
                 if failures is not None:
                     failures[j["id"]] = res["error"]
-            finally:
-                if s is not None:
-                    close_solver(s)
             if cache:
                 # cache it in the job as it is now, only if it is still the same finished job (not one
                 # removed or retried while the save was read)
@@ -1091,48 +1123,47 @@ def write_full(q: Queue, name: str, line: str, solver_exe: str, prefix: str, pro
     counts = {"OOP": 0, "IP": 0}
     skipped = []
     done = 0
+    reader = _ReportReader(solver_exe)
     try:
         for i, j in enumerate(js):
             if progress:
                 progress(i, len(js), j["board"])
-            s = None
             try:
-                s = vserver.Solver(solver_exe, discover_devices=False)
-                s.cmd(f'load_tree "{j["out"]}"', timeout=3600)
-                order = vserver.hand_order(s)
-                buf = {"OOP": [], "IP": []}  # this job's rows: written only once all its nodes are read
-                for nid, cards in walk_line(s, steps):
-                    node = vserver.parse_node_block(s.cmd(f"show_node {nid}"))
-                    actor = {"OOP_DEC": "OOP", "IP_DEC": "IP"}.get(node["type"])
-                    if actor is None:
-                        raise JobError(f"{nid} is not a decision ({node['type']})")
-                    acts = [_child_step(k["id"]) for k in vserver.parse_children(s.cmd(f"show_children {nid}"))]
-                    potv = [x for x in node["pot"] if x is not None]
-                    pot = sum(potv)
-                    facing = abs(potv[0] - potv[1]) if len(potv) >= 2 else 0
-                    if head is None:
-                        head = {"actor": actor, "actions": acts, "labels": [action_label(a, pot, facing) for a in acts]}
-                    elif acts != head["actions"] or actor != head["actor"]:
-                        continue  # a different decision under one card: left out, as in the line report
-                    board = set(node["board"].split())
-                    strat = [[float(x) for x in l.split()] for l in s.cmd(f"show_strategy {nid}").splitlines() if l.strip()]
-                    # the job's whole board (a batch of turn boards keeps them apart), as PioViewer spaces it
-                    flop = " ".join(j["board"][k:k + 2] for k in range(0, len(j["board"]), 2))
-                    for p in ("OOP", "IP"):
-                        reach = vserver.parse_floats(s.cmd(f"show_range {p} {nid}"), len(order))
-                        ev = vserver.ev_pair(s, p, nid)["ev"]
-                        for h, combo in enumerate(order):
-                            w = reach[h]
-                            if not w or w <= 0 or combo[:2] in board or combo[2:] in board:
-                                continue
-                            v = ev[h]
-                            okv = v is not None and math.isfinite(v)
-                            row = [flop] + cards + [""] * (ncard - len(cards)) + [
-                                combo, round(w, 3), round(100 * v / pot, 4) if okv and pot else ""]
-                            if p == actor:
-                                row += [round(100 * r[h], 2) for r in strat]
-                            row.append(round(v, 4) if okv else "")
-                            buf[p].append(row)
+                with reader.open(j["out"]) as s:
+                    order = vserver.hand_order(s)
+                    buf = {"OOP": [], "IP": []}  # this job's rows: written only once all its nodes are read
+                    for nid, cards in walk_line(s, steps):
+                        node = vserver.parse_node_block(s.cmd(f"show_node {nid}"))
+                        actor = {"OOP_DEC": "OOP", "IP_DEC": "IP"}.get(node["type"])
+                        if actor is None:
+                            raise JobError(f"{nid} is not a decision ({node['type']})")
+                        acts = [_child_step(k["id"]) for k in vserver.parse_children(s.cmd(f"show_children {nid}"))]
+                        potv = [x for x in node["pot"] if x is not None]
+                        pot = sum(potv)
+                        facing = abs(potv[0] - potv[1]) if len(potv) >= 2 else 0
+                        if head is None:
+                            head = {"actor": actor, "actions": acts, "labels": [action_label(a, pot, facing) for a in acts]}
+                        elif acts != head["actions"] or actor != head["actor"]:
+                            continue  # a different decision under one card: left out, as in the line report
+                        board = set(node["board"].split())
+                        strat = [[float(x) for x in l.split()] for l in s.cmd(f"show_strategy {nid}").splitlines() if l.strip()]
+                        # the job's whole board (a batch of turn boards keeps them apart), as PioViewer spaces it
+                        flop = " ".join(j["board"][k:k + 2] for k in range(0, len(j["board"]), 2))
+                        for p in ("OOP", "IP"):
+                            reach = vserver.parse_floats(s.cmd(f"show_range {p} {nid}"), len(order))
+                            ev = vserver.ev_pair(s, p, nid)["ev"]
+                            for h, combo in enumerate(order):
+                                w = reach[h]
+                                if not w or w <= 0 or combo[:2] in board or combo[2:] in board:
+                                    continue
+                                v = ev[h]
+                                okv = v is not None and math.isfinite(v)
+                                row = [flop] + cards + [""] * (ncard - len(cards)) + [
+                                    combo, round(w, 3), round(100 * v / pot, 4) if okv and pot else ""]
+                                if p == actor:
+                                    row += [round(100 * r[h], 2) for r in strat]
+                                row.append(round(v, 4) if okv else "")
+                                buf[p].append(row)
                 if not header_written:
                     _full_header(writers, card_cols, head)
                     header_written = True
@@ -1142,14 +1173,12 @@ def write_full(q: Queue, name: str, line: str, solver_exe: str, prefix: str, pro
                 done += 1
             except (JobError, vserver.SolverError, OSError, ValueError, IndexError) as e:
                 skipped.append({"board": j["board"], "error": str(e)[:300]})
-            finally:
-                if s is not None:
-                    close_solver(s)
         if progress:
             progress(len(js), len(js), None)
         if not header_written:  # every job failed: still a header, without the actions
             _full_header(writers, card_cols, None)
     finally:
+        reader.close()
         for f in files.values():
             f.close()
     return {"rows": counts, "flops": done, "skipped": skipped}

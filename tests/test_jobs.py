@@ -238,18 +238,67 @@ def unit():
 
 
 @contextmanager
-def solver_commands():
+def solver_commands(readers=None):
     """Record the commands sent by all jobs or readers started in this block."""
     import server as vserver
     commands = []
 
     class RecordingSolver(vserver.Solver):
+        def start(self):
+            super().start()
+            if readers is not None:
+                readers.append(self)
+
         def send_raw(self, line):
             commands.append(line.partition(" ")[0])
             return super().send_raw(line)
 
     with patch.object(vserver, "Solver", RecordingSolver):
         yield commands
+
+
+def check_reader(commands, report):
+    reads = [c for c in commands if c in ("set_end_string", "load_tree", "free_tree")]
+    check(reads == ["set_end_string"] + ["load_tree", "free_tree"] * 3 and "list_algorithms" not in commands,
+          f"{report} reuses one reader and releases each tree without device discovery")
+
+
+def interrupted_reports(q, solver, prefix):
+    import server as vserver
+    readers = []
+
+    def stop(done, total, board):
+        if done == 1:
+            check(readers[0].cmd("is_tree_present") == "false", "the callback sees the previous tree freed")
+            raise jobs.JobError("cancelled")
+
+    with solver_commands(readers):
+        check(raises(jobs.write_full, q, "srp", "", solver, prefix, stop), "cancellation reaches the caller")
+    check(len(readers) == 1 and readers[0].proc.poll() is not None, "a cancelled export closes its reader")
+
+    readers.clear()
+
+    def exit_between_boards(done, total, board):
+        if done == 1:
+            jobs.close_solver(readers[0])
+
+    with solver_commands(readers):
+        res = jobs.write_full(q, "srp", "", solver, prefix, exit_between_boards)
+    check(res["flops"] == 3 and not res["skipped"] and len(readers) == 2
+          and all(s.proc.poll() is not None for s in readers), "an exited reader is replaced before the next board")
+
+    readers.clear()
+    cmd = vserver.Solver.cmd
+
+    def refuse_free(s, line, **kw):
+        if line == "free_tree":
+            raise vserver.SolverError("free_tree unsupported")
+        return cmd(s, line, **kw)
+
+    with patch.object(vserver.Solver, "cmd", refuse_free), solver_commands(readers):
+        fallback = jobs.write_full(q, "srp", "", solver, prefix)
+    check(fallback == res and len(readers) == 3 and all(s.proc.poll() is not None for s in readers),
+          "a failed free_tree keeps the rows and falls back to a fresh reader")
 
 
 def integration(solver):
@@ -319,7 +368,9 @@ def integration(solver):
         check(rows[0].endswith("freq_b50,freq_c"), f"export has the root action columns ({rows[0]})")
 
         print("[report]")
-        rep = jobs.report(q, "srp", solver)
+        with solver_commands() as commands:
+            rep = jobs.report(q, "srp", solver)
+        check(not commands, "a cached root report starts no reader")
         check(rep["actions"] == ["b50", "c"] and rep["labels"] == ["bet 50 (50%)", "check"] and rep["player"] == "OOP",
               f"root actions {rep['labels']}")
         check(len(rep["rows"]) == 3 and all(abs(sum(x["freqs"]) - 1) < 1e-4 for x in rep["rows"]),
@@ -367,25 +418,31 @@ def integration(solver):
         q.save(j)
         jobs.report(q, "srp", solver)
         check("mass" in q.job("00003")["result"]["root"], "a summary without a matchup mass is re-read")
-        # a job finished before root summaries existed: the report reads it from the save
-        j = q.job("00001")
-        before = j["result"].pop("root")
-        q.save(j)
+        # jobs finished before root summaries existed: the report reads their saves
+        before = q.job("00001")["result"]["root"]
+        for j in q.jobs("srp"):
+            j["result"].pop("root")
+            q.save(j)
         with solver_commands() as commands:
             rep2 = jobs.report(q, "srp", solver)
-        check("load_tree" in commands and "list_algorithms" not in commands, "root summaries skip device discovery")
+        check_reader(commands, "root report")
         got = q.job("00001")["result"].get("root")
         check(got and got["actions"] == before["actions"] and
               max(abs(a - b) for a, b in zip(got["freqs"], before["freqs"])) < 1e-3,
               f"root summary recomputed from the save ({before['freqs']} vs {got and got['freqs']})")
         # a save that can't be read: the failure is kept, so the next report doesn't load it again
+        for j in q.jobs("srp"):
+            j["result"].pop("root")
+            q.save(j)
         j = q.job("00002")
-        j["result"].pop("root")
         good_out, j["out"] = j["out"], os.path.join(td, "broken.cfr")
         with open(j["out"], "w") as f:
             f.write("not a save")
         q.save(j)
-        jobs.report(q, "srp", solver)
+        with solver_commands() as commands:
+            partial = jobs.report(q, "srp", solver)
+        check(commands.count("set_end_string") == 2 and commands.count("free_tree") == 2
+              and partial["rows"][::2] == rep2["rows"][::2], "a bad middle save leaves both good boards intact")
         err = q.job("00002")["result"].get("root_error")
         check(bool(err) and "root" not in q.job("00002")["result"], f"a failed read is recorded ({err!r})")
         os.remove(j["out"])
@@ -431,8 +488,7 @@ def integration(solver):
         check(raises(jobs.line_report, q, "srp", "b50", None), "a line report needs the solver (it reads the saves)")
         with solver_commands() as commands:
             lr = jobs.line_report(q, "srp", "r:0:b50", solver)
-        check(commands.count("load_tree") == 3 and "list_algorithms" not in commands,
-              "each line report reader skips device discovery")
+        check_reader(commands, "line report")
         check(lr["player"] == "IP" and lr["facing"] == 50 and lr["labels"] == ["raise 100 (25%)", "call", "fold"], f"facing a bet: fold, call, raise ({lr['labels']})")
         check(len(lr["rows"]) == 3 and all(abs(sum(x["freqs"]) - 1) < 1e-4 and x["cards"] is None for x in lr["rows"]),
               "one row per flop, frequencies sum to 1")
@@ -469,13 +525,17 @@ def integration(solver):
         calls = []
         check(len(jobs.line_uncached(q, "srp", "c")) == 3 and len(jobs.line_uncached(q, "srp", "")) == 3,
               "line_uncached: the done jobs without this line cached")
+        with solver_commands() as commands:
+            jobs.line_report(q, "srp", "c", solver, skip={j["id"]: "skip" for j in q.jobs("srp")})
+        check(not commands, "skipping every uncached line starts no reader")
         jobs.line_report(q, "srp", "c", solver, progress=lambda d, t, b: calls.append((d, t, b)))
         check([c[:2] for c in calls] == [(0, 3), (1, 3), (2, 3), (3, 3)] and calls[-1][2] is None
               and all(c[2] for c in calls[:-1]) and jobs.line_uncached(q, "srp", "c") == [],
               f"progress: before each save read, then once at the end ({calls})")
         calls.clear()
-        jobs.line_report(q, "srp", "c", solver, progress=lambda d, t, b: calls.append((d, t, b)))
-        check(calls == [(0, 0, None)], f"a cached line reads no save ({calls})")
+        with solver_commands() as commands:
+            jobs.line_report(q, "srp", "c", solver, progress=lambda d, t, b: calls.append((d, t, b)))
+        check(not commands and calls == [(0, 0, None)], f"a cached line starts no reader ({calls})")
         print("[report: per hand (#336)]")
         hr = jobs.line_report(q, "srp", "", solver, root=True)
         check(hr["line"] == "" and len(hr["rows"]) == 3 and hr["hands"]["OOP"] and hr["hands"]["IP"],
@@ -525,10 +585,10 @@ def integration(solver):
               f"--hands writes PioViewer's handsEV layout ({rc}, {hl[:3]})")
         print("[report: per-combo Full files (#346)]")
         pre = os.path.join(td, "rep")
+        interrupted_reports(q, solver, pre)
         with solver_commands() as commands:
             rc, out = cli("report", "srp", "--full", pre, "--solver", solver)
-        check(commands.count("load_tree") == 3 and "list_algorithms" not in commands,
-              "each full export reader skips device discovery")
+        check_reader(commands, "full export")
         with open(pre + "_OOP_Full.csv") as f:
             fo = list(csv.reader(f))
         with open(pre + "_IP_Full.csv") as f:

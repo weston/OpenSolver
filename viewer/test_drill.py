@@ -1273,6 +1273,41 @@ class GradingTest(unittest.TestCase):
 
 
 class DealTest(unittest.TestCase):
+    def test_weights_and_seeded_deals_follow_the_current_order_ranges_and_board(self):
+        from itertools import combinations
+        deck = ["Ac", "Ad", "Ah", "Ks", "Qh", "Jh", "Js", "2d"]
+        order = [a + b for a, b in combinations(deck, 2)]
+        rng, reference = random.Random(211), random.Random(211)
+        for i, board in enumerate([[], ["Js", "Ah", "2d"], ["Ac", "Jh", "Qh"], []]):
+            if i == 2:
+                order.reverse()
+            pairs = [set(drill.cards(c)) for c in order]
+            own = [(j + i) % 5 / 4 for j in range(len(order))]
+            other = [((j + i) % 7 / 8 if j % 3 else None) for j in range(len(order))]
+            # Enumerate all compatible pairs directly, using exact binary fractions.
+            def compatible(blocked):
+                return [w if w and not pair & blocked else 0 for pair, w in zip(pairs, other)]
+
+            weights = [0 if pair & set(board) else w * sum(compatible(pair | set(board)))
+                       for pair, w in zip(pairs, own)]
+            self.assertEqual(drill.hand_weights(order, own, other, board), weights)
+            with patch.object(drill, "cards", wraps=drill.cards) as decode:
+                for _ in range(10):
+                    oop = drill.pick(weights, reference)
+                    ip = drill.pick(compatible(pairs[oop] | set(board)), reference)
+                    self.assertEqual(drill.deal_hands(list(order), [own, other], board, rng), [oop, ip])
+                decode.assert_not_called()
+        self.assertEqual(rng.getstate(), reference.getstate())
+
+    def test_preflop_exercises_follow_a_reordered_hand_list(self):
+        order = ["AcAd", "AhAs", "KcKd", "KhKs", "QcQd", "QhQs"]
+        rng = random.Random(23)
+        for _ in range(10):
+            rng.shuffle(order)
+            chosen = drill.practice_hands(None, {"board": ""}, order, 0, 3, rng, [1] * len(order))
+            self.assertIn(0, chosen)
+            self.assertEqual({vsrv.combo_class(order[i]) for i in chosen}, {"AA", "KK", "QQ"})
+
     def test_continuation_weights_reach_card_removal_and_each_submitted_mix(self):
         order = ["AcAd", "KcKd", "AcQd", "QcQh"]
         weights = drill.hand_weights(order, [1, 1, 0, 0], [0, 0, 3, 1], [])[:2]

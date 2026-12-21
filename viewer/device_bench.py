@@ -35,8 +35,10 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 
 import server as vsrv
+from jobs_api import jobs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIGS = os.path.join(HERE, "defaults", "configs")
@@ -54,6 +56,8 @@ TREES = (
 SMART = True          # Medium: the viewer's default
 MAX_SECONDS = 90      # per solve: one that takes longer on a device counts as this long there
 CLOSE_RATIO = 1.05    # within 5%: about the same
+BUILD_GRACE = 0.020   # seconds to let a recent build finish (#906)
+POLL_SECONDS = 0.25   # the longest interval between checks during a solve
 IDLE_SECONDS = 10     # the background run waits for this long without a solve
 DEVICE_NAMES = {"cpu": "CPU", "gpu": "GPU", "hybrid": "CPU and GPU together"}
 
@@ -212,6 +216,8 @@ class DeviceBenchmark:
         self.bench = None        # the benchmark's own solver, while it runs
         self.thread = None
         self.cancelled = False
+        self._interrupted = threading.Event()
+        self._build_start = None
         self.closed = False
         self.on_profile = None   # called after a run saves a profile (main(): Auto's pick for the open tree)
         # other solves in solvers of their own (a drill's next hands, the job queue's runs): functions, true
@@ -310,17 +316,20 @@ class DeviceBenchmark:
     def start(self, body=None, automatic=False):
         if "gpu" not in self.main.devices:
             raise vsrv.SolverError("no GPU to compare with the CPU")
-        if self.main.state()["solving"]:
-            raise vsrv.SolverError("stop the solve first: it would slow down both devices")
+        with self.main.progress_cv:
+            if self.main.solving:
+                raise vsrv.SolverError("stop the solve first: it would slow down both devices")
+            starts = self.main.starts
         with self.mu:
             if self.st["running"]:
                 raise vsrv.SolverError("the benchmark is already running")
             self.cancelled = False
+            self._interrupted.clear()
             runs = 3 if self.main.hybrid else 2   # the CPU and GPU together on flop trees (_run takes off the others)
             self.st = {"running": True, "step": "Starting a solver", "done": 0, "total": runs * len(self.trees),
                        "results": [], "error": None, "recommendation": None, "finished": None,
                        "automatic": automatic, "waiting": False}
-            self.thread = threading.Thread(target=self._run, daemon=True)
+            self.thread = threading.Thread(target=self._run, args=(starts,), daemon=True)
             self.thread.start()
         return self.state()
 
@@ -358,7 +367,17 @@ class DeviceBenchmark:
         the CPU, stop the solve and return the reason with no time."""
         bench.cmd("set_algorithm " + algorithm)
         bench.cmds(setup)   # clear_lines and the lines again: a fresh tree each time
-        bench.cmd(vsrv.tree_build_command("build_tree", SMART), timeout=600)
+        with self.mu:
+            if self._interrupted.is_set():
+                raise Yielded()
+            self._build_start = time.monotonic()
+        try:
+            bench.cmd(vsrv.tree_build_command("build_tree", SMART), timeout=600)
+        finally:
+            with self.mu:
+                self._build_start = None
+        if self._interrupted.is_set():
+            raise Yielded()
         bench.cmds([f"set_accuracy {target:g} fraction", "set_info_freq auto"])
         with bench.state_lock:
             bench.device_message = None
@@ -375,7 +394,7 @@ class DeviceBenchmark:
         yielding = False
         while True:
             with bench.progress_cv:
-                wait = 0.25 if deadline is None else max(0, min(0.25, deadline - time.monotonic()))
+                wait = POLL_SECONDS if deadline is None else max(0, min(POLL_SECONDS, deadline - time.monotonic()))
                 bench.progress_cv.wait_for(lambda: bench.dead or bench.solver_status.startswith("stopped")
                                            or cpu_fallback(), timeout=wait)
                 if bench.dead:
@@ -406,57 +425,117 @@ class DeviceBenchmark:
             raise vsrv.SolverError("the solve gave no report")
         return min(seconds, MAX_SECONDS), None
 
-    def _run(self):
+    @contextmanager
+    def _while_idle(self, bench, starts):
+        """Interrupt even a blocking build. A short solve can end before the worker wakes (#906)."""
+        finished = threading.Event()
+        cv = self.main.progress_cv
+
+        def watch():
+            while True:
+                # Drills and queued jobs have no condition to notify. Never call them under the main lock.
+                busy = any(check() for check in self.others)
+                with cv:
+                    if finished.is_set():
+                        return
+                    if busy or self.main.starts != starts:
+                        self._interrupted.set()
+                        break
+                    cv.wait(timeout=0.02 if self.others else None)
+            # Tearing down a GPU process mid-build can delay the foreground solve.
+            # A long build gets up to one poll interval to return. A solve gets none.
+            with self.mu:
+                started = self._build_start
+            if started is not None:
+                if time.monotonic() - started >= POLL_SECONDS:
+                    with cv:
+                        cv.wait_for(lambda: finished.is_set() or not self.main.solving, timeout=POLL_SECONDS)
+                else:
+                    finished.wait(BUILD_GRACE)
+                if finished.is_set():
+                    return
+            try:
+                bench.proc.kill()
+            except OSError:
+                pass  # already gone
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            yield
+        except (vsrv.SolverError, OSError):
+            # Interrupting a command can end either its write or its read.
+            if not self._interrupted.is_set():
+                raise
+        finally:
+            with cv:
+                finished.set()
+                overlap = self.main.starts != starts  # the last answer can beat the watcher
+                cv.notify_all()
+            watcher.join()
+        # A job or drill starting at the last answer may be between polls.
+        if self._interrupted.is_set() or overlap or self._busy():
+            raise Yielded()
+
+    def _measure(self, bench):
+        gpu_algorithm = self.main.gpu_algorithm or "v4_gpu"
+        results = []
+        for i, (label, name, changes, target) in enumerate(self.trees):
+            config = self._config(name, changes)
+            setup = vsrv.setup_from_body(config)[0]
+            bench.cmds(setup)
+            megabytes = tree_megabytes(bench.cmd(vsrv.tree_build_command("estimate_schematic_tree", SMART)))
+            row = {"tree": label, "megabytes": megabytes, "target": target, "cpu": None, "gpu": None,
+                   "gpu_note": None}
+            runs = [("gpu", gpu_algorithm), ("cpu", "auto")]
+            if self.main.hybrid:
+                row.update(hybrid=None, hybrid_note=None)
+                if is_flop(config):
+                    runs.insert(1, ("hybrid", "v4_hybrid"))
+                else:   # the solver would solve it on the CPU alone: the CPU's time is theirs
+                    row["hybrid_note"] = "only flop trees solve on both"
+                    with self.mu:
+                        self.st["total"] -= 1
+            results.append(row)
+            if i == 0:
+                self._set(step="Preparing the GPU")
+                self._solve(bench, setup, gpu_algorithm, target, steps=1)
+            for device, algorithm in runs:
+                if self.cancelled:
+                    return
+                if device == "cpu" and row["gpu_note"] and row.get("hybrid") is None:
+                    # neither the GPU nor the two together can take it: nothing to compare
+                    with self.mu:
+                        self.st["done"] += 1
+                    continue
+                if self._busy():
+                    raise Yielded()
+                self._set(step=f"{label} on the {DEVICE_NAMES[device]}")
+                seconds, note = self._solve(bench, setup, algorithm, target)
+                row[device] = None if seconds is None else round(seconds, 3)
+                if device != "cpu":
+                    row[device + "_note"] = note
+                with self.mu:
+                    self.st["done"] += 1
+                    self.st["results"] = json.loads(json.dumps(results))
+        return results
+
+    def _run(self, starts):
         bench = None
         try:
+            if self._busy():
+                raise Yielded()
             bench = self.solver_cls(self.exe)
             with self.mu:
                 self.bench = bench
                 if self.cancelled:
                     return
-            gpu_algorithm = self.main.gpu_algorithm or "v4_gpu"
-            results = []
-            for i, (label, name, changes, target) in enumerate(self.trees):
-                config = self._config(name, changes)
-                setup = vsrv.setup_from_body(config)[0]
-                bench.cmds(setup)
-                megabytes = tree_megabytes(bench.cmd(vsrv.tree_build_command("estimate_schematic_tree", SMART)))
-                row = {"tree": label, "megabytes": megabytes, "target": target, "cpu": None, "gpu": None,
-                       "gpu_note": None}
-                runs = [("gpu", gpu_algorithm), ("cpu", "auto")]
-                if self.main.hybrid:
-                    row.update(hybrid=None, hybrid_note=None)
-                    if is_flop(config):
-                        runs.insert(1, ("hybrid", "v4_hybrid"))
-                    else:   # the solver would solve it on the CPU alone: the CPU's time is theirs
-                        row["hybrid_note"] = "only flop trees solve on both"
-                        with self.mu:
-                            self.st["total"] -= 1
-                results.append(row)
-                if i == 0:
-                    self._set(step="Preparing the GPU")
-                    self._solve(bench, setup, gpu_algorithm, target, steps=1)
-                for device, algorithm in runs:
-                    if self.cancelled:
-                        return
-                    if device == "cpu" and row["gpu_note"] and row.get("hybrid") is None:
-                        # neither the GPU nor the two together can take it: nothing to compare
-                        with self.mu:
-                            self.st["done"] += 1
-                        continue
-                    if self._busy():
-                        raise Yielded()
-                    self._set(step=f"{label} on the {DEVICE_NAMES[device]}")
-                    seconds, note = self._solve(bench, setup, algorithm, target)
-                    row[device] = None if seconds is None else round(seconds, 3)
-                    if device != "cpu":
-                        row[device + "_note"] = note
-                    with self.mu:
-                        self.st["done"] += 1
-                        self.st["results"] = json.loads(json.dumps(results))
-            finished = time.time()
-            profile = {"results": results, "finished": finished, "gpu_name": self.main.gpu_name}
+            with self._while_idle(bench, starts):
+                results = self._measure(bench)
+            profile = {"results": results, "finished": time.time(), "gpu_name": self.main.gpu_name}
             with self.mu:
+                if self.cancelled:
+                    return
                 self.profile = profile
             self._save(profile)
             self._set(recommendation=recommend(results, self.main.device))
@@ -467,6 +546,8 @@ class DeviceBenchmark:
                     pass
         except Yielded:
             with self.mu:
+                if self.cancelled:
+                    return
                 if self.st["automatic"]:   # it runs again once the solve is over
                     self.st.update(waiting=True, results=[], done=0)
                 else:
@@ -475,6 +556,8 @@ class DeviceBenchmark:
             if not self.cancelled:
                 self._set(error=str(e) or e.__class__.__name__)
         finally:
+            if bench is not None:
+                jobs.close_solver(bench)
             with self.mu:
                 self.bench = None
                 self.st["running"] = False
@@ -482,11 +565,6 @@ class DeviceBenchmark:
                 self.st["finished"] = time.time()
                 if self.cancelled and not self.st["error"]:
                     self.st["error"] = "cancelled"
-            if bench is not None:
-                try:
-                    bench.proc.kill()
-                except Exception:
-                    pass
 
     # ---- HTTP ----
 

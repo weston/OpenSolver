@@ -1169,13 +1169,15 @@ the algorithm's first name, is still accepted.
   no measurement of them, every flop tree goes to them. It picks again when you switch to Auto with a
   tree built. Drill hands and Jobs-tab runs, each solved in a solver of its own, get Auto's pick for
   their own tree (#693; they used the Build tab's tree's pick, the CPU with none built: a drill's HUNL
-  SRP hand to 0.3% took 59 s on the CPU, 35 s on the CPU and GPU together on the machine below). The measurements come from a benchmark that solves four trees from 46 MB to 7 GB (32-bit
-  storage) on each device, and the three flop trees on the CPU and GPU together, in a solver of its
-  own so your open tree is left alone. Each device uses the Build tab's accuracy solve and automatic
+  SRP hand to 0.3% took 59 s on the CPU, 35 s on the CPU and GPU together on the machine below).
+  The benchmark solves five trees from under 1 MB to 7 GB (32-bit storage) on each device, and the
+  three flop trees on the CPU and GPU together, in a solver of its own so your open tree is left alone.
+  Auto uses the river timing for trees under 1 MB. Each device uses the Build tab's accuracy solve and automatic
   progress reports. A solve that reaches the 90-second limit counts as 90 seconds. Under Auto it runs by itself
   the first time nothing has been solving for a few seconds (a minute or two; it stops for any solve,
   a drill's or a job's too, and tries again later), or from Settings → **Benchmark CPU and GPU**. It is saved
-  (`~/.wsolver/device_profile.json`) and used only with that GPU. Until then Auto uses the CPU. On the
+  (`~/.wsolver/device_profile.json`) and used only with that GPU. Older profiles keep working.
+  Run the benchmark again to add the river timing. Until the first profile, Auto uses the CPU. On the
   RX 9060 XT above, the CPU was faster at every size the card holds, so Auto picks the CPU there.
 - The CPU still runs everything the GPU does not: preflop trees, `go_partial`, node locks and other
   node edits, 16-bit storage (a flop tree's on both instead), predictive CFR, ICM. The solve says which device it is using

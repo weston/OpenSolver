@@ -5,7 +5,7 @@ Usage: python3 viewer/test_device_bench.py [path-to-solver]
 
 - the recommendation picks the device with the smaller total time, and keeps the current one when
   it is within 5%; the CPU and GPU together count where they were timed, with the CPU's time on a
-  turn tree (which they solve on the CPU);
+  turn or river tree (which they solve on the CPU);
 - the benchmark refuses to start without a GPU, or while the main tree is solving;
 - with a GPU: a run over a small tree times both devices in its own solver, leaves the main
   solver's tree and device alone, recommends one, and Cancel stops a run;
@@ -71,6 +71,35 @@ class RecommendTest(unittest.TestCase):
     def test_gpu_took_none(self):
         rec = vbench.recommend([{"cpu": 5.0, "gpu": None, "gpu_note": "16-bit storage requires CPU"}], "gpu")
         self.assertEqual((rec["device"], rec["verdict"]), ("cpu", "gpu_unfit"))
+
+    def test_river_below_one_mb(self):
+        mb = vbench.tree_megabytes("estimated tree size (v4_large): 0 MB")
+        self.assertEqual(mb, 0)
+        old = [{"megabytes": 45, "cpu": 0.2, "gpu": 0.1},
+               {"megabytes": 500, "cpu": 2.0, "gpu": 1.5, "hybrid": 1.0}]
+        self.assertEqual(vbench.predict(old, mb)["device"], "gpu")
+        river = {"megabytes": 0, "cpu": 0.01, "gpu": 0.02}
+        rows = old + [river]
+        pick = vbench.predict(rows, mb)
+        self.assertEqual((pick["device"], pick["speedup"]), ("cpu", 0.5))
+        for size in (None, 1, 45, 200, 1000):
+            for hybrid in (False, True):
+                self.assertEqual(vbench.predict(rows, size, hybrid=hybrid), vbench.predict(old, size, hybrid=hybrid))
+        self.assertEqual(vbench.predict([dict(river, megabytes=None)] + old, mb), vbench.predict(old, mb))
+        self.assertEqual(vbench.predict([dict(river, cpu=0.04)], mb)["device"], "gpu")
+        self.assertEqual(vbench.predict([dict(river, cpu=0.0205)], mb)["device"], "cpu")
+        refused = old + [{"megabytes": 0, "gpu_note": "unsupported"}]
+        self.assertEqual(vbench.predict(refused, mb)["device"], "cpu")
+        self.assertEqual(vbench.predict(refused, 1), vbench.predict(old, 1))
+
+    def test_river_below_timer_resolution(self):
+        rec = vbench.recommend([{"megabytes": 0, "cpu": 0.004, "gpu": 0.023}], "auto")
+        self.assertEqual((rec["cpu"], rec["gpu"]), (0.004, 0.023))
+        for cpu, gpu, device in ((0, 0.01, "cpu"), (0.01, 0, "gpu"), (0, 0, "cpu")):
+            rows = [{"megabytes": 0, "cpu": cpu, "gpu": gpu}]
+            pick = vbench.predict(rows, 0)
+            self.assertEqual((pick["device"], pick["speedup"]), (device, None))
+            self.assertIsNone(vbench.recommend(rows, "auto"))
 
     def test_unfit_trees_left_out(self):
         rec = vbench.recommend([{"cpu": 2.0, "gpu": 1.0}, {"cpu": 50.0, "gpu": None, "gpu_note": "too large"}], "cpu")
@@ -193,6 +222,14 @@ class SideAlgorithmTest(unittest.TestCase):
         # flop trees go to both devices, as auto_decide sends them (their split follows the speeds)
         self.assertEqual(vsrv.side_algorithm(_FakeMain("auto"), _FakeSide(), "Qs8d7s", True), "v4_hybrid")
         self.assertEqual(vsrv.side_algorithm(_FakeMain("auto"), _FakeSide(hybrid=False), "Qs8d7s", True), "auto")
+
+    def test_river_by_size_under_auto_only(self):
+        vsrv.set_bench(_FakeBench([{"megabytes": 45, "cpu": 0.2, "gpu": 0.1},
+                                   {"megabytes": 0, "cpu": 0.01, "gpu": 0.02}]))
+        for device, algorithm in (("auto", "auto"), ("cpu", "auto"), ("gpu", "v4_gpu")):
+            side = _FakeSide(0)
+            self.assertEqual(vsrv.side_algorithm(_FakeMain(device), side, "Qs8d7s2c9s", True), algorithm)
+            self.assertEqual(len(side.sent), int(device == "auto"))
 
 
 class TimingTest(unittest.TestCase):
@@ -330,11 +367,38 @@ class BenchmarkTest(unittest.TestCase):
             self.assertGreater(row["hybrid"], 0)
             self.assertIsNone(row["hybrid_note"])
         self.assertIn(st["recommendation"]["device"], ("cpu", "gpu", "hybrid") if self.main.hybrid else ("cpu", "gpu"))
-        self.assertEqual(st["recommendation"]["cpu"], round(row["cpu"], 2))
+        self.assertEqual(st["recommendation"]["cpu"], row["cpu"])
         self.assertEqual(self.main.cmd("node_count"), nodes, "the main tree is untouched")
         self.assertEqual(self.main.device, device, "the benchmark does not switch the device itself")
         self.assertIsNone(b.bench, "its solver is gone")
         self.assertGreater(row["megabytes"], 0)
+
+    def test_benchmark_river(self):
+        rivers = [t for t in vbench.TREES if len(t[2].get("board", "")) == 10]
+        self.assertEqual(len(rivers), 1)
+        _, name, changes, _ = rivers[0]
+        config = vbench.DeviceBenchmark._config(name, changes)
+        self.main.cmds(vsrv.setup_from_body(config)[0])
+        estimate = self.main.cmd(vsrv.tree_build_command("estimate_schematic_tree", vbench.SMART))
+        self.assertEqual(vbench.tree_megabytes(estimate), 0)
+        if "gpu" not in self.main.devices:
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "profile.json")
+            b = self.bench(rivers, path)
+            b.start({})
+            st = wait_done(b)
+            self.assertIsNone(st["error"], st)
+            self.assertEqual((st["done"], st["total"]), (2, 2))
+            row, = st["results"]
+            self.assertEqual(row["megabytes"], 0)
+            self.assertIsNone(row.get("hybrid"))
+            self.assertIsNone(row["gpu_note"])
+            self.assertIsNotNone(row["cpu"])
+            self.assertIsNotNone(row["gpu"])
+            again = self.bench(rivers, path)
+            self.assertEqual(again.state()["results"], [row])
+            self.assertEqual(again.choose(0), vbench.predict([row], 0))
 
     def test_profile_saved_and_read(self):
         if "gpu" not in self.main.devices:

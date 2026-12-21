@@ -236,7 +236,7 @@
           <label class="field"><span>Compute device</span><select id="solve-device"><option value="auto">Auto: the faster for each tree</option><option value="cpu">CPU</option><option value="gpu">GPU</option><option value="hybrid">CPU and GPU together</option></select></label>
           <p id="auto-choice" class="muted bench-intro hidden" role="status"></p>
           <div class="bench" id="device-bench">
-            <p class="muted bench-intro">The benchmark solves four trees from 46 MB to 7 GB on each device<span id="bench-hybrid-intro" class="hidden">, and the three flop trees on the CPU and GPU together</span>. Auto uses what it measures to pick the fastest device for each tree you build, by its size. It usually takes a minute or two.</p>
+            <p class="muted bench-intro">The benchmark solves five trees from under 1 MB to 7 GB on each device<span id="bench-hybrid-intro" class="hidden">, and the three flop trees on the CPU and GPU together</span>. Auto uses these times to pick a device for each tree you build, by its size. The benchmark usually takes a minute or two.</p>
             <div class="btn-row">
               <button id="bench-start" class="btn" type="button">Benchmark CPU and GPU</button>
               <button id="bench-cancel" class="btn ghost hidden" type="button">Cancel</button>

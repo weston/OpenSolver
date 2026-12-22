@@ -91,8 +91,8 @@ function draw() {
   inp.onkeydown = (e) => { if (e.key === "Enter") primary(); };
   choose.append(field("field", `${ctx.actor}'s ${what} here`, inp),
                 el("div", "hint rs-hint", raising
-                  ? "% of the pot after calling, comma-separated (2.5x for a multiple); a = all-in."
-                  : "% of the pot, comma-separated; a = all-in."));
+                  ? "% of the pot after calling, comma-separated (2.5x for a multiple); a = all-in. Blank: only call or fold."
+                  : "% of the pot, comma-separated; a = all-in. Blank: only check."));
   pop.appendChild(choose);
 
   // 2. or the best N of some candidates
@@ -243,7 +243,7 @@ function primary() {
 function validate() {
   if (!R.ctx || !$("rs-sizes")) return false;
   const re = R.ctx.facing ? RAISE_RE : SIZE_RE;
-  const bad = (v, rx) => { const p = sizeParts(v); return !p.length || p.some((x) => !rx.test(x) || !inBounds(x)); };
+  const bad = (v, rx) => sizeParts(v).some((x) => !rx.test(x) || !inBounds(x));   // blank sizes: no bets (or raises) here
   const sOk = !bad($("rs-sizes").value, re);
   const cOk = !bad($("rs-candidates").value, re) && sizeParts($("rs-candidates").value).length >= 2;
   const acc = $("rs-accuracy");
@@ -396,7 +396,7 @@ function drawState(st, phase) {
     done.append(el("span", "rs-check", "✓"),
                 el("span", null, R.result.kind === "search" ? "Best found, and shown from here: " : "Shown from here: "));
     const chips = el("span", "rs-chips");
-    for (const s of a.sizes) chips.appendChild(el("span", "chip", sizeLabel(s)));
+    for (const s of a.sizes.length ? a.sizes.map(sizeLabel) : [a.label]) chips.appendChild(el("span", "chip", s));
     done.appendChild(chips);
     box.appendChild(done);
     const ev = a.ev && a.ev[R.ctx.actor];

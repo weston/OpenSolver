@@ -1846,11 +1846,11 @@ export function nodeEv(player) {
   return e && e.id === S.id && Number.isFinite(e[player]) ? e[player] : null;
 }
 
-/** "OOP 50% · 125%": who plays which sizes in a shown re-solve. */
+/** "OOP 50% · 125%" (or "OOP no bets"): who plays which sizes in a shown re-solve. */
 export function variantText(v) {
   if (!v) return "";
   const lab = (x) => (/^a$/i.test(x) ? "all-in" : /^[\d.]+$/.test(x) ? x + "%" : x);
-  return `${v.actor} ${v.sizes ? v.sizes.map(lab).join(" · ") : v.label}`;
+  return `${v.actor} ${v.sizes && v.sizes.length ? v.sizes.map(lab).join(" · ") : v.label}`;
 }
 
 /** The acting player's sizes at the current decision, as the Sizes panel's starting text

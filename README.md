@@ -1028,7 +1028,8 @@ Endpoints (all JSON; ids refer to the main tree, subgame browsing uses subgame i
 | `POST /api/resolve/restore` | `{root?}` | stops showing the re-solve at `root` and those inside it, or all of them without `root` (`{restored: <the node id> or null, applied: <the re-solve still shown innermost> or null}`) |
 
 **Shown in place.** `/api/resolve/start` takes `sizes` (the acting player's sizes at X itself: its
-bets, its raises when X faces a bet, or its donk leads) and `apply: true`; `/api/resolve/search`
+bets, its raises when X faces a bet, or its donk leads; `""` for none, so it only checks, or calls
+or folds) and `apply: true`; `/api/resolve/search`
 takes `apply: true` too. Once such a job finishes, the main browse endpoints (`/api/path`, `/api/node`,
 `/api/strategy`, `/api/range`, `/api/ev`, `/api/categories`, `/api/blockers`, `/api/graphs`) answer for
 X and every id below it from the subgame, under main-tree ids (bet tokens are absolute chips, so

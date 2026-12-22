@@ -492,6 +492,10 @@ class ResolveManager:
         if lines is None:
             cfg, start = build_config(tb, ctx, body, bet_override)
             lines = tb.build_lines(cfg, start)
+            if not lines and bet_override is not None and not bet_override[1]:
+                # no sizes at X and nobody can bet below it (a river check back, or call/fold): the
+                # solver wants a line all the same, so add OOP's check or call; it fills in the rest
+                lines = [[max(start.inv)]]
         if not lines:
             raise vsrv.SolverError("config produced no lines (check bet/raise sizes)")
         commands = ["set_isomorphism 1 1", "set_union_hands off", "set_collapse_checkdowns off"]
@@ -608,16 +612,16 @@ class ResolveManager:
         acc = _accuracy(body)
         ctx, keep = self._fresh_ctx(node_id)    # eager: bad nodes/sizes -> 400, not a job error
         # "sizes": the acting player's sizes at the node itself (bets, raises when it faces a bet,
-        # donk leads); every other size comes from the sizing fields as before
+        # donk leads); every other size comes from the sizing fields as before. "" is none of them:
+        # it only checks there, or calls or folds
         override = None
         if body.get("sizes") is not None:
             sizes = _field_sizes({"sizes": body.get("sizes", "")}, "sizes", allow_mult=True)
-            if not sizes:
-                raise vsrv.SolverError("give at least one size (or a for all-in)")
             override = (STREET_INDEX[ctx["street"]], sizes)
         build_config(_tree_builder(), ctx, body, override)
         locks = self.subtree_locks(ctx) if body.get("locks", True) else []
-        label = str(body.get("label") or (override[1] if override else "edited sizes"))
+        none = "no raises" if ctx["facing"] else "no bets"
+        label = str(body.get("label") or ((override[1] or none) if override else "edited sizes"))
 
         def job():
             with self.mu:
@@ -627,7 +631,7 @@ class ResolveManager:
                 self.done = 1
             extra = {"locks": self.carried} if self.carried else {}
             if override:
-                extra["sizes"] = override[1].split(",")
+                extra["sizes"] = [s for s in override[1].split(",") if s]
             self._finish(ctx, acc, lines, extra or None)
 
         self._launch("resolve", node_id, job, label if body.get("apply") else None, keep)

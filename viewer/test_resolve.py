@@ -890,8 +890,40 @@ class ResolveIntegrationTest(unittest.TestCase):
         st, d = self.req("/api/resolve/start", "POST", dict(SIZING, id="r:0", sizes="30", accuracy=1.0))
         self.assertEqual(st, 200, d)
         self.assertIsNone(self.wait_job()["applied"])
-        st, d = self.req("/api/resolve/start", "POST", dict(SIZING, id="r:0", sizes="", apply=True))
-        self.assertEqual(st, 400, d)
+
+    def test_29_no_sizes_only_checks_or_calls(self):
+        # sizes "": the acting player has no bet (or raise) at the node, on every street and in every seat.
+        # On the river that can leave nobody a bet, a tree the size fields give no lines for.
+        river = "r:0:c:c:As:c:c:Kd"
+        bet = [c["id"] for c in self.req(f"/api/strategy?id={river}")[1]["children"] if ":b" in c["id"][len(river):]][-1]
+        ip_bet = [c["id"] for c in self.req(f"/api/strategy?id={river}:c")[1]["children"]
+                  if ":b" in c["id"][len(river):]][-1]
+        for node, actor, label, kids in (
+                ("r:0", "OOP", "no bets", ["c"]),                 # IP can still bet after the check
+                ("r:0:c", "IP", "no bets", ["c"]),
+                ("r:0:b24", "IP", "no raises", ["c", "f"]),
+                (river, "OOP", "no bets", ["c"]),
+                (river + ":c", "IP", "no bets", ["c"]),           # no line: a check back
+                (bet, "IP", "no raises", ["c", "f"]),             # no line: call or fold
+                (ip_bet, "OOP", "no raises", ["c", "f"])):
+            with self.subTest(node=node):
+                st, d = self.req("/api/resolve/start", "POST",
+                                 dict(SIZING, id=node, sizes="", apply=True, accuracy=1.0))
+                self.assertEqual(st, 200, d)
+                done = self.wait_job()
+                self.assertIsNone(done["error"], done["error"])
+                a = done["applied"]
+                self.assertEqual((a["root"], a["actor"], a["sizes"], a["label"]), (node, actor, [], label))
+                st, d = self.req("/api/strategy?id=" + node)
+                self.assertEqual(st, 200, d)
+                self.assertEqual(d["variant"]["root"], node)
+                self.assertEqual(sorted(c["id"] for c in d["children"]), [node + ":" + k for k in kids])
+                self.req("/api/resolve/restore", "POST", {})
+        # blank sizing fields are still a mistake when the node's sizes are not given
+        blank = {k: "" for k in SIZING if k.endswith(("_bet", "_raise"))}
+        st, d = self.req("/api/resolve/start", "POST", {**SIZING, **blank, "id": river, "accuracy": 1.0})
+        self.assertEqual(st, 200, d)
+        self.assertIn("no lines", self.wait_job()["error"])
 
     def test_28_resolve_inside_a_shown_resolve(self):
         # Sizes again below a node with custom sizes: set up from the shown re-solve, shown inside it

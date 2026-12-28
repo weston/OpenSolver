@@ -7,7 +7,7 @@ OpenSolver helps you study heads-up no-limit Texas Hold’em hands.
 Install and run OpenSolver on an **Apple Silicon Mac (M1 or newer)** with **macOS 13.3 or later**.
 To check your Mac, choose **Apple menu → About This Mac**.
 
-1. [Download the OpenSolver installer](https://github.com/weston/OpenSolver/raw/refs/heads/main/installers/macos/OpenSolver-0.1.0-macos-arm64.pkg).
+1. [Download the OpenSolver installer](https://github.com/weston/OpenSolver/releases/download/macos-latest/OpenSolver-0.1.0-macos-arm64.pkg).
 2. Open **Downloads** in Finder, double-click the installer, and follow the onscreen steps.
 3. Open **Finder → Applications** and double-click **OpenSolver**.
 
@@ -116,8 +116,9 @@ uncommitted or untracked files are being left out.
 `make macos-pkg` writes `dist/OpenSolver-<version>-macos-arm64.pkg` and a matching `.sha256`: an
 installer that puts **OpenSolver.app** in `/Applications` (#479). The app is the solver and the
 [viewer](#viewer) with everything they need, so the Mac it is installed on needs no compiler, no
-Python and no checkout. For Apple Silicon Macs with macOS 13.3 or later. The ready-to-install
-copy and its checksum are checked into [`installers/macos`](installers/macos/).
+Python and no checkout. For Apple Silicon Macs with macOS 13.3 or later. CI builds the
+ready-to-install copy from every push to `main` that passes and publishes it to the
+[`macos-latest`](https://github.com/weston/OpenSolver/releases/tag/macos-latest) release.
 
 ```sh
 make macos-pkg
@@ -149,13 +150,15 @@ share the library and the job queue. What the viewer prints goes to
   nothing is left running afterwards (`packaging/macos/smoke.py`); a package is written only when
   that passes. `make test` checks, without building anything, that every module the viewer imports
   and every file its page loads is on the list of what goes in.
-- **Updates.** When it opens, the app reads [`installers/macos/latest.txt`](installers/macos/) from
-  `main` on GitHub: a few lines that `build.sh` writes next to the package (`dist/macos-latest.txt`)
+- **Updates.** When it opens, the app reads `latest.txt` from the
+  [`macos-latest`](https://github.com/weston/OpenSolver/releases/tag/macos-latest) release: a few
+  lines that `build.sh` writes next to the package (`dist/macos-latest.txt`)
   with the package's name, its SHA-256 and when its source is from (the commit's time, also in the
   app's `Info.plist` as `OpenSolverBuildTime`). When that is later than the app's own, it offers to
   install it: the package is downloaded, checked against the SHA-256, opened, and the app quits.
-  Offline, nothing is said. To publish a build, `make macos-pkg && make publish-macos-pkg` and commit
-  the three files in `installers/macos`. `OPENSOLVER_NO_UPDATE_CHECK=1` turns the check off;
+  Offline, nothing is said. CI publishes the builds. Older apps read the copy in
+  [`installers/macos`](installers/macos/) instead, which moves them to the release: to refresh it,
+  `make macos-pkg && make publish-macos-pkg` and commit its three files. `OPENSOLVER_NO_UPDATE_CHECK=1` turns the check off;
   `OPENSOLVER_UPDATE_URL` points it at another folder (the smoke test serves one).
 - **Uninstalling:** quit OpenSolver, then
   `sudo rm -rf /Applications/OpenSolver.app && sudo pkgutil --forget com.wsolver.WSolver.pkg`.

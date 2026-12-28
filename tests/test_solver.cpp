@@ -1523,6 +1523,49 @@ static bool decompress_midsolve() {
   return same && e0 == e1 && e2 < e1;
 }
 
+// #517: a million iterations of a small river. What one adds to a float32 strategy sum is down at the sum's
+// rounding step by then, and the solve got more exploitable with time; with the remainders kept it does not.
+static bool late_sums() {
+  GameConfig cfg;
+  parse_cards("Ks8s7h2d3c", cfg.board);
+  std::string err;
+  const char* ranges[2] = {"AA,KQs,JTs,76s,A5s", "KK,AQs,T9s,A4s,88"};
+  for (int p = 0; p < 2; ++p) {
+    RangeWeights w;
+    if (!parse_range(ranges[p], w, err)) return false;
+    for (int i = 0; i < NUM_COMBOS; ++i) cfg.range[p][i] = w[i];
+  }
+  cfg.pot[2] = 100;
+  cfg.eff_stack = 300;
+  cfg.lines.add = {{0, 50, 200, 300}, {50, 200, 300}, {100, 300}, {0, 100, 300}};
+  auto solve = [&](bool carry, double out[2]) {
+    GameTree g;
+    if (!g.build(cfg, err)) { std::printf("build: %s\n", err.c_str()); return false; }
+    Solver s(g);
+    for (int t = 1; t <= 1000000; ++t) {
+      if (carry && t == 65537) s.set_sum_carry(true);
+      s.iterate(t);
+      if (t == 65536) out[0] = s.root_stats().exploitability;
+    }
+    out[1] = s.root_stats().exploitability;
+    // turning it off moves no sum, and 16-bit rows do not take it
+    const auto sums = g.strat;
+    const bool on = s.sum_carry();
+    s.set_sum_carry(false);
+    return on == carry && !s.sum_carry() && sums == g.strat;
+  };
+  double plain[2], kept[2];
+  if (!solve(false, plain) || !solve(true, kept)) return false;
+  GameTree half;
+  half.compressed = true;
+  if (!half.build(cfg, err)) return false;
+  Solver hs(half);
+  hs.set_sum_carry(true);
+  std::printf("[late sums] exploitability after 65,536 and 1,000,000 iterations: %.6f, %.6f with the sums' remainders "
+              "(%.6f, %.6f without)\n", kept[0], kept[1], plain[0], plain[1]);
+  return !hs.sum_carry() && kept[0] == plain[0] && kept[1] < kept[0] && kept[1] < 0.2 * plain[1];
+}
+
 // #272: 16-bit strategy sums are committed with stochastic rounding. A slot that gains 0.1 of its node's
 // 16-bit step per iteration (while another slot holds the node's maximum, so the scale stays put) must
 // grow by about 0.1 step per iteration on average; rounded to nearest it would stay at 0 forever. The
@@ -3788,6 +3831,7 @@ int main(int argc, char** argv) {
   fails += !mem_accounting();
   fails += !showdown_kernels_match();
   fails += !decompress_midsolve();
+  fails += !late_sums();
   fails += !stochastic_sums();
   fails += !showdown_orders();
   fails += !allin_tables_match();

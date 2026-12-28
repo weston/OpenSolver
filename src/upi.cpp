@@ -595,6 +595,43 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
       return e.what();
     }
   };
+  // Precision late in a solve (#517, Solver::kFloat32From). Each step is tried once per solve.
+  bool tried_float32 = false, tried_carry = false;
+  uint64_t carry_generation = 0;
+  auto to_float32 = [&](const std::string& why) {
+    // decompress() allocates the float32 arrays while the 16-bit ones are still live: the peak
+    // extra is the whole float32 storage, twice the net difference (8 vs 4 bytes per entry).
+    const uint64_t need = 2 * (tree_->memory_bytes_for(false, predictive_) - tree_->memory_bytes_for(true, predictive_));
+    if (need > available_memory_bytes() * 9 / 10) {
+      out_raw("SOLVER: " + why + "; 32-bit storage does not fit\n");
+      return;
+    }
+    cached_root_stats_.reset();
+    tree_->decompress();
+    out_raw("SOLVER: " + why + "; switched to 32-bit storage\n");
+  };
+  auto late_precision = [&](long long clock) {
+    if (clock > Solver::kSumCarryFrom && !tried_carry) {
+      tried_carry = true;
+      const bool device = metal || hybrid;
+      release_metal();
+      release_hybrid();
+      solver_->set_bfloat_regrets(false);
+      if (device) out_raw("SOLVER: device cpu (long solve: only the CPU keeps the sums' rounding remainders)\n");
+      if (!sub && tree_->compressed && !tried_float32) to_float32("long solve");
+      tried_float32 = true;
+      if (!tree_->compressed && tree_->storage_floats * sizeof(float) <= available_memory_bytes() * 9 / 10)
+        solver_->set_sum_carry(true);
+      carry_generation = pause_requests_.generation;
+    } else if (clock > Solver::kFloat32From && !tried_float32 && !sub && !hybrid && tree_->compressed) {
+      tried_float32 = true;
+      to_float32("long solve");
+    }
+    if (solver_->sum_carry() && carry_generation != pause_requests_.generation) {
+      solver_->set_sum_carry(true);  // a command between iterations may have changed the sums: remainders from zero
+      carry_generation = pause_requests_.generation;
+    }
+  };
   bool pool_set = !tune_threads;  // set under tree_mu_ below: a command may be using the pool now
   try {
   for (;;) {
@@ -627,6 +664,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
       if (gpu && refresh_reach && (done == 0 || metal)) {
         const char* fallback = nullptr;
         if (sub || tree_->cfg.preflop) fallback = "subtree and preflop iterations use CPU";
+        else if (tree_->iterations + 1 - discount_restart_ > Solver::kSumCarryFrom) fallback = "long solve";
         else if (tree_->compressed)
           fallback = "16-bit storage requires CPU: the tree is too large for the GPU, or small_strats is on";
         else if (solver_->predictive || !tree_->preds.empty() || tree_->payoff().icm.enabled)
@@ -663,6 +701,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
       if (done == 0 && hybrid_wanted) {
         const char* fallback = nullptr;
         if (sub || tree_->cfg.preflop) fallback = "subtree and preflop iterations use CPU";
+        else if (tree_->iterations + 1 - discount_restart_ > Solver::kSumCarryFrom) fallback = "long solve";
         else if (tree_->nodes.empty() || tree_->nodes[0].board_len != 3) fallback = "only flop trees solve on both";
         else if (solver_->predictive || !tree_->preds.empty() || tree_->payoff().icm.enabled)
           fallback = "storage or payoff model requires CPU";
@@ -713,6 +752,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
       // copy of the rows takes them again; the others read them at their first pass.
       if (done == 0 && solver_->apply_equity_prior(!sub && !stable_flop && steps == 0 && seconds == 0) && hybrid)
         hybrid->upload(*tree_);
+      late_precision(sub ? done + 1 : tree_->iterations + 1 - discount_restart_);
       cached_root_stats_.reset();
       if (sub) {
         solver_->iterate_subtree(sub->root, static_cast<int>(done + 1), sub->r0.data(), sub->r1.data());
@@ -880,16 +920,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
             best_e = st.exploitability;
             stalled = 0;
           } else if (++stalled == 3) {
-            // decompress() allocates the float32 arrays while the 16-bit ones are still live: the peak
-            // extra is the whole float32 storage, twice the net difference (8 vs 4 bytes per entry).
-            const uint64_t need = 2 * (tree_->memory_bytes_for(false, predictive_) - tree_->memory_bytes_for(true, predictive_));
-            if (need <= available_memory_bytes() * 9 / 10) {
-              cached_root_stats_.reset();
-              tree_->decompress();
-              out_raw("SOLVER: 16-bit storage stopped improving; switched to 32-bit storage\n");
-            } else {
-              out_raw("SOLVER: 16-bit storage stopped improving; 32-bit storage does not fit\n");
-            }
+            to_float32("16-bit storage stopped improving");
           }
         }
         if (info_auto_) {
@@ -921,6 +952,7 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
     release_metal();
     const bool was_hybrid = hybrid != nullptr;
     release_hybrid();
+    solver_->set_sum_carry(false);
     if (hybrid_debug && was_hybrid)
       std::fprintf(stderr, "hybrid: setup %.3f s, iterations %.3f s, reports %.3f s, copies to the tree %.3f s\n",
                    debug_setup, debug_iterations, debug_reports, debug_publish);

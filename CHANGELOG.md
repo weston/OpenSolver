@@ -208,6 +208,10 @@ provided every copy keeps the copyright notice and the license text.
 
 ### Fixed late in development
 
+- **A long solve of a small tree no longer gets more exploitable with time** (#517): late in a solve an
+  iteration changed the strategy sums, and 16-bit regrets, by less than they resolve. A tiny preflop game
+  after 4M iterations: 0.333 -> 0.000 chips in 16-bit storage, 0.019 -> 0.000 in 32-bit. Past 8,192
+  iterations a 16-bit tree moves to 32-bit storage, and past 65,536 the CPU keeps the sums' rounding remainders.
 - Windows: the Build tab's preflop form checks a tree's size against this PC's memory (it read none there, so a
   tree larger than the machine was built anyway), and `tools/jobs.py` / `tools/preflop.py` take `./solver` for
   `solver.exe`. `make test` passes on native Windows again: the packaging checks run `build.sh` through `sh` and

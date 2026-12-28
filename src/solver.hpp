@@ -446,6 +446,19 @@ class Solver {
   // CFR iterations restricted to the subtree at `ni` with the given (canonical) reaches.
   void iterate_subtree(uint32_t ni, int t, const float* r0, const float* r1);
 
+  // Precision late in a solve (#517). Iteration t adds about (gamma + 1) / t of a strategy sum, so in the end
+  // what it adds is no more than the row's rounding step, and the solve gets more exploitable with time. A
+  // tiny preflop game (zero_sum_subset, chips): 16-bit rows 0.004 after 8k iterations, 0.10 after 2M;
+  // float32 0.0001 after 128k, 0.017 after 2M, and 0.0002 there with its sums (not its regrets) in double.
+  // From kFloat32From on Upi's solve loop moves a 16-bit tree to float32 rows, and from kSumCarryFrom on
+  // it has the CPU keep the sums' rounding remainders (set_sum_carry). Only trees with fast iterations get
+  // that far, so the memory is small; where it does not fit, the solve goes on as it was.
+  static constexpr int kFloat32From = 8192, kSumCarryFrom = 65536;
+  // float32 storage only: one more float per slot, so sum + remainder has about twice the digits. Scratch of
+  // a running solve: never saved, and turning it off (or on again, from zero) moves no sum.
+  void set_sum_carry(bool on);
+  bool sum_carry() const { return !sum_carry_.empty(); }
+
   // One full iteration (both players). `t` is the 1-based iteration number.
   void iterate(int t) { iterate(t, first_player); }
   void iterate(int t, int first);
@@ -537,7 +550,12 @@ class Solver {
   // qualify: both children must be terminals at a 5-card board.
   bool call_and_fold(const GNode& sd, const GNode& fold, int p, const float* ro, float* sd_out, float* fold_out) const;
 
+  // The strategy-sum update of a node under set_sum_carry (rp null: only the discount).
+  void add_sums_carried(const GNode& n, const float* rp, const float* sigma, const uint8_t* lockmask,
+                        const uint8_t* pruned);
+
   GameTree& g_;
+  ZVec<float> sum_carry_;  // by GNode::storage, like GameTree::strat; empty when off
   const uint16_t* report_bfloat16_regrets_ = nullptr;
   const uint16_t* report_fp16_sums_ = nullptr;
   bool bfloat_regrets_ = false, fp16_sums_ = false;

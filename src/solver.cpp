@@ -1855,6 +1855,32 @@ void Solver::walk(Walk mode, uint32_t ni, int p, const float* rp, const float* r
   }
 }
 
+void Solver::set_sum_carry(bool on) {
+  if (on && !g_.compressed) sum_carry_.assign(g_.storage_floats, 0.0f);
+  else ZVec<float>().swap(sum_carry_);
+}
+
+void Solver::add_sums_carried(const GNode& n, const float* rp, const float* sigma, const uint8_t* lockmask,
+                              const uint8_t* pruned) {
+  const int H = g_.num_hands(n.player);
+  float* S = g_.strat_rw(n, nullptr);
+  float* C = sum_carry_.data() + n.storage;
+  const double sm = strat_mult_;
+  for (int a = 0; a < n.num_children; ++a) {
+    const size_t row = static_cast<size_t>(a) * H;
+    float* __restrict s = S + row;
+    float* __restrict c = C + row;
+    const float* sa = rp && !(pruned && pruned[a]) ? sigma + row : nullptr;
+    for (int h = 0; h < H; ++h) {
+      if (lockmask && lockmask[h]) continue;
+      const double add = sa ? static_cast<double>(rp[h]) * sa[h] : 0.0;
+      const double y = std::max(0.0, (static_cast<double>(s[h]) + c[h]) * sm + add);
+      s[h] = static_cast<float>(y);
+      c[h] = static_cast<float>(y - s[h]);
+    }
+  }
+}
+
 // The traverser's regret and strategy-sum update at a decision node (extracted from walk_t so the
 // two-phase river walk, #186, runs exactly the same code). out is the node's value under sigma.
 void Solver::traverser_update(const GNode& n, uint32_t ni, int p, const float* rp, const float* ro, const float* sigma,
@@ -1878,7 +1904,9 @@ void Solver::traverser_update(const GNode& n, uint32_t ni, int p, const float* r
   // t > avg_delay and S stays untouched (zero) until then. A 16-bit row is decoded only when this
   // iteration adds to it (sampled averaging skips most early iterations): otherwise S is scratch no
   // loop reads.
-  const bool accum = accumulates(n);
+  const bool carried = sum_carry() && accumulates(n);  // the sums are updated apart (#517)
+  if (carried) add_sums_carried(n, rp, sigma, lockmask, pruned);
+  const bool accum = !carried && accumulates(n);
   float* S = (accum || !g_.compressed) && !from_q
                   ? g_.strat_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * Hp) : nullptr)
                   : sc.a.alloc(static_cast<size_t>(A) * Hp);
@@ -2322,7 +2350,9 @@ void Solver::river_up(int p) {
       // Leave edits, predictive regrets and compact rows to traverser_update.
       if (!n.flags && g_.preds.empty() && (!g_.compressed || !n.pad)) {
         const Discounts d{pos_mult_, neg_mult_, strat_mult_};
-        const bool accum = accumulates(n);
+        const bool carried = sum_carry() && accumulates(n);
+        if (carried) add_sums_carried(n, r.rp, sg, nullptr, nullptr);
+        const bool accum = !carried && accumulates(n);
         if (g_.compressed) {
           if (accum) update_river<true, true>(g_, n, Hp, sg, cv, r.rp, r.out, d);
           else update_river<true, false>(g_, n, Hp, sg, cv, r.rp, r.out, d);
@@ -2867,7 +2897,8 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
   // (one action, flagged or lazily loaded: nothing to update, and its shared rows, preds too, stay zero: #567)
   if (!(n.flags & GF_LOCKED) && !GameTree::shares_row(n)) {
     float* R = g_.regrets_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * Hp) : nullptr);
-    const bool accum = accumulates(n);
+    const bool carried = sum_carry() && accumulates(n);
+    const bool accum = !carried && accumulates(n);
     float* S = accum ? g_.strat_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * Hp) : nullptr) : nullptr;
     // An unreached node had zero counterfactual values this round, so its instantaneous
     // regret is zero: the prediction must not reuse a stale one from an earlier round.
@@ -2877,6 +2908,7 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
       auto it = g_.combo_lock.find(ni);
       if (it != g_.combo_lock.end()) lockmask = it->second.data();
     }
+    if (carried) add_sums_carried(n, rp, sigma, lockmask, nullptr);
     const float pm = pos_mult_, nm = neg_mult_, sm = strat_mult_;
     for (int a = 0; a < A; ++a) {
       float* r = R + static_cast<size_t>(a) * Hp;
@@ -2885,7 +2917,7 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
       const float* sa = rp ? sigma + static_cast<size_t>(a) * Hp : nullptr;
       if (!lockmask && !pr) {  // the common case as straight loops (clang does not unswitch; see regret_row)
         for (int h = 0; h < Hp; ++h) r[h] *= r[h] > 0.0f ? pm : nm;
-        if (rp) {
+        if (rp && accum) {
           for (int h = 0; h < Hp; ++h) s[h] = s[h] * sm + rp[h] * sa[h];
         } else if (accum) {
           for (int h = 0; h < Hp; ++h) s[h] *= sm;
@@ -2897,7 +2929,7 @@ void Solver::strategy_only(uint32_t ni, int p, const float* rp, bool prepared) {
         float x = r[h];
         r[h] = x * (x > 0.0f ? pm : nm);
         if (pr) pr[h] = 0.0f;
-        if (rp) s[h] = s[h] * sm + rp[h] * sa[h];
+        if (rp && accum) s[h] = s[h] * sm + rp[h] * sa[h];
         else if (accum) s[h] *= sm;
       }
     }
@@ -3670,9 +3702,11 @@ void Solver::symmetrize_root_street(int p, float* regrets, float* strategy) {
     ArenaScope sc;
     float* R = regrets ? regrets + n.storage : g_.regrets_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * H) : nullptr);
     float* S = strategy ? strategy + n.storage : g_.strat_rw(n, g_.compressed ? sc.a.alloc(static_cast<size_t>(A) * H) : nullptr);
+    float* C = !strategy && sum_carry() ? sum_carry_.data() + n.storage : nullptr;
     for (int a = 0; a < A; ++a) {
       float* r = R + static_cast<size_t>(a) * H;
       float* s = S + static_cast<size_t>(a) * H;
+      float* c = C ? C + static_cast<size_t>(a) * H : nullptr;
       uint32_t b = 0;
       for (uint32_t e : ends) {
         double sr = 0, ss = 0;
@@ -3680,6 +3714,12 @@ void Solver::symmetrize_root_street(int p, float* regrets, float* strategy) {
         const double inv = 1.0 / static_cast<double>(e - b);
         const float mr = static_cast<float>(sr * inv), ms = static_cast<float>(ss * inv);
         for (uint32_t i = b; i < e; ++i) { r[orb[i]] = mr; s[orb[i]] = ms; }
+        if (C) {  // the remainders' mean, and what the mean of the sums lost (#517)
+          double sc2 = 0;
+          for (uint32_t i = b; i < e; ++i) sc2 += c[orb[i]];
+          const float mc = static_cast<float>(ss * inv - ms + sc2 * inv);
+          for (uint32_t i = b; i < e; ++i) c[orb[i]] = mc;
+        }
         b = e;
       }
     }
@@ -3714,6 +3754,7 @@ void Solver::symmetrize_root_street(int p, float* regrets, float* strategy) {
 void Solver::reset_strategy_sums() {
   // Locked nodes keep their locked strategy in the strat array; combo-locked nodes keep it for the
   // locked combos. Everything else restarts from zero, exactly as if accumulation had been skipped.
+  std::fill(sum_carry_.begin(), sum_carry_.end(), 0.0f);
   const int N = static_cast<int>(g_.nodes.size());
   auto task = [&](int chunk) {
     const int nchunks = std::min(N, 4 * pool().threads());

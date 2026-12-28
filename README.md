@@ -1392,6 +1392,12 @@ solve on the CPU and GPU together is made 16-bit at the solve's start too, being
 time per iteration on Zen 5 (M4: 0 to 15%) with identical results (force with `small_strats compact`,
 #239; every CPU build since #568).
 
+A solve that is left running keeps improving (#517). Late in a solve an iteration changes a strategy sum
+by less than its storage resolves, so past 8,192 iterations a 16-bit tree moves to 32-bit storage
+(`small_strats on` too), and past 65,536 the solve runs on the CPU, which keeps the sums' rounding
+remainders in one more float per entry until the solve stops. Only small trees get that far; where the memory
+does not fit, the solve goes on as it was.
+
 ## Layout
 
 ```

@@ -239,7 +239,8 @@ It's the same engine, without writing UPI by hand.
   runs faster on that tree; set it to pin a count (#276).
 - **Memory.** It is the tree that costs memory, not the solver. `small_strats on` stores strategies
   as 16-bit values and roughly halves it, at a small accuracy cost; `small_strats auto` (the default)
-  decides per tree. Run `estimate_schematic_tree` after setting the ranges and lines but before
+  decides per tree. A 16-bit solve that passes 8,192 iterations moves to 32-bit storage if that fits.
+  Run `estimate_schematic_tree` after setting the ranges and lines but before
   `build_tree` to see what a tree will cost — it answers in MB.
 - **Results are deterministic.** The same script gives bit-identical output on the same build,
   whatever the thread count.

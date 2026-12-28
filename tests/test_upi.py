@@ -1949,6 +1949,46 @@ def check_compact_rows(exe):
     shutil.rmtree(td, ignore_errors=True)
 
 
+def check_long_solve(exe):
+    """#517: a solve left running does not get more exploitable. By iterations: a 16-bit tree moves to 32-bit
+    storage from iteration 8,193 where that fits, and from 65,537 the CPU keeps the sums' rounding remainders."""
+    print("[a long solve of a small tree]")
+    preflop = """set_range OOP AKs|set_range IP AA,72o|set_pot 100 50 0|set_eff_stack 1200|small_strats on
+set_collapse_checkdowns on|set_zero_sum_subset on|clear_preflop_lines|add_preflop_line 250 1200 1200|add_preflop_line 250 250
+add_preflop_line 100 350 1200 1200|add_preflop_line 100 350 350|add_preflop_line 100 100|build_preflop_tree|reset_subset
+set_board Ks8s7h|add_to_subset 30 Ks 8s 7h|add_to_subset 25 Qs Jh 4d|add_to_subset 15 9s 9h 3d
+clear_lines|set_pot 250 250 0|set_eff_stack 1200|add_line 250 500 1200|add_schematic_tree r:0:b250:c
+clear_lines|set_pot 350 350 0|set_eff_stack 1200|add_line 350 700 1200|add_line 350 1200|add_line 700 1200|add_line 1200
+add_schematic_tree r:0:c:b350:c|clear_lines|set_pot 100 100 0|set_eff_stack 1200|add_line 100 200 440 1200
+add_line 200 440 1200|add_schematic_tree r:0:c:c|add_all_flops""".replace("\n", "|").split("|")
+    river = ["set_range OOP AA,KQs,JTs,76s,A5s", "set_range IP KK,AQs,T9s,A4s,88", "set_board Ks8s7h2d3c",
+             "set_pot 0 0 100", "set_eff_stack 300", "small_strats on", "add_line 0 50 200 300", "add_line 50 200 300",
+             "add_line 100 300", "add_line 0 100 300", "build_tree"]
+
+    def solve(tree, steps, free=1 << 20, tail=()):
+        lines = ["set_threads 1", "set_info_freq 1000000", "set_accuracy 0.0000001"] + tree
+        for n in steps:
+            lines += [f"go {n} steps", "wait_for_solver", "calc_results"]
+        p = subprocess.run([exe], input="\n".join(lines + list(tail) + ["exit"]) + "\n", capture_output=True, text=True,
+                           timeout=600, env=dict(os.environ, WSOLVER_FREE_MB=str(free)))
+        # what calc_results says after each solve (the solver's own blocks have a running time)
+        blocks = re.findall(r"SOLVER: stopped.*?Exploitable for: (\S+)", p.stdout, re.S)
+        return [float(x) for x in blocks], p.stdout
+
+    moved = "SOLVER: long solve; switched to 32-bit storage"
+    for name, tree in (("preflop game on three flops", preflop), ("river", river)):
+        e, out = solve(tree, [8192, 291808])
+        check(len(e) == 2 and e[1] <= e[0] and e[1] <= 0.002 and out.count(moved) == 1 and out.index(moved) > out.index("stopped"),
+              f"{name}, 16-bit storage: exploitable for {e} chips after 8,192 and 300,000 iterations")
+    e, out = solve(["ignore_mem_check on"] + river, [8193, 10], free=0)
+    check(len(e) == 2 and moved not in out and out.count("long solve; 32-bit storage does not fit") == 2,
+          "where 32-bit storage does not fit, the solve goes on in 16-bit storage and says so")
+    e, out = solve([l.replace("small_strats on", "small_strats off") for l in river] + ["set_algorithm v4_small"], [65536],
+                   tail=["set_algorithm v4_hybrid", "go 5 steps", "wait_for_solver", "show_iters"])
+    errors = [l for l in out.splitlines() if "ERROR" in l and "set_algorithm" not in l]  # refused without a GPU: then the CPU goes on
+    check("65541" in out.split() and not errors, "a solve resumed past the 65,536th iteration goes on")
+
+
 def check_free_memory(exe):
     """#508: what the solver decides from the memory that is free, on any machine. WSOLVER_FREE_MB stands in
     for the figure, so both sides of each choice are reached: the storage of a postflop tree, a build
@@ -4184,6 +4224,7 @@ def main(exe, big=False):
     check_tree_construction_edges(exe)
     check_compact_rows(exe)
     check_free_memory(exe)
+    check_long_solve(exe)
     check_core_review(exe)
     check_exit_while_parked(exe)
     u = Upi(exe)

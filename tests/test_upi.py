@@ -1985,7 +1985,8 @@ add_line 200 440 1200|add_schematic_tree r:0:c:c|add_all_flops""".replace("\n", 
           "where 32-bit storage does not fit, the solve goes on in 16-bit storage and says so")
     e, out = solve([l.replace("small_strats on", "small_strats off") for l in river] + ["set_algorithm v4_small"], [65536],
                    tail=["set_algorithm v4_hybrid", "go 5 steps", "wait_for_solver", "show_iters"])
-    check("65541" in out and "ERROR" not in out, "a solve resumed past the 65,536th iteration goes on")
+    errors = [l for l in out.splitlines() if "ERROR" in l and "set_algorithm" not in l]  # refused without a GPU: then the CPU goes on
+    check("65541" in out.split() and not errors, "a solve resumed past the 65,536th iteration goes on")
 
 
 def check_free_memory(exe):

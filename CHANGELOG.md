@@ -187,6 +187,8 @@ provided every copy keeps the copyright notice and the license text.
   25bb tree.
 - `make release` builds `./solver-release` with LTO. PGO is available behind `PGO=1` but off by
   default: it measures at parity and roughly doubles build time.
+- The macOS and Windows apps carry the MIT License and `THIRD-PARTY-NOTICES.txt`, the licenses of the software
+  inside them: Python, OpenSSL and the other libraries in it, zlib and the MinGW-w64 runtime (#207).
 - `make install` / `make uninstall` with `PREFIX`, `DESTDIR`, `BINNAME` and `INSTALL_BIN`.
 - `make dist` produces a checksummed source tarball.
 - `make macos-pkg` produces an installer for macOS (Apple Silicon, 13.3 or later): `OpenSolver.app` in

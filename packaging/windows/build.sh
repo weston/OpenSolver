@@ -24,6 +24,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$ROOT/packaging/windows"
 cd "$ROOT"
 
+# A new Python: update THIRD-PARTY-NOTICES.txt too (tests/test_packaging.py compares the versions)
 PY_VERSION=3.13.18
 PY_RELEASE=20261110
 PY_SHA256=2e0fed09d48989f64c9305da9ff2d37a41c0d13ab2aa6283405b2b620dfbf805
@@ -137,6 +138,7 @@ files | while IFS= read -r f; do
   mkdir -p "$APP/$(dirname "$f")"
   install -m 644 "$f" "$APP/$f"
 done
+install -m 644 LICENSE THIRD-PARTY-NOTICES.txt "$APP/"   # as in the macOS app (#207)
 
 tar -xzf "$TARBALL" -C "$APP"   # -> python
 PY="$APP/python"

@@ -18,6 +18,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$ROOT/packaging/macos"
 cd "$ROOT"
 
+# A new Python: update THIRD-PARTY-NOTICES.txt too (tests/test_packaging.py compares the versions)
 PY_VERSION=3.13.18
 PY_RELEASE=20261110
 PY_SHA256=7a2384641584ab9984221fcb0fc9265df465922af71be71410529e2a9c3f0540
@@ -106,6 +107,8 @@ files | while IFS= read -r f; do
   mkdir -p "$RES/$(dirname "$f")"
   install -m 644 "$f" "$RES/$f"
 done
+# What Python carries inside (OpenSSL and others) is only in our notices: its own file does not name it (#207)
+install -m 644 LICENSE THIRD-PARTY-NOTICES.txt "$RES/"
 
 tar -xzf "$TARBALL" -C "$RES"   # -> Resources/python
 PY="$RES/python"

@@ -67,8 +67,8 @@ make install    # installs the binary as `opensolver` under /usr/local (see belo
 
 ### Installing
 
-`make install` copies the binary to `$PREFIX/bin/opensolver` and the docs and LICENSE to
-`$PREFIX/share/doc/opensolver`, with `PREFIX` defaulting to `/usr/local`:
+`make install` copies the binary to `$PREFIX/bin/opensolver` and the docs, the license
+and the third-party notices to `$PREFIX/share/doc/opensolver`, with `PREFIX` defaulting to `/usr/local`:
 
 ```sh
 make install                        # /usr/local/bin/opensolver (may need sudo)
@@ -1435,3 +1435,6 @@ New agents: read [INSTRUCTIONS_FOR_SUBAGENTS.md](INSTRUCTIONS_FOR_SUBAGENTS.md).
 OpenSolver is released under the [MIT License](LICENSE). You can use, modify, redistribute and sell it;
 the one condition is credit: keep the copyright notice and the license text with every copy or
 substantial portion of the code.
+
+The macOS and Windows apps also contain Python, OpenSSL and other open-source software. Their licenses
+are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which is inside both apps too.

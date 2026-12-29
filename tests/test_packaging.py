@@ -73,7 +73,7 @@ def test_dist():
 
     # The files a recipient cannot build or evaluate the release without. Judged against HEAD for the
     # same reason: if one of these is not committed yet, that is the commit's problem, not dist's.
-    for need in ("Makefile", "README.md", "LICENSE", "CHANGELOG.md", "src/solver.cpp", "src/version.hpp",
+    for need in ("Makefile", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.txt", "CHANGELOG.md", "src/solver.cpp", "src/version.hpp",
                  "docs/commands.md", "tests/test_upi.py", "bench/run.py"):
         if need in committed:
             check(need in rel, f"tarball contains {need}")
@@ -118,7 +118,7 @@ def test_install():
             out = subprocess.run([binary], input="show_version\nexit\n",
                                  capture_output=True, text=True).stdout
             check(f"OpenSolver {version()}" in out.splitlines(), "installed binary reports the OpenSolver version")
-        for doc in ("README.md", "LICENSE", "commands.md"):
+        for doc in ("README.md", "LICENSE", "THIRD-PARTY-NOTICES.txt", "commands.md"):
             check(os.path.exists(os.path.join(td, "usr", "local", "share", "doc", "opensolver", doc)),
                   f"doc installed: {doc}")
         r = make("uninstall", f"DESTDIR={td}")
@@ -145,6 +145,22 @@ def test_commands_doc():
     check(not errors, f"every command has a row, every row a command, the count is right {errors[:3]}")
     if stale:  # any source edit moves lines: not a failure
         print(f"  note: {len(stale)} line link(s) drifted; python3 tools/check_commands_doc.py --fix")
+
+
+def test_notices():
+    """The licences of what the apps contain (#207) go into both apps and name the Python that is in them."""
+    print("[third-party notices]")
+    text = open(os.path.join(ROOT, "THIRD-PARTY-NOTICES.txt"), encoding="utf-8").read()
+    for app in ("macos", "windows"):
+        sh = open(os.path.join(ROOT, "packaging", app, "build.sh"), encoding="utf-8").read()
+        py, rel = (re.search(rf"^{k}=(\S+)$", sh, re.M).group(1) for k in ("PY_VERSION", "PY_RELEASE"))
+        check(f"Python {py}\n" in text and f"python-build-standalone {rel}\n" in text,
+              f"{app}: the notices are for the Python in the app ({py}, {rel}); after an update, take the licences of the new one")
+        check(re.search(r"^install -m 644 LICENSE THIRD-PARTY-NOTICES\.txt ", sh, re.M) is not None,
+              f"{app}: the licence and the notices go into the app")
+    names = re.findall(r"^  \d+\. (.+)$", text.split("=" * 100)[0], re.M)   # the list at the top
+    check(len(names) == 11 and all(re.search(rf"^={{100}}\n\d+\. {re.escape(n)}\nIn: ", text, re.M) for n in names),
+          f"each part on the list has its licence below ({len(names)})")
 
 
 def test_macos_app():
@@ -294,7 +310,8 @@ def test_windows_app():
     check(all(removed.count(t) == 2 for t in tops),
           f"the installer clears and the uninstaller removes each of the app's folders {tops} ({removed})")
     deleted = re.findall(r'Delete "\$INSTDIR\\([^"\\]+)"', nsi)
-    check({"OpenSolver.exe", "solver.exe", "WebView2Loader.dll", "WebView2-LICENSE.txt", "${UNINSTALLER}"} <= set(deleted),
+    check({"OpenSolver.exe", "solver.exe", "WebView2Loader.dll", "WebView2-LICENSE.txt", "LICENSE",
+           "THIRD-PARTY-NOTICES.txt", "${UNINSTALLER}"} <= set(deleted),
           f"and its top-level files ({deleted})")
     check("RequestExecutionLevel user" in nsi and "$LOCALAPPDATA\\Programs\\" in nsi,
           "a per-user install, into %LOCALAPPDATA%\\Programs")
@@ -340,6 +357,7 @@ def test_windows_app():
 if __name__ == "__main__":
     test_commands_doc()
     test_windows_app()   # before the macOS checks, which cannot run build.sh on Windows (#537)
+    test_notices()
     test_macos_app()
     test_dist()
     test_install()

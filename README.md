@@ -1430,6 +1430,13 @@ Work is tracked in GitHub issues and lands through pull requests reviewed by the
 New agents: read [INSTRUCTIONS_FOR_SUBAGENTS.md](INSTRUCTIONS_FOR_SUBAGENTS.md). See [AGENTS.md](AGENTS.md) for the workflow (claiming issues, branches, PRs, review), the ground rules
 (clean-room, tests green), the code map and the list of verified PioSOLVER behaviors.
 
+## Relationship to PioSOLVER
+
+OpenSolver is an independent project. It isn't affiliated with, sponsored by or endorsed by PioSOLVER.
+PioSOLVER is a trademark of its owner, and is named here only to describe compatibility and comparisons.
+OpenSolver was written from the public UPI documentation and from observing how the program responds to
+commands. It contains no PioSOLVER code.
+
 ## License
 
 OpenSolver is released under the [MIT License](LICENSE). You can use, modify, redistribute and sell it;

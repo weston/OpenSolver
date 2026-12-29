@@ -2,7 +2,7 @@
 
 All notable changes to OpenSolver. Versions follow [semantic versioning](https://semver.org/).
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-28
 
 First release. A heads-up no-limit hold'em solver for postflop and full preflop trees, speaking the
 PioSOLVER-compatible UPI text protocol. Independent implementation from the public UPI

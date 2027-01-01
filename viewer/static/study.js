@@ -1751,6 +1751,7 @@ async function holdUnlocked() {
   if (S.decId === S.id) S.dec = data;
   HOLD.shown = true;
   $("unlocked-tag").classList.remove("hidden");
+  $("lock-tag").classList.add("unlocked-held");   // what is shown is not the lock
   renderStrip();
   renderMatrix();
 }
@@ -1767,6 +1768,7 @@ function releaseUnlocked() {
     HOLD.saved = null;
   }
   $("unlocked-tag").classList.add("hidden");
+  $("lock-tag").classList.remove("unlocked-held");
   renderStrip();
   renderMatrix();
 }

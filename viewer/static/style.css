@@ -391,6 +391,17 @@ input.flop-filter { width: 100%; margin-top: 5px; height: 22px; padding: 0 6px; 
 .matrix.stale { opacity: .55; filter: saturate(.7); transition: opacity .2s; }
 .matrix.raw { display: block; overflow: auto; font-family: var(--mono); font-size: 11px; white-space: pre; background: var(--surface); border-radius: var(--radius); padding: 12px; }
 
+.tag.unlocked-held { display: none; }
+
+/* the Keys panel: the Study shortcuts, listed from the same table the handler uses (#915) */
+.keys-panel { position: absolute; z-index: 30; top: 8px; right: 8px; width: min(350px, calc(100% - 16px)); max-height: calc(100% - 16px); overflow-y: auto;
+  padding: 10px 14px 12px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow-pop); font-size: 12px; }
+.keys-panel h3 { margin: 0 0 8px; font-size: 13px; }
+.keys-list { display: flex; flex-direction: column; gap: 5px; }
+.keys-list .kr { display: flex; gap: 10px; align-items: baseline; }
+.keys-list kbd { flex: none; min-width: 78px; font: 600 11px var(--mono); padding: 1px 6px; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 5px; background: var(--surface-3); color: var(--text-2); text-align: center; }
+.keys-list .kd { color: var(--text-2); line-height: 1.35; }
+
 .empty-state { position: absolute; inset: 0; display: grid; place-items: center; }
 .empty-card { text-align: center; padding: 28px 32px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-pop); }
 .empty-title { font-size: 17px; font-weight: 700; margin-bottom: 4px; }

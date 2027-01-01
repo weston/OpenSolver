@@ -110,6 +110,8 @@ class Solver:
         self.locks = {}          # node id -> "node" | "combos": locks set from the viewer (#200)
         self.drill_variant = None
         self.undo = None         # {"path", "time"}: lossless save of the tree before its first lock
+        self.undo_reader = None  # its reader process (#915): /api/lock/unlocked asks it, never this solver
+        self.undo_reader_lock = threading.Lock()  # pointer swaps only; a load must not hold cmd_lock
         self.start()
 
     def start(self):
@@ -449,6 +451,11 @@ class Solver:
         if self.browse_snapshot:
             self.browse_snapshot.cleanup()
             self.browse_snapshot = None
+        # the reader only ever read the undo copy: with the copy gone it has nothing to read (#915)
+        with self.undo_reader_lock:
+            r, self.undo_reader = self.undo_reader, None
+        if r is not None:
+            close_side_solver(r)
         if self.undo:
             try:
                 os.remove(self.undo["path"])
@@ -861,26 +868,14 @@ def _api_main(solver, lib, method, path, query, body):
                      "children": parse_children(solver.cmd("show_children " + node_id))}
 
     if path == "/api/strategy":
-        node_id = node_id_arg(query)
-        node = parse_node_block(solver.cmd("show_node " + node_id))
-        if node["type"] not in ("OOP_DEC", "IP_DEC"):
-            return 200, {"node": node, "children": parse_children(solver.cmd("show_children " + node_id))}
-        actor = "OOP" if node["type"] == "OOP_DEC" else "IP"
-        kids = parse_children(solver.cmd("show_children " + node_id))
-        raw = solver.cmd("show_strategy " + node_id)
-        rows = [l for l in raw.split("\n") if l.strip()]
-        if any(len(r.split()) != NUM_COMBOS for r in rows):
-            # Not a postflop 1326 layout (e.g. a preflop node): hand the raw text to the UI.
-            return 200, {"node": node, "children": kids, "actor": actor, "raw": raw}
-        return 200, {"node": node, "children": kids, "actor": actor,
-                     "freq": [parse_floats(r, NUM_COMBOS) for r in rows],
-                     "reach": parse_floats(solver.cmd(f"show_range {actor} " + node_id), NUM_COMBOS),
-                     "ev": ev_pair(solver, actor, node_id)}
+        return 200, strategy_answer(solver, node_id_arg(query))
 
     if path == "/api/lock_state":
         return 200, lock_state(solver, node_id_arg(query))
     if path == "/api/lock/export":
         return 200, op_lock_export(solver)
+    if path == "/api/lock/unlocked":
+        return 200, op_lock_unlocked(solver, node_id_arg(query))
 
     if path == "/api/path":
         # Every node from the root to `id`, in one call, so the UI can draw the action line (#112).
@@ -1567,6 +1562,26 @@ def _decision(solver, node_id):
     return node, parse_children(solver.cmd("show_children " + node_id))
 
 
+def strategy_answer(solver, node_id, evs=True):
+    """GET /api/strategy's answer for a node, from a solver holding this tree (#112).
+    /api/lock/unlocked (#915) hands the same shape back, read from the kept unlocked copy, with null
+    EVs (evs=False): they would read the whole tree below the node."""
+    node = parse_node_block(solver.cmd("show_node " + node_id))
+    if node["type"] not in ("OOP_DEC", "IP_DEC"):
+        return {"node": node, "children": parse_children(solver.cmd("show_children " + node_id))}
+    actor = "OOP" if node["type"] == "OOP_DEC" else "IP"
+    kids = parse_children(solver.cmd("show_children " + node_id))
+    raw = solver.cmd("show_strategy " + node_id)
+    rows = [l for l in raw.split("\n") if l.strip()]
+    if any(len(r.split()) != NUM_COMBOS for r in rows):
+        # Not a postflop 1326 layout (e.g. a preflop node): hand the raw text to the UI.
+        return {"node": node, "children": kids, "actor": actor, "raw": raw}
+    return {"node": node, "children": kids, "actor": actor,
+            "freq": [parse_floats(r, NUM_COMBOS) for r in rows],
+            "reach": parse_floats(solver.cmd(f"show_range {actor} " + node_id), NUM_COMBOS),
+            "ev": ev_pair(solver, actor, node_id) if evs else {"ev": [None] * NUM_COMBOS, "matchups": None}}
+
+
 def lock_state(solver, node_id):
     """GET /api/lock_state?id= (#200): is the node locked, which combos, and the session's lock list."""
     node, _ = _decision(solver, node_id)
@@ -1757,6 +1772,42 @@ def op_lock_revert(solver):
         solver.reset_series()
         solver.clear_partial()
     return {"ok": True}
+
+
+def close_side_solver(s):
+    """End a side solver process (not the browser's main one) and close its pipes."""
+    from jobs_api import jobs   # (it imports this module: not at the top)
+    jobs.close_solver(s)
+
+
+def unlocked_reader(solver):
+    """The reader of the kept copy of the unlocked solve (#915), a solver process of its own so
+    /api/lock/unlocked never touches the main solver's tree or disturbs a running solve. Started
+    on first ask and kept with the copy (the tree file stays loaded between asks); the reader
+    dies with the copy (forget_locks) and with the server."""
+    with solver.undo_reader_lock:
+        r = solver.undo_reader
+        if r is not None and (r.dead or r.proc.poll() is not None):
+            close_side_solver(r)
+            r = solver.undo_reader = None
+        if r is None and solver.undo:
+            r = Solver(solver.exe, discover_devices=False)
+            try:
+                # not `full`: the nodes are read as they are asked for, so a large tree is not in memory twice
+                r.cmd(f'load_tree "{solver.undo["path"]}"', timeout=3600)
+            except BaseException:
+                close_side_solver(r)
+                raise
+            solver.undo_reader = r
+        if r is None:
+            raise SolverError("no unlocked copy of this tree was kept")
+        return r
+
+
+def op_lock_unlocked(solver, node_id):
+    """GET /api/lock/unlocked?id= (#915): /api/strategy's answer for the node, but from the copy
+    of the tree kept before its first lock (Browse's hold C). The main solver is never asked."""
+    return strategy_answer(unlocked_reader(solver), node_id, evs=False)
 
 
 def tree_config_from_body(b):
@@ -2148,7 +2199,10 @@ def main(argv=None):
             if _flop:
                 _flop.close()
         finally:
-            for s in ([solver] + (_resolver.solvers() if _resolver else []) + ([_refiner.rsolver] if _refiner else [])):
+            solvers = [solver] + (_resolver.solvers() if _resolver else []) + ([_refiner.rsolver] if _refiner else [])
+            if solver.undo_reader:   # the lock undo copy's reader dies with the server too (#915)
+                solvers.append(solver.undo_reader)
+            for s in solvers:
                 try:
                     s.proc.kill()
                 except Exception:

@@ -853,7 +853,12 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
   The side panel takes a quarter of the window; drag the grip on its left edge to resize it (double-click to
   reset). The width is remembered.
 
-  Keys: ← or Backspace goes up one node, Esc unpins. The URL (`#study=r:0:b12&mode=ev&pin=AQs`,
+  Keys (**Keys** under the matrix, or `?`, lists them): **1–9** take the n-th action in the
+  strip (same as clicking its card), **←** or Backspace goes up one node, Esc unpins.
+  **S / R / E** switch the matrix (Strategy / Range / EV), **O / I** the shown player,
+  **H / T / B / G / X** the side tabs. On a tree that kept a copy of its unlocked solve, holding
+  **C** shows the node's strategy from before the locks while it is held. None fire while typing,
+  with a dialog open, or with Ctrl / Alt / Meta held. The URL (`#study=r:0:b12&mode=ev&pin=AQs`,
   `&side=blockers&blk=AhKd`, `&side=graphs`) links to the current node and view.
 - **Sizes (#117):** at any decision, **Sizes…** opens a small panel with the acting player's sizes
   there (bets as % of the pot; raises as % of the pot after the call, or `2.5x`; `a` = all-in). It
@@ -994,7 +999,7 @@ its HTTP API without a solver.
 - **Re-solve:**
   - *Whole tree* keeps solving everything, so earlier decisions adapt to the lock. In the test spot, locking IP to over-fold to the flop bet takes OOP's betting from 52% to 98%.
   - *From this node…* solves only below the node (Solve further), with the ranges reaching it fixed.
-- **Undo:** by default the first lock keeps a lossless copy of the unlocked solve. *Revert to unlocked solve* loads it back, and it can be solved further. *Unlock* / *Unlock all* remove locks but keep the current strategies as the starting point. *Unlock all* also clears the locks a loaded save came with. On a street the fast preview has refined, *Lock as solved* locks the strategy shown (the refined one).
+- **Undo:** by default the first lock keeps a lossless copy of the unlocked solve. *Revert to unlocked solve* loads it back, and it can be solved further. *Unlock* / *Unlock all* remove locks but keep the current strategies as the starting point. *Unlock all* also clears the locks a loaded save came with. On a street the fast preview has refined, *Lock as solved* locks the strategy shown (the refined one). While the copy is kept, holding **C** in Browse shows the node's strategy from it (`GET /api/lock/unlocked?id=`, read by a solver process of its own, never the one being browsed).
 - **Saving:** locks are saved with the tree. `dump_tree` / `load_tree` keep the lock flags and the locked strategies (exact with `lossless`, within 1/2047 by default).
 - **Spots:** *Save spot…* on a tree built from the form stores its locks in the spot (`locks` in the config JSON, from `GET /api/lock/export`), and the save preview lists them. Building that spot again with the form unchanged sets them again before the solve (`POST /api/lock/apply`). A lock whose node is gone or has other actions is skipped and reported. An edited form builds without the spot's locks, since they belong to the saved tree.
 - **Subgame re-solve:** *Re-solve…* at a node keeps the main tree's locks at or below it. Their ids move into the subgame (the node becomes `r:0`, or `r:0:c` behind the forced-check wrapper). A locked node that the edited sizes no longer make, or whose actions changed, is reported as not in the new tree. `"locks": false` in `/api/resolve/start` re-solves without them. The size search ignores locks.

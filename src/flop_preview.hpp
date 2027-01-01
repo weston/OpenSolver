@@ -22,7 +22,7 @@ struct FlopPreviewOptions {
   // kPatience times as long, and it fails if it does not reach kLeast: what it has then is not worth showing.
   double seconds = 2;
   int iterations = 0;  // 0: no limit
-  static constexpr int kEnough = 150, kLeast = 75;
+  static constexpr int kEnough = 250, kLeast = 100;
   static constexpr double kPatience = 4;
   int turns = 0, rivers = 0;  // cards dealt an iteration, and rivers on each of them (0: the defaults)
 };

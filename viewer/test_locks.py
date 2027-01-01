@@ -336,6 +336,42 @@ class LocksTest(unittest.TestCase):
             except Exception:
                 pass
 
+    def test_7_unlocked_solve_endpoint(self):
+        """GET /api/lock/unlocked (#915): the kept copy's strategy at the node, from a reader of
+        its own; the main solver is never reloaded. 4xx when no copy was kept."""
+        self.build_and_solve()
+        st, r = self.req("/api/lock/unlocked?id=" + urllib.parse.quote(FACING))
+        self.assertEqual(st, 400, r)
+        self.assertIn("no unlocked copy", r.get("error", ""))
+
+        before = self.strategy(FACING)
+        kids = [c["id"].rsplit(":", 1)[1] for c in before["children"]]
+        fold = [[1.0 if k == "f" else 0.0] * NUM for k in kids]
+        self.ok("/api/lock", "POST", {"id": FACING, "mode": "node", "freq": fold, "snapshot": True})
+        self.assertAlmostEqual(self.overall(self.strategy(FACING), "f"), 1.0, places=4, msg="the node is locked")
+
+        u = self.ok("/api/lock/unlocked?id=" + urllib.parse.quote(FACING))
+        self.assertIsNotNone(self.solver.undo_reader, "a reader process answers")
+        self.assertEqual(set(u), set(before), "the same shape as /api/strategy")
+        self.assertEqual([c["id"] for c in u["children"]], [c["id"] for c in before["children"]])
+        self.assertEqual(u["reach"], before["reach"])
+        diff = max(abs((a or 0) - (b or 0)) for ra, rb in zip(u["freq"], before["freq"]) for a, b in zip(ra, rb))
+        self.assertLess(diff, 1e-6, "the strategy from before the lock")
+        again = self.strategy(FACING)
+        self.assertAlmostEqual(self.overall(again, "f"), 1.0, places=4,
+                               msg="asking it changes nothing in the main tree")
+
+        # nodes without a strategy (a deal) answer like /api/strategy does
+        u = self.ok("/api/lock/unlocked?id=" + urllib.parse.quote("r:0:b24:c"))
+        self.assertEqual(set(u) - {"ok"}, {"node", "children"}, u.keys())
+        self.assertEqual(u["node"]["type"], "SPLIT_NODE")
+
+        # revert uses the copy up: the reader dies with it and the endpoint says 4xx again
+        self.ok("/api/lock/revert", "POST", {})
+        self.assertIsNone(self.solver.undo_reader, "the reader is closed with the copy")
+        st, r = self.req("/api/lock/unlocked?id=" + urllib.parse.quote(FACING))
+        self.assertEqual(st, 400, r)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]], verbosity=2)

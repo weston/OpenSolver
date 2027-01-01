@@ -15,6 +15,7 @@ import { rebuildWithBoard } from "./build.js";
 import { syncFurther } from "./further.js";
 import { autoTrees, autoTreeMode } from "./settings.js";
 import { dealName, seat, flopCards, sortFlops, flopMatches, preflopRaise } from "./preflop.js";
+import { KEYS, actionFor } from "./shortcuts.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -186,6 +187,7 @@ function overallFreqs(d, acts) {
 }
 
 export async function gotoNode(id) {
+  releaseUnlocked();   // the held-C view belongs to the node left (#915)
   const seq = ++S.seq;
   S.target = id;   // the latest navigation's node (a live refresh must not override a click in flight)
   try {
@@ -1689,6 +1691,86 @@ function goUp() {
   if (S.path.length > 1) gotoNode(S.path[S.path.length - 2].id);
 }
 
+/* ------------------------------------------------------------------ keyboard shortcuts (#915) */
+
+/** Run what shortcuts.js's actionFor mapped a key press to (`e` the KeyboardEvent). */
+function runShortcut(what, e) {
+  if (what.do === "back") {
+    e.preventDefault();
+    goUp();
+  } else if (what.do === "escape") {
+    S.pinned = null; S.handCombos = null; clearCategorySelection();
+    markSel(); renderSide();
+  } else if (what.do === "help") {
+    showKeysPanel($("keys-panel").classList.contains("hidden"));
+  } else if (what.do === "close-help") {
+    showKeysPanel(false);
+  } else if (what.do === "action") {
+    const b = document.querySelectorAll("#strip .action")[what.n - 1];
+    if (b && !b.disabled) b.click();   // exactly what clicking the card does (deal card picker included)
+  } else if (what.do === "click") {
+    const b = document.querySelector(what.sel);
+    if (b && !b.disabled && b.offsetParent !== null) b.click();   // a hidden or disabled button: nothing
+  } else if (what.do === "unlocked") {
+    holdUnlocked();
+  }
+}
+
+/** The Keys panel lists the same table the key handler consults. */
+function showKeysPanel(open) {
+  const box = $("keys-panel");
+  if (open && box.classList.contains("hidden")) {
+    const list = el("div", "keys-list");
+    for (const k of KEYS) {
+      const row = el("div", "kr");
+      row.append(el("kbd", null, k.show), el("div", "kd", k.help));
+      list.appendChild(row);
+    }
+    box.replaceChildren(el("h3", null, "Keys in Browse"), list);
+  }
+  box.classList.toggle("hidden", !open);
+}
+
+/* ---- hold C: this node's strategy as it was before it was locked ---- */
+
+const HOLD = { held: false, shown: false, saved: null, seq: 0 };
+
+/** Keydown on C (#915): while held, show /api/lock/unlocked's answer — the kept copy of the
+ *  solve from before the first lock — in the strip and the matrix. With no copy it does nothing. */
+async function holdUnlocked() {
+  if (!S.loaded || HOLD.held) return;
+  HOLD.held = true;
+  const seq = ++HOLD.seq, id = S.id;
+  let data;
+  try { data = await get(`${S.base}/lock/unlocked?id=` + q(id)); }
+  catch (e) { if (HOLD.held && seq === HOLD.seq) releaseUnlocked(); return; }
+  // let go while the request was out, or moved elsewhere meanwhile: show nothing
+  if (!HOLD.held || seq !== HOLD.seq || S.id !== id || !data.freq) return;
+  HOLD.saved = { cur: S.cur, dec: S.dec };
+  S.cur = data;
+  if (S.decId === S.id) S.dec = data;
+  HOLD.shown = true;
+  $("unlocked-tag").classList.remove("hidden");
+  renderStrip();
+  renderMatrix();
+}
+
+/** Keyup, window blur or navigation: back to the main tree's strategy (a no-op when none of it is shown). */
+function releaseUnlocked() {
+  HOLD.held = false;
+  HOLD.seq++;
+  if (!HOLD.shown) return;
+  HOLD.shown = false;
+  if (HOLD.saved) {
+    S.cur = HOLD.saved.cur;
+    S.dec = HOLD.saved.dec;
+    HOLD.saved = null;
+  }
+  $("unlocked-tag").classList.add("hidden");
+  renderStrip();
+  renderMatrix();
+}
+
 /* ------------------------------------------------------------------ wiring */
 
 // The job batch the open save belongs to (#331): its aggregate report can be run at the current node.
@@ -1780,17 +1862,21 @@ export function initStudy() {
   document.querySelectorAll(".side-tabs button").forEach((b) => {
     b.onclick = () => { S.side = b.dataset.side; if (S.loaded) { renderSide(); syncUrl(); } };
   });
+  // Shortcuts (#915): shortcuts.js's table maps key + context to what to do; this runs it.
   document.addEventListener("keydown", (e) => {
-    if (document.getElementById("view-study").classList.contains("hidden")) return;
-    if (e.target.closest("input, textarea, dialog")) return;
-    if (e.key === "ArrowLeft" || e.key === "Backspace") {
-      e.preventDefault();
-      goUp();
-    } else if (e.key === "Escape") {
-      S.pinned = null; S.handCombos = null; clearCategorySelection();
-      markSel(); renderSide();
-    }
+    const what = actionFor(e.key, {
+      study: !document.getElementById("view-study").classList.contains("hidden"),
+      typing: !!e.target.closest("input, textarea, select, [contenteditable]"),
+      dialog: !!(e.target.closest("dialog") || document.querySelector("dialog[open]")),
+      helpOpen: !$("keys-panel").classList.contains("hidden"),
+      repeat: e.repeat, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey,
+    });
+    if (what) runShortcut(what, e);
   });
+  // C is a hold: let go, a blur or navigation (gotoNode) all end it
+  document.addEventListener("keyup", (e) => { if (e.key.toLowerCase() === "c") releaseUnlocked(); });
+  window.addEventListener("blur", releaseUnlocked);
+  $("btn-keys").onclick = () => showKeysPanel($("keys-panel").classList.contains("hidden"));
 }
 
 function syncUrl() {

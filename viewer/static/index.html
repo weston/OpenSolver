@@ -75,6 +75,7 @@
           <div class="node-tags">
             <span id="variant-tag" class="tag busy hidden">Custom sizes</span>
             <span id="lock-tag" class="tag lock hidden" title="This strategy is a lock you set, not a solver output">Locked</span>
+            <span id="unlocked-tag" class="tag lock hidden" title="The kept copy of the solve from before the first lock">Unlocked solve - let go of C to return</span>
             <span id="drill-lock-seat" class="tag lock hidden"></span>
             <span id="rs-busy" class="tag busy hidden"></span>
             <span id="live-tag" class="tag hidden"></span>
@@ -85,8 +86,10 @@
       <div id="strip" class="strip"></div>
       <div class="matrix-wrap">
         <div id="matrix" class="matrix"></div>
+        <div id="keys-panel" class="keys-panel hidden" role="dialog" aria-label="Keyboard shortcuts"></div>
         <div class="matrix-foot">
           <div id="matrix-note" class="matrix-note"></div>
+          <button id="btn-keys" class="btn tiny ghost" title="Keyboard shortcuts (?)">Keys</button>
           <label class="matrix-opt" title="Scale the boxes so the hand with the most weight here fills its box, and the others keep their proportions: readable however few hands reach this node. Off: a box's height is its hand's weight here"><input id="normalize-heights" type="checkbox" checked> Normalize heights</label>
         </div>
         <div id="empty-state" class="empty-state hidden">

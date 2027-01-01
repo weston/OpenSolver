@@ -2,6 +2,15 @@
 
 All notable changes to OpenSolver. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- **Instant flop preview** (#914): Browse opens within seconds of Build & solve on a close estimate of the flop
+  strategy, and changes to the exact solve once that is within 1.5% of the pot. Settings → Instant flop preview,
+  on by default. UPI: `flop_preview <seconds> [<iterations>] [tree]`. Inspired by
+  [Riffle](https://github.com/rwt-9829/riffle); see the README's Credits.
+- **Keyboard shortcuts in Browse** (#915): 1–9 take an action, letters switch the matrix and the side tabs, and
+  holding C on a locked tree shows the unlocked solve. `?` lists them.
+
 ## 0.1.0 — 2026-12-28
 
 First release. A heads-up no-limit hold'em solver for postflop and full preflop trees, speaking the

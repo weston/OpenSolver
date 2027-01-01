@@ -13,7 +13,7 @@ NATIVE_ARCH := -march=native
 endif
 CXXFLAGS ?= -std=c++20 -O3 $(NATIVE_ARCH) -Wall -Wextra -DNDEBUG
 LDLIBS   := -lz -lpthread
-SRC      := src/cards.cpp src/eval.cpp src/range.cpp src/action_tree.cpp src/game.cpp src/equity_prior.cpp src/solver.cpp src/flop_stability.cpp \
+SRC      := src/cards.cpp src/eval.cpp src/range.cpp src/action_tree.cpp src/game.cpp src/equity_prior.cpp src/solver.cpp src/flop_stability.cpp src/flop_preview.cpp \
             src/parallel.cpp src/equity.cpp src/categories.cpp src/pfh2h.cpp src/upi.cpp src/upi_nodes.cpp src/upi_save.cpp src/upi_smart.cpp
 ifeq ($(shell uname -s),Darwin)
 ifneq ($(filter aarch64 arm64,$(TARGET_ARCH)),)
@@ -96,6 +96,7 @@ test: solver build/test_eval build/test_range build/test_categories build/test_s
 	python3 viewer/test_drill_analysis.py
 	if command -v node >/dev/null; then node viewer/test_drill_controls_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_drill_controls_js.mjs; else echo "node not found: skipping viewer/test_drill_controls_js.mjs"; fi
 	python3 viewer/test_refine.py ./solver
+	python3 viewer/test_flop_preview.py ./solver
 	python3 viewer/test_device_bench.py ./solver
 
 test-big: solver build/test_eval build/test_range build/test_categories build/test_solver build/test_pfh2h build/test_parallel build/test_flop_subsets build/flop_subsets
@@ -137,6 +138,7 @@ test-big: solver build/test_eval build/test_range build/test_categories build/te
 	python3 viewer/test_drill_analysis.py
 	if command -v node >/dev/null; then node viewer/test_drill_controls_js.mjs; elif [ -x $(JSC) ]; then $(JSC) viewer/jsc_prelude.js -m viewer/test_drill_controls_js.mjs; else echo "node not found: skipping viewer/test_drill_controls_js.mjs"; fi
 	python3 viewer/test_refine.py ./solver
+	python3 viewer/test_flop_preview.py ./solver
 	python3 viewer/test_device_bench.py ./solver
 
 # Cross-compile a static Windows binary (solver.exe) from macOS/Linux with mingw-w64. ZLIB_DIR must

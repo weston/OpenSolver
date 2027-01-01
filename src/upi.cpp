@@ -1,5 +1,6 @@
 // UPI core: input loop, output/END handling, settings, tree building, solving thread.
 #include "upi.hpp"
+#include "flop_preview.hpp"
 #include "gpu.hpp"
 #include "flop_stability.hpp"
 
@@ -1253,6 +1254,70 @@ std::string Upi::estimate_text(const Args& args) {
          std::to_string(bs >> 20) + " MB";
 }
 
+// Extension (#914): flop_preview <seconds> [<iterations>] [tree]: a quick, approximate flop strategy of the
+// tree that is set up (no build_tree needed), to show while the exact solve is on its way. It stops at the time
+// or at the iterations, whichever comes first (FlopPreviewOptions). Without `tree` it changes nothing.
+// With it the solver is left holding the flop's decisions alone, every later street checked down, with the
+// preview's strategies in them: the browsing commands then answer for them, with the built tree's node ids.
+// (Their EVs are those of checking down, not the preview's.)
+std::string Upi::cmd_flop_preview(const Args& args) {
+  FlopPreviewOptions o;
+  bool keep = false;
+  Args a;
+  for (const auto& x : args) {
+    if (x == "tree") keep = true;
+    else if (x.rfind("turns=", 0) == 0) o.turns = std::atoi(x.c_str() + 6);  // for bench/flop_preview.py
+    else if (x.rfind("rivers=", 0) == 0) o.rivers = std::atoi(x.c_str() + 7);
+    else a.push_back(x);
+  }
+  o.seconds = arg_double(a, 0, "seconds");
+  if (!(o.seconds > 0) || o.seconds > 600) throw CmdError{"incorrect or missing argument"};
+  if (a.size() > 1) {
+    const long long n = arg_int(a, 1, "iterations");
+    if (n < 0 || n > 1000000) throw CmdError{"incorrect or missing argument"};
+    o.iterations = static_cast<int>(n);
+  }
+  if (solving_) throw CmdError{"stop the solver first"};
+  FlopPreviewResult r;
+  std::string err;
+  if (!flop_preview(cfg_, o, r, err)) throw CmdError{err};
+  std::string s = "iterations: " + std::to_string(r.iterations) + pfmt("\nseconds: %.3f", r.seconds) +
+                  pfmt("\nsetup: %.3f", r.setup_seconds) + pfmt("\nmemory: %.1f MB", static_cast<double>(r.bytes) / 1048576);
+  if (!keep) {
+    for (const auto& n : r.nodes) {
+      s += "\n" + n.id + (n.player ? " IP " : " OOP ") + std::to_string(n.actions);
+      for (int i = 0; i < n.actions; ++i) s += "\n" + floats_line(n.strategy.data() + i * NUM_COMBOS, NUM_COMBOS);
+    }
+    return s;
+  }
+  GameConfig c = cfg_;
+  c.lines = r.flop_lines;
+  c.collapse_checkdowns = true;
+  c.river_sizing = RiverSizing::Full;
+  c.geometric_turns = false;
+  build_from(c, true, false, "");
+  std::vector<std::pair<uint32_t, const FlopPreviewResult::Node*>> to;
+  for (const auto& n : r.nodes) {
+    const NodeRef ref = resolve(n.id);
+    const GNode& g = tree_->nodes[ref.node];
+    if (g.kind != ANodeKind::Decision || g.player != n.player || g.num_children != n.actions) {
+      solver_.reset();
+      tree_.reset();
+      throw CmdError{"the flop's lines do not stand alone"};  // removed or forced lines that reach past the flop
+    }
+    to.emplace_back(ref.node, &n);
+  }
+  for (const auto& [ni, n] : to) {
+    const int H = tree_->num_hands(n->player);
+    std::vector<float> rows(static_cast<size_t>(n->actions) * H);
+    for (int i = 0; i < n->actions; ++i)
+      for (int h = 0; h < H; ++h)
+        rows[static_cast<size_t>(i) * H + h] = n->strategy[static_cast<size_t>(i) * NUM_COMBOS + tree_->hands[n->player][h]];
+    set_node_strategy(ni, rows.data(), true);
+  }
+  return s;
+}
+
 std::string Upi::cmd_bench() {
   stop_solver();
   GameConfig c;
@@ -1906,6 +1971,7 @@ void Upi::register_commands() {
     outcome_tables_ = a[0];
     return std::string("set_outcome_tables ok!");
   };
+  H["flop_preview"] = [this](const Args& a) { return cmd_flop_preview(a); };
   H["estimate_schematic_tree"] = [this](const Args& a) { return estimate_text(a); };
   H["estimate_tree"] = [this](const Args&) {
     // Preflop tree with the current subset and schematic trees (or the pure preflop tree). Without a

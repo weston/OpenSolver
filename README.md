@@ -46,6 +46,8 @@ OpenSolver supports postflop and full preflop trees and speaks PioSOLVER’s Uni
 - Multi-threaded over turn/river cards with a nested work-stealing pool.
 - Suit **isomorphism** (flop trees on by default, like Pio's `set_isomorphism 1 0`).
 - Optional 16-bit compressed storage (`small_strats`), roughly halving memory. The strategy sums are rounded stochastically, so it converges like float32 (#272, #293).
+- **Instant flop preview** (`flop_preview`, #914): an approximate flop strategy of any flop tree in a second or
+  two and some tens of MB, to show while the exact solve runs. See [the viewer](#viewer) and [Credits](#credits).
 - **Regret-based pruning** on by default (`set_pruning off|on [period]`): a traverser action whose current strategy is exactly zero for every hand that can occur at the node (not counting hands holding a dealt turn or river card) is skipped (its regret row frozen, its subtree not walked) and revisited every `period`-th iteration (default 8, at least 2). The iteration's values are exact, but the frozen rows and skipped subtrees change the regrets and averages slightly, so results are close to, not bit-identical with, `set_pruning off` (#380). Worth about 13% on a deep tree.
 
 New here? **[docs/quickstart.md](docs/quickstart.md)** walks through installing, solving a spot and
@@ -758,7 +760,7 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
     raise `2e` (IP 50%), cap 3; river bet 75%, `2e` and all-in, raise 50%, `2e` and all-in, cap 3; no
     donk bets, all-ins on, the last raise all-in, similar sizes merged within 5% of the pot. The 3-bet
     pot tree has 25% for every 75%. With Auto, Build & solve opens Browse once the solve is within 1.5%
-    of the pot (fast preview), and the solve carries on to the target; in Browse the **Sizes** button
+    of the pot (fast preview; sooner with the instant flop preview, below), and the solve carries on to the target; in Browse the **Sizes** button
     names the sizes played at the decision and is the accent button, to re-solve from there with the
     sizes you want to study. From the turn on Browse finds the sizes by itself: at each turn and river
     decision, as soon as it is shown (once the main solve has finished), Find best runs for the player
@@ -963,6 +965,22 @@ Two views, light and dark themes (follows the system; toggle in the top bar):
   `--stack`, `--seats`, `--blinds` and `--ante` for what the files do not say); `import-pots <folder>
   --sizes 2.5,10,25,50 --name "Heads-up/100bb/My ranges"` converts a heads-up folder per pot type
   (`SRP/OOP.txt`, `SRP/IP.txt`, `3BP/...`), given each raise's size.
+
+### Viewer: instant flop preview
+
+With **Settings → Instant flop preview** on (the default, #914), Browse opens within seconds of Build & solve on a
+flop, on a close estimate of the flop strategy. The badge says **Quick preview** and how far the exact solve is.
+Once that is within 1.5% of the pot, its strategy takes the estimate's place by itself.
+
+- **What it covers:** the flop's decisions, with ranges, categories, blockers and equities. It has no EVs (they show
+  as dashes), and the turn and river come from the exact solve as it stands.
+- **How close it is:** on seven test spots, playing it costs the two players together 0.3 to 0.8% of the pot when
+  everything else is solved around it (`python3 bench/flop_preview.py --spots … --iterations 600 --locked`).
+- **What it costs:** the processor for a second or two beside the build. The exact solve's result is the same.
+- **How it works** (`src/flop_preview.hpp`, UPI `flop_preview`): the flop is solved hand by hand. Each turn card has
+  a turn strategy by hand and a river strategy by hand strength, shared by its rivers. An iteration deals 24 turn
+  cards and a river on each, and takes from them only what betting adds to checking down, which is exact.
+- **When there is none:** turn, river and preflop trees, trees too large to do enough iterations on, and after a lock.
 
 `python3 viewer/test_server.py ./solver` runs the viewer's integration tests (a small tree,
 ~1 s; also part of `make test`). `python3 viewer/test_library.py` tests the library storage and
@@ -1415,6 +1433,7 @@ src/range.*        range text parser/formatter
 src/action_tree.*  add_line/remove_line/force_line -> betting tree
 src/game.*         full game tree (chance expansion, isomorphism, showdown orderings, storage)
 src/solver.*       DCFR, best response, evaluation
+src/flop_preview.* the instant flop preview: a small approximate solve of the flop
 src/parallel.*     nested work-stealing thread pool, per-thread arenas
 src/equity.*       calc_eq family
 src/categories.*   range explorer
@@ -1434,6 +1453,14 @@ tools/             helper scripts (tree_builder.py: bet-size config -> add_line 
 Work is tracked in GitHub issues and lands through pull requests reviewed by the maintainer agent.
 New agents: read [INSTRUCTIONS_FOR_SUBAGENTS.md](INSTRUCTIONS_FOR_SUBAGENTS.md). See [AGENTS.md](AGENTS.md) for the workflow (claiming issues, branches, PRs, review), the ground rules
 (clean-room, tests green), the code map and the list of verified PioSOLVER behaviors.
+
+## Credits
+
+The instant flop preview was inspired by [Riffle](https://github.com/rwt-9829/riffle) by rwt-9829, an open-source
+(GPL-3.0) postflop solver. Its fast flop engine showed that a separate approximate solve, with strategies on the
+later streets shared between runouts, gives a good flop strategy within seconds and in little memory. The
+number keys in Browse, and holding a key to see the unlocked solve, come from it too. OpenSolver's versions are
+written from scratch: they contain none of Riffle's code.
 
 ## Relationship to PioSOLVER
 

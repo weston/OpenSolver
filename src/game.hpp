@@ -617,6 +617,7 @@ class GameTree {
   std::optional<bool> gpu_tables = false;  // unset uses the solver default if any flop table can run on the GPU
 
  private:
+  friend class FlopPreview;  // takes the hands, the betting tree and the board ranking, not the nodes (#914)
   int allin_levels() const;
   bool prepare(const GameConfig& c, std::string& err);
   std::vector<uint16_t> showdown_hands() const;

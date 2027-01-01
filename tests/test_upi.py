@@ -1949,6 +1949,75 @@ def check_compact_rows(exe):
     shutil.rmtree(td, ignore_errors=True)
 
 
+def check_flop_preview(exe):
+    """#914: flop_preview, the quick approximate flop strategy, against exact solves of the same small trees."""
+    print("[flop_preview]")
+    setup = ["set_range OOP AA,KK,AKs,AQs,KQs,JTs,76s", "set_range IP QQ,JJ,AKs,AJs,KJs,QJs,T9s", "set_board Ks7h2d",
+             "set_pot 0 0 60", "set_eff_stack 200"]
+    bets = ["add_line 30 200", "add_line 0 30 200"]
+    later = ["add_line 30 30 120 200", "add_line 30 30 30 120 200", "add_line 0 0 45 200", "add_line 0 0 0 45 200",
+             "add_line 0 0 0 0 45 200", "add_line 0 30 30 120 200", "add_line 0 30 30 30 120 200"]
+
+    def run(lines):
+        p = subprocess.run([exe], input="\n".join(["set_end_string END"] + setup + lines + ["exit"]) + "\n",
+                           capture_output=True, text=True, timeout=600)
+        return [b.strip("\n") for b in p.stdout.split("END\n")]
+
+    def nodes(block):
+        rows, out = block.split("\n"), {}
+        i = next(k for k, r in enumerate(rows) if r.startswith("r:0"))
+        while i < len(rows):
+            name, player, n = rows[i].split()
+            out[name] = (player, rows[i + 1:i + 1 + int(n)])
+            i += 1 + int(n)
+        return out
+
+    def loss(lines, its):
+        """What each player gives up by the preview's flop strategy, in chips, the rest solved around it."""
+        got = nodes([b for b in run(lines + [f"flop_preview 600 {its}"]) if b.startswith("iterations:")][0])
+        base = lines + ["build_tree", "set_accuracy 0.03"]
+        value = lambda out: [float(l.split(": ")[1]) for l in [b for b in out if b.startswith("EV OOP")][-1].split("\n")[:2]]
+        exact, lost = value(run(base + ["go", "wait_for_solver", "calc_results"])), []
+        for q, who in enumerate(("OOP", "IP")):
+            edits = []
+            for name, (player, rows) in got.items():
+                if player != who:
+                    continue
+                grid = [list(map(float, r.split())) for r in rows]
+                for h in range(1326):   # no hand of the range: an even mix, so that the rows add up
+                    if sum(r[h] for r in grid) < .5:
+                        for r in grid:
+                            r[h] = 1 / len(grid)
+                edits += [f"set_strategy {name} " + " ".join(f"{x:.6g}" for r in grid for x in r), f"lock_node {name}"]
+            lost.append(exact[q] - value(run(base + edits + ["go", "wait_for_solver", "calc_results"]))[q])
+        return got, lost
+
+    got, lost = loss(bets, 400)
+    check(set(got) == {"r:0", "r:0:c", "r:0:b30", "r:0:c:b30", "r:0:b30:b200", "r:0:c:b30:b200"},
+          f"it has every decision of the flop ({sorted(got)})")
+    check(max(lost) < 0.05, f"with no bets after the flop nothing is approximate: it gives up {lost} chips of 60")
+    got, lost = loss(bets + later, 600)
+    check(max(lost) < 0.6, f"with turn and river bets each player gives up under 1% of the pot: {lost} chips of 60")
+
+    a = run(bets + later + ["set_threads 1", "flop_preview 600 60", "set_threads 6", "flop_preview 600 60"])
+    a = [nodes(b) for b in a if b.startswith("iterations: 60\n")]
+    check(len(a) == 2 and a[0] == a[1], "a given number of iterations gives the same strategies on any number of threads")
+
+    out = run(bets + later + ["build_tree", "flop_preview 600 60", "show_node r:0:c:c:2c", "flop_preview 600 60 tree",
+                              "show_strategy r:0:c", "show_children r:0", "show_node r:0:c:c"])
+    i = [k for k, b in enumerate(out) if b.startswith("iterations: 60\n")]
+    check(len(i) == 2 and "r:0:c:c:2c" in out[i[0] + 1], "it leaves the tree in memory alone")
+    want = [[float(x) for x in r.split()] for r in nodes(out[i[0]])["r:0:c"][1]]
+    have = [[float(x) for x in r.split()] for r in out[i[1] + 1].split("\n") if r.strip()]
+    held = [h for h in range(1326) if sum(r[h] for r in want) > .5]
+    check(len(have) == len(want) and held and all(abs(x[h] - y[h]) < 1e-5 for x, y in zip(have, want) for h in held),
+          "with `tree` the solver holds the flop alone, playing the preview's strategies")
+    check("r:0:b30" in out[i[1] + 2] and "END_NODE" in out[i[1] + 3], "under the same node ids, every line ending with the flop")
+
+    bad = run(["flop_preview", "flop_preview 0", "flop_preview 1 -1"] + ["set_board Ks7h2dAc"] + bets + ["flop_preview 1"])
+    check(sum(b.startswith("ERROR: flop_preview") for b in bad) == 4, "no time, a bad count or a turn board: an error")
+
+
 def check_long_solve(exe):
     """#517: a solve left running does not get more exploitable. By iterations: a 16-bit tree moves to 32-bit
     storage from iteration 8,193 where that fits, and from 65,537 the CPU keeps the sums' rounding remainders."""
@@ -4225,6 +4294,7 @@ def main(exe, big=False):
     check_compact_rows(exe)
     check_free_memory(exe)
     check_long_solve(exe)
+    check_flop_preview(exe)
     check_core_review(exe)
     check_exit_while_parked(exe)
     u = Upi(exe)

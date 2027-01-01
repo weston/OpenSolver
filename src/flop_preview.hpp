@@ -9,7 +9,6 @@
 // The idea of a separate fast flop engine with shared later streets came from Riffle
 // (https://github.com/rwt-9829/riffle); the method and the code here are our own.
 #pragma once
-#include <atomic>
 #include <string>
 #include <vector>
 
@@ -18,10 +17,14 @@
 namespace pio {
 
 struct FlopPreviewOptions {
-  double seconds = 2;        // when to stop (the setup counts), or
-  int iterations = 0;        // after this many iterations, whatever they take: the same result on every run
+  // It stops after `seconds` (the setup counts), or after `iterations` if they are done first: with time to spare
+  // the same result on every run, whatever the thread count. Short of kEnough iterations it takes up to
+  // kPatience times as long, and it fails if it does not reach kLeast: what it has then is not worth showing.
+  double seconds = 2;
+  int iterations = 0;  // 0: no limit
+  static constexpr int kEnough = 150, kLeast = 75;
+  static constexpr double kPatience = 4;
   int turns = 0, rivers = 0;  // cards dealt an iteration, and rivers on each of them (0: the defaults)
-  const std::atomic<bool>* stop = nullptr;
 };
 
 struct FlopPreviewResult {
@@ -38,7 +41,7 @@ struct FlopPreviewResult {
   size_t bytes = 0;
 };
 
-// Needs a three-card board and lines. Rake and ICM are not modelled. False and err if it cannot run.
+// Needs a three-card board and lines. Rake and ICM are not modelled. CPU only. False and err if it cannot run.
 bool flop_preview(const GameConfig& cfg, const FlopPreviewOptions& opt, FlopPreviewResult& out, std::string& err);
 
 }  // namespace pio

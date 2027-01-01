@@ -59,7 +59,7 @@ void match(const float* r, float* s, int actions, int width) {
 class FlopPreview {
  public:
   bool setup(const GameConfig& cfg, std::string& err);
-  void run(const FlopPreviewOptions& opt, std::chrono::steady_clock::time_point start, FlopPreviewResult& out);
+  bool run(const FlopPreviewOptions& opt, std::chrono::steady_clock::time_point start, FlopPreviewResult& out, std::string& err);
 
  private:
   int H(int p) const { return g_.num_hands(p); }
@@ -179,6 +179,11 @@ bool FlopPreview::setup(const GameConfig& cfg, std::string& err) {
       for (size_t k = 0; k < item.first->actions.size(); ++k)
         if (item.first->actions[k].kind == ActKind::Bet) flop_lines_.add.push_back(item.first->children[k]->line);
   rank_boards();
+  const size_t later = deck_.size() * (static_cast<size_t>(rows_[1]) * width_ + static_cast<size_t>(rows_[2]) * kRiver);
+  if (later > (size_t(1) << 28)) {  // 1 GB: an iteration of such a tree takes too long as well
+    err = "the tree is too large for a preview";
+    return false;
+  }
   regret_.assign(static_cast<size_t>(rows_[0]) * width_, 0.f);
   sigma_ = average_ = regret_;
   turn_.resize(deck_.size() * rows_[1] * width_);
@@ -628,7 +633,8 @@ void FlopPreview::update(int p, const std::vector<int>& turns, int rivers) {
   }
 }
 
-void FlopPreview::run(const FlopPreviewOptions& opt, std::chrono::steady_clock::time_point start, FlopPreviewResult& out) {
+bool FlopPreview::run(const FlopPreviewOptions& opt, std::chrono::steady_clock::time_point start, FlopPreviewResult& out,
+                      std::string& err) {
   const auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
   out.setup_seconds = now();
   const int turns = std::clamp(opt.turns ? opt.turns : 24, 1, 49), rivers = std::clamp(opt.rivers ? opt.rivers : 1, 1, 48);
@@ -651,8 +657,12 @@ void FlopPreview::run(const FlopPreviewOptions& opt, std::chrono::steady_clock::
       if (std::find(hand.begin(), hand.end(), c) == hand.end()) hand.push_back(c);
     }
     for (int p = 0; p < 2; ++p) update(p, hand, rivers);
-    if (opt.stop && opt.stop->load()) break;
-    if (opt.iterations > 0 ? t_ >= opt.iterations : now() >= opt.seconds) break;
+    if (opt.iterations > 0 && t_ >= opt.iterations) break;
+    const double spent = now();
+    if (spent < opt.seconds || (t_ < opt.kEnough && spent < opt.kPatience * opt.seconds)) continue;
+    if (t_ >= opt.kLeast) break;
+    err = "the tree is too large for a preview in this time";
+    return false;
   }
   out.iterations = t_;
   out.flop_lines = flop_lines_;
@@ -674,6 +684,7 @@ void FlopPreview::run(const FlopPreviewOptions& opt, std::chrono::steady_clock::
   out.bytes += sizeof(float) * (3 * average_.size() + win_.size() + turn_.size() + river_.size()) + strength_[0].size() + strength_[1].size() +
                boards_.size() * sizeof(SdEntry) * static_cast<size_t>(H(0) + H(1));
   out.seconds = now();
+  return true;
 }
 
 bool flop_preview(const GameConfig& cfg, const FlopPreviewOptions& opt, FlopPreviewResult& out, std::string& err) {
@@ -681,8 +692,7 @@ bool flop_preview(const GameConfig& cfg, const FlopPreviewOptions& opt, FlopPrev
   out = {};
   FlopPreview f;
   if (!f.setup(cfg, err)) return false;
-  f.run(opt, start, out);
-  return true;
+  return f.run(opt, start, out, err);
 }
 
 }  // namespace pio

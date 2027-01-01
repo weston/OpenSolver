@@ -9,7 +9,8 @@ endpoints answer from it for nodes on the flop and mark the payload "flop_previe
 
 It has no EVs (its later streets are approximations, and the process's own EVs are those of checking down), so
 they are blanked. The turn and river come from the main tree, as ever. The main solve never sees any of it:
-its result is the same with the setting on or off. What it costs is the processor's time for SECONDS.
+its result is the same with the setting on or off. What it costs is the processor's time: until ENOUGH
+iterations (about a second on a medium tree), or SECONDS.
 
 Dropped for good once the main solve is good enough, and whenever the main tree is another one or has locks.
 """
@@ -26,6 +27,7 @@ sys.path.insert(0, os.path.join(vsrv.REPO, "tools"))
 import jobs  # noqa: E402
 
 SECONDS = 2.5
+ENOUGH = 600          # iterations: bench/flop_preview.py's spots gain nothing from more
 GOAL = 0.015          # of the pot: the whole tree's exploitability from which the main solve is shown instead
 CARD = re.compile(r"^[2-9TJQKA][cdhs]$")
 OVERLAY = ("/api/strategy", "/api/range", "/api/ev", "/api/categories", "/api/blockers", "/api/graphs")
@@ -80,7 +82,7 @@ class FlopPreview:
                     return
                 self.side = side
             side.cmds(cmds)
-            head = dict(line.split(": ", 1) for line in side.cmd(f"flop_preview {self.seconds} tree").splitlines()
+            head = dict(line.split(": ", 1) for line in side.cmd(f"flop_preview {self.seconds} {ENOUGH} tree").splitlines()
                         if ": " in line)
             with self.mu:
                 if gen == self.gen:

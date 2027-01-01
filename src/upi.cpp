@@ -1255,8 +1255,8 @@ std::string Upi::estimate_text(const Args& args) {
 }
 
 // Extension (#914): flop_preview <seconds> [<iterations>] [tree]: a quick, approximate flop strategy of the
-// tree that is set up (no build_tree needed), to show while the exact solve is on its way. Given iterations it
-// makes that many, whatever they take, with the same result every time. Without `tree` it changes nothing.
+// tree that is set up (no build_tree needed), to show while the exact solve is on its way. It stops at the time
+// or at the iterations, whichever comes first (FlopPreviewOptions). Without `tree` it changes nothing.
 // With it the solver is left holding the flop's decisions alone, every later street checked down, with the
 // preview's strategies in them: the browsing commands then answer for them, with the built tree's node ids.
 // (Their EVs are those of checking down, not the preview's.)

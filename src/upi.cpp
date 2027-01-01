@@ -1,5 +1,6 @@
 // UPI core: input loop, output/END handling, settings, tree building, solving thread.
 #include "upi.hpp"
+#include "flop_preview.hpp"
 #include "gpu.hpp"
 #include "flop_stability.hpp"
 
@@ -1905,6 +1906,27 @@ void Upi::register_commands() {
     if (a.empty() || (a[0] != "auto" && a[0] != "small" && a[0] != "fast")) throw CmdError{"incorrect or missing argument"};
     outcome_tables_ = a[0];
     return std::string("set_outcome_tables ok!");
+  };
+  // Extension (#914): flop_preview <seconds> [<iterations>]: a quick, approximate flop strategy of the tree that
+  // is set up (no build_tree), for showing something while the exact solve is on its way. It changes nothing.
+  H["flop_preview"] = [this](const Args& a) {
+    FlopPreviewOptions o;
+    o.seconds = arg_double(a, 0, "seconds");
+    if (a.size() > 1) o.iterations = static_cast<int>(std::clamp<long long>(arg_int(a, 1, "iterations"), 0, 1000000));
+    if (!(o.seconds > 0) || o.seconds > 600) throw CmdError{"incorrect or missing argument"};
+    if (solving_) throw CmdError{"stop the solver first"};
+    if (a.size() > 2) o.turns = static_cast<int>(arg_int(a, 2, "turns"));
+    if (a.size() > 3) o.rivers = static_cast<int>(arg_int(a, 3, "rivers"));
+    FlopPreviewResult r;
+    std::string err;
+    if (!flop_preview(cfg_, o, r, err)) throw CmdError{err};
+    std::string s = pfmt("iterations: %.0f\n", r.iterations) + pfmt("seconds: %.3f\n", r.seconds) +
+                    pfmt("setup: %.3f\n", r.setup_seconds) + pfmt("memory: %.1f MB", static_cast<double>(r.bytes) / 1048576);
+    for (const auto& n : r.nodes) {
+      s += "\n" + n.id + (n.player ? " IP " : " OOP ") + std::to_string(n.actions);
+      for (int i = 0; i < n.actions; ++i) s += "\n" + floats_line(n.strategy.data() + i * NUM_COMBOS, NUM_COMBOS);
+    }
+    return s;
   };
   H["estimate_schematic_tree"] = [this](const Args& a) { return estimate_text(a); };
   H["estimate_tree"] = [this](const Args&) {

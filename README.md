@@ -974,8 +974,8 @@ Once that is within 1.5% of the pot, its strategy takes the estimate's place by 
 
 - **What it covers:** the flop's decisions, with ranges, categories, blockers and equities. It has no EVs (they show
   as dashes), and the turn and river come from the exact solve as it stands.
-- **How close it is:** on seven test spots, each player gives up 0.1 to 0.7% of the pot by playing it, when everything
-  else is solved around it (`python3 bench/flop_preview.py --locked`).
+- **How close it is:** on seven test spots, playing it costs the two players together 0.3 to 0.8% of the pot when
+  everything else is solved around it (`python3 bench/flop_preview.py --spots … --iterations 600 --locked`).
 - **What it costs:** the processor for a second or two beside the build. The exact solve's result is the same.
 - **How it works** (`src/flop_preview.hpp`, UPI `flop_preview`): the flop is solved hand by hand. Each turn card has
   a turn strategy by hand and a river strategy by hand strength, shared by its rivers. An iteration deals 24 turn

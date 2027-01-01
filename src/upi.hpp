@@ -226,6 +226,7 @@ class Upi {
   std::string cmd_print_all_strats();
   std::string cmd_node_count();
   std::string cmd_bench();
+  std::string cmd_flop_preview(const Args& args);
   std::string cmd_solve_partial(const Args& a);
   std::string cmd_explo_partial(const Args& a);
   std::string cmd_solve_all_splits(const Args& a);

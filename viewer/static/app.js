@@ -219,7 +219,9 @@ async function boot() {
       // build, the unsolved tree's even split (a big tree's first read takes seconds during the solve)
       await study.reset();
       if (app.view === "build") setView("study");
-    } else if (d.solving) {
+    } else if (d.flop) {
+      toast(`Flop preview ready after ${fmt(d.secs, 1)} s · open Browse any time`);
+    } else if (d.solving && !d.again) {
       toast(`Readable after ${fmt(d.secs, 1)} s · open Browse any time`);
     }
   });

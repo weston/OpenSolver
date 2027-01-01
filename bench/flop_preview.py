@@ -174,7 +174,7 @@ def main():
         quick.setup(spot)
         for deal in deals:
             for seconds, its in budgets:
-                nodes, head = preview(quick, [seconds, its, *deal])
+                nodes, head = preview(quick, [seconds, its, *(f"{k}={v}" for k, v in zip(("turns", "rivers"), deal))])
                 loss = []
                 for q in (0, 1):
                     mine = {n: fill(r) for n, (pl, r) in nodes.items() if pl == q}

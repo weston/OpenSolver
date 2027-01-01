@@ -12,8 +12,9 @@
 namespace pio {
 namespace {
 
-constexpr int kRiver = 64;              // strength steps of a river hand
-constexpr double kAlpha = 1.5, kGamma = 3;  // DCFR's exponents; negative regrets halve each iteration (beta 0)
+constexpr int kRiver = 32;              // strength steps of a river hand
+constexpr float kRare = 1e-4f;          // a line the opponent takes with less of its range than this is not walked
+constexpr double kAlpha = 1.5, kGamma = 6;  // DCFR's exponents; negative regrets halve each iteration (beta 0)
 
 // The betting tree, cards left out. Children are contiguous.
 struct Node {
@@ -22,7 +23,8 @@ struct Node {
   int actions = 0, first = 0;
   int row = -1;       // decision: its first action's row in its street's tables
   int exit = -1;      // a flop or turn line that ends: its index in Street exits
-  int root = -1;      // such an exit with cards to come and betting: the next street's first node
+  int root = -1;      // such an exit with cards to come and betting: the next street's first node,
+  int end = -1;       // and one past the last of its nodes, which are contiguous
   float w[2] = {}, l[2] = {}, t[2] = {};  // what each player gets: winning (or, a fold), losing, tying
 };
 
@@ -90,11 +92,12 @@ class FlopPreview {
   int width_ = 0;
   std::vector<std::string> ids_;          // flop decisions
   std::vector<int> flop_decisions_;
+  LineSet flop_lines_;
 
   std::vector<int> deck_;                 // the 49 cards the flop leaves
   std::vector<ShowdownBoard> boards_;
   std::vector<int> board_at_;             // [turn * 52 + river]
-  std::vector<uint8_t> strength_[2];      // [board][hand]: river step
+  std::vector<uint8_t> strength_[2];      // [board][hand]: river step; kRiver for a hand the board blocks
   std::vector<float> win_;                // [OOP hand][IP hand]: OOP's share of the showdowns, 0 for a shared card
 
   std::vector<float> regret_, sigma_, average_;  // the flop's: [row][hand]
@@ -131,6 +134,7 @@ int FlopPreview::compile(const ActionNode& a, int at) {
     nodes_.emplace_back();
     nodes_[static_cast<size_t>(n.root)].kind = ANodeKind::Fold;
     compile(*a.children[0], n.root);
+    n.end = static_cast<int>(nodes_.size());
     if (!before) {
       exits_[0][static_cast<size_t>(n.exit)].turn_first = first;
       exits_[0][static_cast<size_t>(n.exit)].turn_last = static_cast<int>(exits_[1].size());
@@ -170,6 +174,10 @@ bool FlopPreview::setup(const GameConfig& cfg, std::string& err) {
       todo.push_back({a->children[k].get(), {nodes_[static_cast<size_t>(at.first)].first + static_cast<int>(k),
                                             at.second + ":" + action_label(*a, a->actions[k])}});
   }
+  for (const auto& item : todo)
+    if (item.first->kind == ANodeKind::Decision)
+      for (size_t k = 0; k < item.first->actions.size(); ++k)
+        if (item.first->actions[k].kind == ActKind::Bet) flop_lines_.add.push_back(item.first->children[k]->line);
   rank_boards();
   regret_.assign(static_cast<size_t>(rows_[0]) * width_, 0.f);
   sigma_ = average_ = regret_;
@@ -194,7 +202,7 @@ void FlopPreview::rank_boards() {
   std::vector<uint8_t> rank[2];                 // [hand][board]: its strength group; 0 / 255 where the board blocks it
   std::vector<float> share[2];                  // [board][hand]: the part of both ranges it beats, ties by half
   for (int p = 0; p < 2; ++p) {
-    strength_[p].assign(static_cast<size_t>(B) * H(p), 0);
+    strength_[p].assign(static_cast<size_t>(B) * H(p), kRiver);
     share[p].assign(static_cast<size_t>(B) * H(p), -1.f);
     rank[p].assign(static_cast<size_t>(B) * H(p), p ? 255 : 0);
   }
@@ -366,14 +374,7 @@ void FlopPreview::deal(Deal& d, const std::vector<float>& reach) {
   const size_t turn_size = static_cast<size_t>(rows_[1]) * width_, river_size = static_cast<size_t>(rows_[2]) * kRiver;
   float* turn_mix = sc.a.alloc(turn_size);
   float* river_mix = sc.a.alloc(river_size);
-  float* gain = sc.a.alloc_zero(river_size);
-  for (size_t i = 0; i < nodes_.size(); ++i) {
-    const Node& n = nodes_[i];
-    if (n.kind != ANodeKind::Decision || !street_[i]) continue;
-    const size_t row = static_cast<size_t>(n.row) * (street_[i] == 1 ? width_ : kRiver);
-    if (street_[i] == 1) match(d.turn + row, turn_mix + row, n.actions, width_);
-    else match(d.river + row, river_mix + row, n.actions, kRiver);
-  }
+  float* gain = sc.a.alloc(river_size);
   d.turn_mix = turn_mix, d.river_mix = river_mix;
   float* ro = sc.a.alloc(F * width_);              // at the turn's start, without the hands that hold its card
   float* at_exit = sc.a.alloc_zero(T * width_);    // at its exits
@@ -382,10 +383,35 @@ void FlopPreview::deal(Deal& d, const std::vector<float>& reach) {
   for (size_t e = 0; e < F; ++e) {
     const Node& n = nodes_[exits_[0][e].node];
     if (n.root < 0) continue;
+    for (int i = n.root; i < n.end; ++i) {
+      const Node& k = nodes_[i];
+      if (k.kind != ANodeKind::Decision || street_[i] != 1) continue;
+      const size_t row = static_cast<size_t>(k.row) * width_;
+      match(d.turn + row, turn_mix + row, k.actions, width_);
+    }
     float* r = ro + e * width_;
     std::memcpy(r, reach.data() + e * width_, sizeof(float) * Ho);
     for (uint16_t h : g_.hands_with_card[o][d.card]) r[h] = 0.f;
     turn_down(nodes_[n.root], d, r, at_exit);
+  }
+  // the turn's exits that the opponent gets to, and the river strategies behind them
+  float all = 0;
+  for (float x : g_.init_reach[o]) all += x;
+  std::vector<int> live;
+  for (size_t x = 0; x < T; ++x) {
+    const float* rx = at_exit + x * width_;
+    float sum = 0;
+    for (int h = 0; h < Ho; ++h) sum += rx[h];
+    if (sum < kRare * all) continue;
+    live.push_back(static_cast<int>(x));
+    const Node& n = nodes_[exits_[1][x].node];
+    for (int i = n.root; i >= 0 && i < n.end; ++i) {
+      const Node& k = nodes_[i];
+      if (k.kind != ANodeKind::Decision) continue;
+      const size_t row = static_cast<size_t>(k.row) * kRiver;
+      match(d.river + row, river_mix + row, k.actions, kRiver);
+      if (k.player == p) std::fill_n(gain + row, static_cast<size_t>(k.actions) * kRiver, 0.f);
+    }
   }
   std::vector<SdJob> jobs;
   float* sd = sc.a.alloc((T + F) * width_);
@@ -394,7 +420,7 @@ void FlopPreview::deal(Deal& d, const std::vector<float>& reach) {
     const int b = board_at_[d.card * NUM_CARDS + river];
     const ShowdownBoard& sb = boards_[static_cast<size_t>(b)];
     jobs.clear();
-    for (size_t x = 0; x < T; ++x) {
+    for (int x : live) {
       const Node& n = nodes_[exits_[1][x].node];
       jobs.push_back({at_exit + x * width_, n.w[p], n.l[p], n.t[p], sd + x * width_,
                       n.root >= 0 ? mass + x * width_ : nullptr, nullptr, 0.f});
@@ -407,26 +433,36 @@ void FlopPreview::deal(Deal& d, const std::vector<float>& reach) {
     showdown_batch(sb, p, static_cast<int>(jobs.size()), jobs.data(), Ho);
     const uint8_t* mine = strength_[p].data() + static_cast<size_t>(b) * Hp;
     const uint8_t* theirs = strength_[o].data() + static_cast<size_t>(b) * Ho;
-    for (size_t x = 0; x < T; ++x) {
+    for (int x : live) {
       const Node& n = nodes_[exits_[1][x].node];
       float* v = values + x * width_;
       const float* s = sd + x * width_;
-      for (int h = 0; h < Hp; ++h) v[h] += s[h] * d.per_river;
-      if (n.root < 0) continue;
-      alignas(64) float steps[kRiver] = {}, bet[kRiver];
+      if (n.root < 0) {
+        for (int h = 0; h < Hp; ++h) v[h] += s[h] * d.per_river;
+        continue;
+      }
+      // (hand order, two sums: neighbours in strength order would wait for each other's addition)
+      alignas(64) float steps[kRiver + 1] = {}, odd[kRiver + 1] = {}, bet[kRiver + 1];
       const float* rx = at_exit + x * width_;
+      int h = 0;
+      for (; h + 2 <= Ho; h += 2) steps[theirs[h]] += rx[h], odd[theirs[h + 1]] += rx[h + 1];
+      if (h < Ho) steps[theirs[h]] += rx[h];
       float total = 0;
-      for (const auto& e : sb.ent[o]) steps[theirs[e.idx]] += rx[e.idx], total += rx[e.idx];
-      if (total <= 1e-9f) continue;
+      for (int i = 0; i < kRiver; ++i) steps[i] += odd[i], total += steps[i];
+      if (total <= 0) {
+        for (h = 0; h < Hp; ++h) v[h] += s[h] * d.per_river;
+        continue;
+      }
       river_walk(nodes_[n.root], d, steps, bet, gain);
       float below = 0;
       for (int i = 0; i < kRiver; ++i) {
         const float check = n.w[p] * below + n.t[p] * steps[i] + n.l[p] * (total - below - steps[i]);
         below += steps[i];
-        bet[i] = (bet[i] - check) * d.per_river / total;
+        bet[i] = (bet[i] - check) / total;
       }
+      bet[kRiver] = 0;
       const float* m = mass + x * width_;
-      for (const auto& e : sb.ent[p]) v[e.idx] += bet[mine[e.idx]] * m[e.idx];
+      for (h = 0; h < Hp; ++h) v[h] += (s[h] + bet[mine[h]] * m[h]) * d.per_river;
     }
     for (size_t e = 0; e < F; ++e) {
       if (nodes_[exits_[0][e].node].root < 0) continue;
@@ -443,12 +479,15 @@ void FlopPreview::deal(Deal& d, const std::vector<float>& reach) {
     float* out = d.value.data() + e * width_;
     for (int h = 0; h < Hp; ++h) out[h] = (top[h] - down[e * width_ + h]) * d.per_turn;
   }
-  for (size_t i = 0; i < nodes_.size(); ++i) {
-    const Node& n = nodes_[i];
-    if (n.kind != ANodeKind::Decision || street_[i] != 2 || n.player != p) continue;
-    const size_t row = static_cast<size_t>(n.row) * kRiver;
-    for (size_t k = row; k < row + static_cast<size_t>(n.actions) * kRiver; ++k)
-      d.river[k] = d.river[k] * (d.river[k] > 0 ? d.positive : .5f) + gain[k];
+  for (int x : live) {
+    const Node& n = nodes_[exits_[1][x].node];
+    for (int i = n.root; i >= 0 && i < n.end; ++i) {
+      const Node& c = nodes_[i];
+      if (c.kind != ANodeKind::Decision || c.player != p) continue;
+      const size_t row = static_cast<size_t>(c.row) * kRiver;
+      for (size_t k = row; k < row + static_cast<size_t>(c.actions) * kRiver; ++k)
+        d.river[k] = d.river[k] * (d.river[k] > 0 ? d.positive : .5f) + gain[k];
+    }
   }
 }
 
@@ -592,7 +631,7 @@ void FlopPreview::update(int p, const std::vector<int>& turns, int rivers) {
 void FlopPreview::run(const FlopPreviewOptions& opt, std::chrono::steady_clock::time_point start, FlopPreviewResult& out) {
   const auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
   out.setup_seconds = now();
-  const int turns = std::clamp(opt.turns ? opt.turns : 12, 1, 49), rivers = std::clamp(opt.rivers ? opt.rivers : 4, 1, 48);
+  const int turns = std::clamp(opt.turns ? opt.turns : 24, 1, 49), rivers = std::clamp(opt.rivers ? opt.rivers : 1, 1, 48);
   for (int at : flop_decisions_) {
     const size_t row = static_cast<size_t>(nodes_[at].row) * width_;
     match(regret_.data() + row, sigma_.data() + row, nodes_[at].actions, width_);
@@ -616,6 +655,7 @@ void FlopPreview::run(const FlopPreviewOptions& opt, std::chrono::steady_clock::
     if (opt.iterations > 0 ? t_ >= opt.iterations : now() >= opt.seconds) break;
   }
   out.iterations = t_;
+  out.flop_lines = flop_lines_;
   for (size_t i = 0; i < flop_decisions_.size(); ++i) {
     const Node& n = nodes_[flop_decisions_[i]];
     FlopPreviewResult::Node r{ids_[i], n.player, n.actions, std::vector<float>(static_cast<size_t>(n.actions) * NUM_COMBOS, 0.f)};

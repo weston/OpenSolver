@@ -4,12 +4,14 @@
 //     10x the target, viewer/refine.py PREVIEW_FACTOR). At
 //     that point the Study view opens by itself, but only if the Build view was left alone since
 //     Solve. The Study view is open all the time; until then its badge says the strategy is early.
+//     With the instant flop preview (Settings, #914; viewer/flop_preview.py) it opens within seconds
+//     instead, on an estimate of the flop that the server answers with until that same point.
 //  2. The node on screen refreshes whenever the solve reports progress.
 //  3. On the turn or later, the street's subtree is re-solved from its first decision (full bet
 //     sizes, current ranges) and shown instead, marked "Refined", while the full solve waits.
 
 import { get, post, prefs, fmt } from "./api.js";
-import { autoTreeMode } from "./settings.js";
+import { autoTreeMode, flopPreviewOn } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
 const P = {
@@ -17,6 +19,7 @@ const P = {
   gen: 0,                                             // bumped by startPreview: an older tick chain stops (#386)
   best: 0,                                            // the bar's furthest point this solve (0..1)
   pg: null,                                           // the wait's latest numbers (/api/progress "preview")
+  opened: false,                                      // the flop preview is up: Browse has been opened on it
   touched: false,                                     // the Build view was used or left since Solve
   solving: false,                                     // main solve running (incl. parked for a refine)
   shown: null, refineRoot: null, refineTimer: null,   // node on screen and its refine
@@ -63,7 +66,8 @@ function drawWait() {
   bar.classList.toggle("wait", f == null);
   bar.firstChild.style.width = f == null ? "" : `${Math.round(f * 100)}%`;
   const secs = fmt((performance.now() - P.t0) / 1000, 0);
-  text.textContent = pg.explo != null && pg.preview_at && potNow()
+  const at = pg.explo != null && potNow() ? ` · the exact solve is at ${pctOfPot(pg.explo)} of the pot` : "";
+  text.textContent = pg.flop?.showing ? `Flop preview ready in Browse${at} · ${secs} s` : pg.explo != null && pg.preview_at && potNow()
     ? `Now ${pctOfPot(pg.explo)} of the pot · Browse opens at ${pctOfPot(pg.preview_at)} · ${secs} s`
     : `Starting · ${secs} s`;
 }
@@ -86,6 +90,11 @@ async function tick() {
   // starting: sent, but a Smart tree's first pass runs before the solver says it has started
   if ((st.solving || pg.starting) && !pg.early) {
     P.pg = pg;
+    if (pg.flop?.showing && !P.opened) {
+      P.opened = true;
+      const detail = { flop: true, untouched: !P.touched, secs: (performance.now() - P.t0) / 1000, solving: true };
+      window.dispatchEvent(new CustomEvent("preview-ready", { detail }));
+    }
     drawWait();
     drawBadge();
     P.timer = setTimeout(tick, 400);
@@ -93,7 +102,7 @@ async function tick() {
   }
   const solved = !st.solving && (st.iters || 0) > 0 && /required accuracy|flop strategy stable/.test(st.solver_status || "");
   const ready = st.solving || solved;   // else: stopped before the strategy was readable
-  const detail = { untouched: !P.touched, secs: (performance.now() - P.t0) / 1000, solving: !!st.solving };
+  const detail = { untouched: !P.touched, secs: (performance.now() - P.t0) / 1000, solving: !!st.solving, again: P.opened };
   endWait();
   if (ready) window.dispatchEvent(new CustomEvent("preview-ready", { detail }));
 }
@@ -104,7 +113,7 @@ export function startPreview(on) {
   clearTimeout(P.timer);
   P.gen++;
   P.watching = false;
-  if (previewOn() && on) Object.assign(P, { watching: true, t0: performance.now(), best: 0, pg: null, touched: false });
+  if (on) Object.assign(P, { watching: true, t0: performance.now(), best: 0, pg: null, touched: false, opened: false });
   drawWait();
   drawBadge();
   if (P.watching) P.timer = setTimeout(tick, 200);
@@ -159,7 +168,7 @@ function liveRefresh() {
 export async function nodeShown(id, cur, { inSubgame, refresh }) {
   P.refresh = refresh;
   const smart = !!cur?.refined?.smart_turn || (cur?.node?.flags || "").split(/\s+/).includes("SMART_TURN");
-  const shown = { id, smart, refined: cur?.refined, sub: inSubgame, state: null };
+  const shown = { id, smart, flop: cur?.flop_preview, refined: cur?.refined, sub: inSubgame, state: null };
   P.shown = shown;
   clearTimeout(P.refineTimer);
   P.refineRoot = null;
@@ -167,7 +176,8 @@ export async function nodeShown(id, cur, { inSubgame, refresh }) {
   if ((!previewOn() && !smart) || inSubgame) return;
   // not yet readable: a refine now would park the main solve to re-solve from ranges that are
   // still far off. app.js refreshes the node at "preview-ready", which comes back here.
-  if (P.watching && !smart) return;
+  // (Behind a flop preview that goes for a Smart tree's turn too: the preview opened Browse much earlier.)
+  if (P.watching && (!smart || P.opened)) return;
   const hasCard = id.split(":").some((t) => /^[2-9TJQKA][cdhs]$/.test(t));
   if (!hasCard) return;
   const build = prefs.get("build", {}) || {};
@@ -212,7 +222,13 @@ function drawBadge() {
   if (!b) return;
   const s = P.shown;
   let text = "", cls = "", title = "";
-  if (s && !s.sub && !s.smart && previewOn()) {
+  if (s?.flop && !s.sub) {
+    const explo = P.watching ? P.pg?.explo : null;
+    text = "Quick preview" + (explo != null && potNow() ? ` · exact solve at ${pctOfPot(explo)}` : "");
+    cls = "busy";
+    title = `A close estimate of the flop strategy, made in ${fmt(s.flop.seconds, 1)} s. It has no EVs. `
+      + "The exact solve takes its place once it is within 1.5% of the pot.";
+  } else if (s && !s.sub && (!s.smart || P.opened) && (previewOn() || P.watching)) {
     if (s.refined) {
       text = `Refined · ${s.refined.street} re-solved to ${fmt(s.refined.accuracy_pct, 2)}%`;
       cls = "ok";

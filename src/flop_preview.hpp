@@ -32,6 +32,7 @@ struct FlopPreviewResult {
     std::vector<float> strategy;  // actions x NUM_COMBOS, in the tree's action order; 0 for hands not in the range
   };
   std::vector<Node> nodes;
+  LineSet flop_lines;  // the flop's bets alone: the same flop decisions, with nothing after them
   int iterations = 0;
   double seconds = 0, setup_seconds = 0;
   size_t bytes = 0;

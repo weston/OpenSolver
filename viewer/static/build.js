@@ -4,7 +4,7 @@
 import { H, RANKS, SUITS, GLYPH, el, cardEl } from "./cards.js";
 import { startPreview, previewOn } from "./preview.js";
 import { parseRange, formatRange, rangeStats } from "./ranges.js";
-import { smartTree, flopStability, autoTrees } from "./settings.js";
+import { flopPreviewOn, smartTree, flopStability, autoTrees } from "./settings.js";
 import { get, post, toast, fail, prefs, fmt, fmtChips, fmtEvPct } from "./api.js";
 import { drawChart } from "./chart.js";
 import { openLibrary } from "./library.js";
@@ -655,7 +655,7 @@ async function build(willSolve = false) {
   paintSolveBar("idle");
   if (willSolve) paintSolveBar("running");
   try {
-    const g = await post("/api/generate", f);
+    const g = await post("/api/generate", { ...f, flop_preview: flopPreviewOn() });
     let est = "";
     try { est = memLine((await get("/api/estimate")).text); } catch (e) { /* estimate is optional */ }
     info(`${g.lines} lines${est ? ` · about ${est}` : ""} — building…`);
@@ -697,9 +697,10 @@ async function solve() {
   if ($("solve-progress").dataset.motion !== "running") paintSolveBar("idle");
   paintSolveBar("running");
   try {
-    // Auto trees: Browse opens once the solve is within PREVIEW_PCT of the pot, and it carries on
+    // Auto trees: Browse opens once the solve is within PREVIEW_PCT of the pot, and it carries on. With
+    // the instant flop preview it opens on that, which gives way to the solve at the same point.
     const r = await post("/api/solve", {
-      accuracy, preview: previewOn(), preview_at: (PREVIEW_PCT / 100) * pot, flop_stability: flopStability(),
+      accuracy, preview: previewOn() || (flopPreviewOn() && board.length === 3), preview_at: (PREVIEW_PCT / 100) * pot, flop_stability: flopStability(),
     });
     if (!r.preview) toast("Solving…");
     startPreview(!!r.preview);

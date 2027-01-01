@@ -584,7 +584,13 @@ def node_id_arg(query, name="id", default="r:0"):
 
 _resolver = None  # resolve.ResolveManager, set by main()/tests; owns the 2nd solver
 _refiner = None   # refine.RefineManager (fast preview), set by main()/tests; owns the 3rd
+_flop = None      # flop_preview.FlopPreview (#914), set by main()/tests: the flop's strategy before the solve has one
 _preview = None   # fast preview's progress line: (target, preview_at) in chips of the solve it follows
+
+
+def set_flop_preview(preview):
+    global _flop
+    _flop = preview
 
 
 def set_resolver(resolver):
@@ -700,6 +706,22 @@ def api(solver, lib, method, path, query, body):
             raise SolverError("drilling is not initialized")
         return _drill.api(method, path, body)
     status, data = _api(solver, lib, method, path, query, body)
+    if _flop is not None:
+        import flop_preview as vflop
+        if method == "POST" and status == 200:
+            if path == "/api/generate":   # beside the build, which comes next
+                b = need_body(body)
+                if b.get("flop_preview") is True and len(str(b.get("board") or "").replace(" ", "")) == 6:
+                    _flop.start(setup_from_body(b)[0], int(b["pot"]))
+                else:
+                    _flop.drop()
+            elif path == "/api/solve":
+                b = need_body(body)
+                _flop.set_goal(b.get("preview_at"), b.get("accuracy") or 0)
+            elif path in vflop.ENDERS or (path == "/api/lock/apply" and data.get("applied")):
+                _flop.drop()
+        elif path == "/api/progress" and "preview" in data:
+            data["preview"]["flop"] = _flop.status()
     if method == "POST" and path in VARIANT_ENDERS and status == 200 and _resolver is not None:
         _resolver.restore()   # only once it happened: a refused lock (while solving, say) changes nothing
     return status, data
@@ -733,6 +755,10 @@ def _api(solver, lib, method, path, query, body):
         solver.lease()
     if _resolver is not None and method == "GET":
         served = _resolver.overlay(path, query)   # a re-solve shown in place, at or below its node
+        if served is not None:
+            return served
+    if _flop is not None and method == "GET":
+        served = _flop.overlay(path, query)
         if served is not None:
             return served
     global _preview
@@ -1913,7 +1939,7 @@ def op_generate(solver, b):
     solver.forget_locks()
     solver.tree_present = False
     solver.loaded_file = False
-    solver.built_sizes = {k: v for k, v in b.items() if k not in ("range_oop", "range_ip")}
+    solver.built_sizes = {k: v for k, v in b.items() if k not in ("range_oop", "range_ip", "flop_preview")}
     solver.reset_series()
     solver.clear_partial()
     return {"lines": len(lines), "sample": [l[len("add_line "):] for l in lines[:8]]}
@@ -2067,6 +2093,8 @@ def main(argv=None):
     set_drill(drill.DrillService(solver, os.path.abspath(args.solver), _jobs.q))
     import refine as vrefine
     set_refiner(vrefine.RefineManager(solver, Solver, os.path.abspath(args.solver)))
+    import flop_preview
+    set_flop_preview(flop_preview.FlopPreview(solver, Solver, os.path.abspath(args.solver)))
     import device_bench
     set_bench(device_bench.DeviceBenchmark(solver, Solver, os.path.abspath(args.solver),
                                            profile_path=os.path.join("~", ".wsolver", "device_profile.json")))
@@ -2117,6 +2145,8 @@ def main(argv=None):
                 _drill.close()
             if _bench:
                 _bench.close()
+            if _flop:
+                _flop.close()
         finally:
             for s in ([solver] + (_resolver.solvers() if _resolver else []) + ([_refiner.rsolver] if _refiner else [])):
                 try:

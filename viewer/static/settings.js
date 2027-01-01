@@ -231,6 +231,11 @@ export function autoTreeMode() {
   return autoTrees() && prefs.get("tree-auto-on", false) === true;
 }
 
+/** The flop's strategy from a quick estimate until the exact solve has a better one (#914, flop_preview.py). */
+export function flopPreviewOn() {
+  return prefs.get("flop-preview", true) !== false;
+}
+
 export function flopStability() {
   return prefs.get("flop-stability", false) === true;
 }
@@ -239,6 +244,9 @@ export function initSettings() {
   const stability = document.getElementById("flop-stability");
   stability.checked = flopStability();
   stability.onchange = () => prefs.set("flop-stability", stability.checked);
+  const flop = document.getElementById("flop-preview");
+  flop.checked = flopPreviewOn();
+  flop.onchange = () => prefs.set("flop-preview", flop.checked);   // from the next build on
   const auto = document.getElementById("auto-trees");
   auto.checked = autoTrees();
   auto.onchange = () => {
